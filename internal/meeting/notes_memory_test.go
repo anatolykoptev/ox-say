@@ -136,6 +136,9 @@ func TestComposeGivesUpAfterTheCapAndLosesTheChunk(t *testing.T) {
 	if got := s.total(); got != 5*time.Minute {
 		t.Fatalf("waited %v in all (%v), want exactly the 5 minute cap", got, s.d)
 	}
+	if len(s.d) != 7 || len(f.reqs) != 8 {
+		t.Fatalf("%d waits and %d requests, want 7 and 8: the chunk must stop asking once the cap is spent", len(s.d), len(f.reqs))
+	}
 	want := []time.Duration{15 * time.Second, 30 * time.Second, 60 * time.Second, 60 * time.Second}
 	for i, w := range want {
 		if s.d[i] != w {
@@ -147,22 +150,22 @@ func TestComposeGivesUpAfterTheCapAndLosesTheChunk(t *testing.T) {
 	}
 }
 
-// The cap covers a chunk and its halves together, not each half afresh.
+// The cap covers a chunk and its halves together, not each half afresh: driven through Compose, which hands the
+// chunk its budget.
+// Mutation: internal/meeting/notes.go Compose, drop `chunkC.mem = &memBudget{}` -> RED (each half waits 5 minutes).
 func TestComposeCapIsSharedByTheHalves(t *testing.T) {
-	errs := make([]error, 80)
+	errs := make([]error, 200)
 	for i := range errs {
 		errs[i] = memErr(400, true)
 	}
 	f := &fakeChat{errs: errs}
 	s := &sleeps{f: f}
-	restarts := 1
-	c := Composer{Chat: f, Sleep: s.sleep, mem: &memBudget{}}
-	_, lost, err := c.summarise(context.Background(), Labels{}, "en", 0, 1, pressureText(), &restarts, 0)
-	if err != nil || !lost {
-		t.Fatalf("summarise lost %v err %v; want the chunk lost", lost, err)
+	_, err := Composer{Chat: f, Sleep: s.sleep}.Compose(context.Background(), pressureText(), Labels{}, "en")
+	if !errors.Is(err, ErrNoNotes) {
+		t.Fatalf("Compose = %v, want ErrNoNotes once every piece is lost", err)
 	}
-	if got := s.total(); got > 5*time.Minute {
-		t.Fatalf("waited %v, want at most the 5 minute cap across the whole chunk", got)
+	if got := s.total(); got != 5*time.Minute {
+		t.Fatalf("waited %v (%v), want exactly the 5 minute cap across the chunk and its halves", got, s.d)
 	}
 }
 
