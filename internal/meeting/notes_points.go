@@ -83,7 +83,7 @@ func (a chunkAnswer) empty() bool {
 func (a chunkAnswer) notes(chunkText string, l Labels) ChunkNotes {
 	idx := newTextIndex(chunkText)
 	idx.them = l.Them
-	out := ChunkNotes{Summary: a.Summary, Numbers: groundNumbers(a.Numbers, idx)}
+	out := ChunkNotes{Summary: a.Summary, Numbers: a.Numbers}
 	for _, p := range a.Points {
 		claimed := strings.ToLower(strings.TrimSpace(p.Status))
 		p.Text = strings.TrimSpace(p.Text)
@@ -108,7 +108,7 @@ func (a chunkAnswer) notes(chunkText string, l Labels) ChunkNotes {
 // the quote shows it; a request never makes its asker the owner.
 func (m modelAction) checked(idx textIndex) ActionItem {
 	a := ActionItem{
-		Who: strings.TrimSpace(m.Owner), What: strings.TrimSpace(m.What), When: groundWhen(m.When, idx),
+		Who: strings.TrimSpace(m.Owner), What: strings.TrimSpace(m.What), When: m.When,
 		RequestedBy: strings.TrimSpace(m.RequestedBy), Quote: idx.verified(m.Quote),
 	}
 	if isUnstated(a.Who) {
@@ -168,22 +168,16 @@ type textIndex struct {
 	speakers []string              // who spoke each turn, as the transcript prints it
 	them     string                // the label of the single far-side voice
 	at       map[string][]tokenPos // where each word occurs
-	facts    map[string]bool       // the numeric values the text says (see parseValues)
 }
 
 type tokenPos struct{ turn, pos int }
 
 func newTextIndex(text string) textIndex {
-	x := textIndex{at: map[string][]tokenPos{}, facts: map[string]bool{}}
+	x := textIndex{at: map[string][]tokenPos{}}
 	lastPrefix := ""
 	for _, line := range strings.Split(text, "\n") {
 		prefix := turnPrefix.FindString(line)
-		spoken := line[len(prefix):]
-		_, have := parseValues(spoken)
-		for _, k := range have {
-			x.facts[k] = true
-		}
-		toks := quoteTokens(spoken)
+		toks := quoteTokens(line[len(prefix):])
 		if len(toks) == 0 {
 			continue
 		}

@@ -580,9 +580,7 @@ func (d *Daemon) llmProxy(w http.ResponseWriter, r *http.Request, base string, b
 		}
 		w.Header().Del(h)
 		for _, v := range vals {
-			if v != "" {
-				w.Header().Add(h, v)
-			}
+			w.Header().Add(h, v) // an empty Warning is still a Warning: callers refuse by presence
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
