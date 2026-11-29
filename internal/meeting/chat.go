@@ -20,6 +20,8 @@ import (
 // puts a deadline on every call through the request context instead.
 type HTTPChat struct {
 	BaseURL string
+	// Model is the OpenAI model id, sent only when the endpoint wants one.
+	Model string
 	// Key returns the bearer token, read per call: the daemon rewrites the
 	// local server's key file on every spawn.
 	Key    func() (string, error)
@@ -30,6 +32,10 @@ type HTTPChat struct {
 // or free text, is cut off. Complete returns the cut-off text together with
 // it; a caller that needs a whole answer must treat the error as failure.
 var ErrTruncated = errors.New("meeting: the model's answer hit the token limit")
+
+// ErrUnenforcedSchema: the server answered a json_schema request without
+// enforcing the schema, so the answer is untrusted text, not structured output.
+var ErrUnenforcedSchema = errors.New("meeting: the notes model did not enforce the response schema")
 
 // StatusError: the model server answered with a status other than 200. Detail
 // is the server's own error type and message, never the raw body: a body can
@@ -70,6 +76,7 @@ func errorDetail(data []byte) string {
 
 type chatBody struct {
 	Messages       []chatMessage  `json:"messages"`
+	Model          string         `json:"model,omitempty"`
 	Temperature    float64        `json:"temperature"`
 	TopP           float64        `json:"top_p"`
 	MaxTokens      int            `json:"max_tokens"`
@@ -83,11 +90,13 @@ type chatMessage struct {
 	Content string `json:"content"`
 }
 
-// Complete sends one system+user exchange. Thinking is switched off: the
-// notes spike measured Qwen3.5 without it (chat_template_kwargs).
-func (h HTTPChat) Complete(ctx context.Context, r Request) (string, error) {
+const jsonSchemaFormat = "json_schema"
+
+// newChatBody is the wire body of one completion request.
+func newChatBody(r Request, model string) chatBody {
 	body := chatBody{
 		Messages:     []chatMessage{{"system", r.System}, {"user", r.User}},
+		Model:        model,
 		Temperature:  0.3,
 		TopP:         0.9,
 		CachePrompt:  true, // every call shares its system prompt; llama-server reuses the prefix
@@ -96,11 +105,17 @@ func (h HTTPChat) Complete(ctx context.Context, r Request) (string, error) {
 	}
 	if r.Schema != nil {
 		body.ResponseFormat = map[string]any{
-			"type":        "json_schema",
-			"json_schema": map[string]any{"name": "notes", "strict": true, "schema": r.Schema},
+			"type":           jsonSchemaFormat,
+			jsonSchemaFormat: map[string]any{"name": "notes", "strict": true, "schema": r.Schema},
 		}
 	}
-	raw, err := json.Marshal(body)
+	return body
+}
+
+// Complete sends one system+user exchange. Thinking is switched off: the
+// notes spike measured Qwen3.5 without it (chat_template_kwargs).
+func (h HTTPChat) Complete(ctx context.Context, r Request) (string, error) {
+	raw, err := json.Marshal(newChatBody(r, h.Model))
 	if err != nil {
 		return "", err
 	}
@@ -131,6 +146,9 @@ func (h HTTPChat) Complete(ctx context.Context, r Request) (string, error) {
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", &StatusError{Code: resp.StatusCode, Detail: errorDetail(data)}
+	}
+	if r.Schema != nil && len(resp.Header.Values("Warning")) > 0 {
+		return "", ErrUnenforcedSchema
 	}
 	var out struct {
 		Choices []struct {

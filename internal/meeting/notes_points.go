@@ -83,7 +83,7 @@ func (a chunkAnswer) empty() bool {
 func (a chunkAnswer) notes(chunkText string, l Labels) ChunkNotes {
 	idx := newTextIndex(chunkText)
 	idx.them = l.Them
-	out := ChunkNotes{Summary: a.Summary, Numbers: a.Numbers}
+	out := ChunkNotes{Summary: a.Summary, Numbers: groundNumbers(a.Numbers, idx)}
 	for _, p := range a.Points {
 		claimed := strings.ToLower(strings.TrimSpace(p.Status))
 		p.Text = strings.TrimSpace(p.Text)
@@ -108,7 +108,7 @@ func (a chunkAnswer) notes(chunkText string, l Labels) ChunkNotes {
 // the quote shows it; a request never makes its asker the owner.
 func (m modelAction) checked(idx textIndex) ActionItem {
 	a := ActionItem{
-		Who: strings.TrimSpace(m.Owner), What: strings.TrimSpace(m.What), When: m.When,
+		Who: strings.TrimSpace(m.Owner), What: strings.TrimSpace(m.What), When: groundWhen(m.When, idx),
 		RequestedBy: strings.TrimSpace(m.RequestedBy), Quote: idx.verified(m.Quote),
 	}
 	if isUnstated(a.Who) {
@@ -135,6 +135,73 @@ func (m modelAction) checked(idx textIndex) ActionItem {
 	}
 	return a
 }
+
+// groundNumbers keeps only the lines whose every digit run occurs in the chunk. A line with no digits carries no
+// invented number and stays unchanged.
+func groundNumbers(lines []string, idx textIndex) []string {
+	var out []string
+	for _, line := range lines {
+		if digitsGrounded(line, idx) {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// groundWhen keeps a date or time only when every digit run in it occurs in the chunk.
+func groundWhen(when string, idx textIndex) string {
+	if !digitsGrounded(when, idx) {
+		return ""
+	}
+	return when
+}
+
+func digitsGrounded(s string, idx textIndex) bool {
+	return subsetKeys(groundedNumberSet(s), idx.digits)
+}
+
+// groundedNumberSet is numberSet after the spacing inside digit groups is normalized away. Commas and dots stay:
+// they change the number's writing in a way a space inside a group does not.
+func groundedNumberSet(s string) map[string]bool {
+	return numberSet(compactNumberSpaces(s))
+}
+
+// compactNumberSpaces removes ASCII spaces, NBSPs, thin spaces and narrow NBSPs when they stand between digits,
+// so "120 000" and "120 000" are the same digit run. Other whitespace is not number grouping.
+func compactNumberSpaces(s string) string {
+	rs := []rune(s)
+	var out strings.Builder
+	out.Grow(len(s))
+	for i := 0; i < len(rs); i++ {
+		if !numberSpace(rs[i]) {
+			out.WriteRune(rs[i])
+			continue
+		}
+		end := i
+		for end < len(rs) && numberSpace(rs[end]) {
+			end++
+		}
+		if i > 0 && end < len(rs) && asciiDigit(rs[i-1]) && asciiDigit(rs[end]) {
+			i = end - 1 // the whole spacing run is inside the number
+			continue
+		}
+		for ; i < end; i++ {
+			out.WriteRune(rs[i])
+		}
+		i--
+	}
+	return out.String()
+}
+
+func numberSpace(r rune) bool {
+	switch r {
+	case ' ', '\u00a0', '\u2009', '\u202f':
+		return true
+	}
+	return false
+}
+
+func asciiDigit(r rune) bool { return r >= '0' && r <= '9' }
 
 func validEvidence(ev string) bool {
 	for _, v := range ownerEvidence {
@@ -168,16 +235,21 @@ type textIndex struct {
 	speakers []string              // who spoke each turn, as the transcript prints it
 	them     string                // the label of the single far-side voice
 	at       map[string][]tokenPos // where each word occurs
+	digits   map[string]bool       // the spoken text's normalized digit runs
 }
 
 type tokenPos struct{ turn, pos int }
 
 func newTextIndex(text string) textIndex {
-	x := textIndex{at: map[string][]tokenPos{}}
+	x := textIndex{at: map[string][]tokenPos{}, digits: map[string]bool{}}
 	lastPrefix := ""
 	for _, line := range strings.Split(text, "\n") {
 		prefix := turnPrefix.FindString(line)
-		toks := quoteTokens(line[len(prefix):])
+		spoken := line[len(prefix):]
+		for n := range groundedNumberSet(spoken) {
+			x.digits[n] = true
+		}
+		toks := quoteTokens(spoken)
 		if len(toks) == 0 {
 			continue
 		}
