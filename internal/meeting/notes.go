@@ -469,6 +469,9 @@ type Request struct {
 	System, User string
 	Schema       map[string]any
 	MaxTokens    int
+	// Assistant and Then continue the exchange: the model's own earlier answer to System and User, and a second
+	// user message after it. Both empty is the single exchange; Then set without Assistant is not used.
+	Assistant, Then string
 }
 
 // ErrNoNotes: the model failed on every chunk.
@@ -632,6 +635,10 @@ type Composer struct {
 	// RetryDelay is the pause before retrying a busy or unreachable server;
 	// zero means the retryDelay constant.
 	RetryDelay time.Duration
+	// Tuning switches experimental variants of the pipeline; the zero value is the shipped one.
+	Tuning NotesTuning
+	// overlap is the context-only text a chunk's prompt carries, set per chunk by Compose.
+	overlap string
 }
 
 func (c Composer) callTimeout() time.Duration {
@@ -675,7 +682,7 @@ func (c Composer) call(ctx context.Context, r Request) (string, error) {
 // and one short call to merge the summaries. lang is
 // the meeting's notes language, the same code NotesMarkdown takes.
 func (c Composer) Compose(ctx context.Context, transcript string, l Labels, lang string) (Notes, error) {
-	chunks := Chunk(transcript, ChunkChars)
+	chunks := Chunk(transcript, c.chunkChars())
 	var parts []ChunkNotes
 	var skipped []int
 	restarts := 1 // extra engine starts this run may spend on a retryable failure
@@ -686,7 +693,11 @@ func (c Composer) Compose(ctx context.Context, transcript string, l Labels, lang
 	runCtx, runCancel := context.WithDeadline(ctx, time.Now().Add(runBudgetCalls*c.callTimeout()*time.Duration(len(chunks))))
 	defer runCancel()
 	for i, ch := range chunks {
-		got, lost, err := c.summarise(runCtx, l, lang, i, len(chunks), ch, &restarts, 0)
+		cc := c
+		if i > 0 {
+			cc.overlap = lastLines(chunks[i-1], c.Tuning.OverlapTurns)
+		}
+		got, lost, err := cc.summarise(runCtx, l, lang, i, len(chunks), ch, &restarts, 0)
 		if err != nil {
 			// Notes a split chunk finished before the stop still count.
 			parts = append(parts, got...)
@@ -774,8 +785,12 @@ func (c Composer) summarise(ctx context.Context, l Labels, lang string, i, total
 	} else {
 		c.logf("notes: chunk answer ran past the per-call time limit, summarising its halves", slog.Int("chunk", i), slog.Int("depth", depth))
 	}
-	for _, half := range []string{a, b} {
-		got, lostHalf, err := c.summarise(ctx, l, lang, i, total, half, restarts, depth+1)
+	for k, half := range []string{a, b} {
+		hc := c
+		if k == 1 { // the second half follows the first, so the first's end is its context
+			hc.overlap = lastLines(a, c.Tuning.OverlapTurns)
+		}
+		got, lostHalf, err := hc.summarise(ctx, l, lang, i, total, half, restarts, depth+1)
 		if err != nil {
 			// Hand back what the earlier half (or this one's own pieces) finished.
 			return append(parts, got...), true, err
@@ -828,8 +843,8 @@ func retryable(err error) bool {
 
 func (c Composer) chunk(ctx context.Context, l Labels, lang string, i, total int, text string, restarts *int) (ChunkNotes, error) {
 	req := Request{
-		System:    chunkSystem(l, lang),
-		User:      fmt.Sprintf("This is part %d of %d of a meeting transcript. Write the notes for this part only.\n\nTRANSCRIPT PART:\n%s", i+1, total, text),
+		System:    c.chunkSystem(l, lang),
+		User:      c.chunkUser(i, total, text),
 		Schema:    chunkSchema(),
 		MaxTokens: maxAnswer,
 	}
@@ -852,6 +867,9 @@ func (c Composer) chunk(ctx context.Context, l Labels, lang string, i, total int
 			var out chunkAnswer
 			if err = json.Unmarshal([]byte(raw), &out); err == nil {
 				if !out.empty() {
+					if c.Tuning.GleanPasses > 0 {
+						out = c.glean(ctx, req, raw, out)
+					}
 					return out.notes(text, l), nil
 				}
 				err = errEmptyNotes
@@ -904,7 +922,14 @@ func (c Composer) mergeSummary(ctx context.Context, parts []ChunkNotes, fallback
 	if c.Before != nil && c.Before(ctx) != nil {
 		return fallback
 	}
-	out, err := c.call(ctx, Request{System: mergeSystem(lang), User: b.String(), MaxTokens: mergeAnswer})
+	req := Request{System: mergeSystem(lang), User: b.String(), MaxTokens: mergeAnswer}
+	if c.Tuning.SummarySchema {
+		req.Schema = summarySchema()
+	}
+	out, err := c.call(ctx, req)
+	if err == nil && c.Tuning.SummarySchema {
+		out, err = summaryFromJSON(out)
+	}
 	out = strings.TrimSpace(out)
 	if err != nil || out == "" || runeLen(out) > 2000 {
 		return fallback
