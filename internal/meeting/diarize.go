@@ -17,9 +17,14 @@ import (
 const (
 	// SubstantialSeconds and SubstantialShare: a cluster counts as a person only
 	// when it holds at least this much speech AND this share of all diarized speech.
-	// 45 s sits between the 5 s spurious cluster and the 54.7 s quiet speaker; nothing else gates a cluster.
+	// 45 s sits between the 5 s spurious cluster and the 54.7 s quiet speaker. The share bar only matters on long
+	// recordings (it binds above 25 min of speech); it was 8 %, which caps a meeting at 12 voices and, with a chair
+	// holding half the speech, at 6: on three public hour-long meetings (TestDecideKeepsEveryClusterOfALongMeeting)
+	// it folded 2 to 4 real clusters into the nearest voice and cost 9 and 20 points of who-said-what accuracy.
+	// Every cluster of 45 s or more in those meetings was a real voice; 3 % is the middle of the 2 % to 4 % range
+	// over which the measurement does not move.
 	SubstantialSeconds = 45.0
-	SubstantialShare   = 0.08
+	SubstantialShare   = 0.03
 	// AutoVoices: this many substantial clusters or more label the transcript
 	// "Speaker 1..N" by themselves. Exactly two keep the single far-side label and
 	// offer the split.
