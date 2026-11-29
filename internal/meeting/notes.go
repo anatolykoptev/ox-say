@@ -860,8 +860,9 @@ func (c Composer) chunk(ctx context.Context, l Labels, lang string, i, total int
 		if ctx.Err() != nil {
 			return ChunkNotes{}, ctx.Err()
 		}
-		if errors.Is(err, ErrTruncated) {
-			// The same request overflows again about as often as not; summarise splits the text instead.
+		if errors.Is(err, ErrTruncated) || errors.Is(err, ErrUnenforcedSchema) {
+			// The same request fails the same way: a cut-off answer overflows again, and a server that does not
+			// enforce the schema will not enforce it on retry. summarise classifies the piece instead.
 			return ChunkNotes{}, err
 		}
 		if errors.Is(err, context.DeadlineExceeded) {

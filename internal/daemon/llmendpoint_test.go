@@ -405,3 +405,39 @@ func TestLLMEndpointKeyFileAndRotation(t *testing.T) {
 		t.Fatalf("the new key -> %d", rec.Code)
 	}
 }
+
+// The upstream's Warning header is the only sign that it did not enforce a
+// json_schema request; the proxy must hand it to an external schema caller.
+// Mutation: llmendpoint.go llmProxy, drop "Warning" from the forwarded
+// headers -> RED (the caller sees a clean 200).
+func TestLLMEndpointForwardsTheUpstreamWarning(t *testing.T) {
+	const warning = `299 - "response_format json_schema not enforced"`
+	t.Setenv("OXSAY_FAKE_LLM_WARNING", warning)
+	d, mux, _ := llmEndpointFixture(t, nil)
+	llmPutSettings(t, d, mux, `{"llm_endpoint":"on"}`)
+	rec := llmReq(mux, http.MethodPost, "/v1/chat/completions", d.currentLLMKey(),
+		`{"model":"notes","messages":[{"role":"user","content":"hi"}]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("completion -> %d %s", rec.Code, rec.Body)
+	}
+	if got := rec.Header().Get("Warning"); got != warning {
+		t.Fatalf("Warning through the proxy = %q, want %q", got, warning)
+	}
+}
+
+// The client and the probe refuse a Warning by presence, so the proxy must
+// forward an empty Warning value too.
+// Mutation: llmendpoint.go llmProxy, skip empty header values -> RED.
+func TestLLMEndpointForwardsAnEmptyWarning(t *testing.T) {
+	t.Setenv("OXSAY_FAKE_LLM_WARNING_EMPTY", "1")
+	d, mux, _ := llmEndpointFixture(t, nil)
+	llmPutSettings(t, d, mux, `{"llm_endpoint":"on"}`)
+	rec := llmReq(mux, http.MethodPost, "/v1/chat/completions", d.currentLLMKey(),
+		`{"model":"notes","messages":[{"role":"user","content":"hi"}]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("completion -> %d %s", rec.Code, rec.Body)
+	}
+	if got, ok := rec.Header()["Warning"]; !ok || len(got) != 1 || got[0] != "" {
+		t.Fatalf("Warning through the proxy = %q (present %v), want one empty value", got, ok)
+	}
+}
