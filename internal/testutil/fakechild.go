@@ -166,6 +166,8 @@
 //	                            also sleeps HANG_MS — a wedged server, not a
 //	                            slow one (the first n answers let the start's
 //	                            health wait succeed)
+//	OXSAY_FAKE_LLM_WARNING      a Warning response header on every completion
+//	                            (a server that did not enforce the schema)
 //	OXSAY_FAKE_LLM_CHUNK_MS     ms between SSE chunks of a "stream":true
 //	                            completion (default 40); each chunk flushes
 //	OXSAY_FAKE_LLM_WORD_KB      n: each streamed word is n KiB of "x" — a
@@ -491,6 +493,9 @@ func runFakeLLM(args []string) int {
 			}},
 		})
 		w.Header().Set("Content-Type", "application/json")
+		if warn := os.Getenv("OXSAY_FAKE_LLM_WARNING"); warn != "" {
+			w.Header().Set("Warning", warn)
+		}
 		_, _ = w.Write(raw)
 		llmReqLog("chat-done")
 	})

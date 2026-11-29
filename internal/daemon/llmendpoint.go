@@ -571,9 +571,18 @@ func (d *Daemon) llmProxy(w http.ResponseWriter, r *http.Request, base string, b
 		return
 	}
 	defer resp.Body.Close()
-	for _, h := range []string{"Content-Type", "Cache-Control", "X-Accel-Buffering"} {
-		if v := resp.Header.Get(h); v != "" {
-			w.Header().Set(h, v)
+	// Warning is how an OpenAI-compatible server says it did not enforce a json_schema request; dropping it would
+	// hand the caller downgraded output as if it were structured. It can repeat, so every value goes through.
+	for _, h := range []string{"Content-Type", "Cache-Control", "X-Accel-Buffering", "Warning"} {
+		vals := resp.Header.Values(h)
+		if len(vals) == 0 {
+			continue
+		}
+		w.Header().Del(h)
+		for _, v := range vals {
+			if v != "" {
+				w.Header().Add(h, v)
+			}
 		}
 	}
 	w.WriteHeader(resp.StatusCode)

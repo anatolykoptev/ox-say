@@ -140,15 +140,17 @@ func (h HTTPChat) Complete(ctx context.Context, r Request) (string, error) {
 		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	// A warned answer to a schema request is untrusted whatever its body says, so it is refused before the body is
+	// read: a server that warned and then stalls must not hold the chunk until its deadline.
+	if r.Schema != nil && resp.StatusCode == http.StatusOK && len(resp.Header.Values("Warning")) > 0 {
+		return "", ErrUnenforcedSchema
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", &StatusError{Code: resp.StatusCode, Detail: errorDetail(data)}
-	}
-	if r.Schema != nil && len(resp.Header.Values("Warning")) > 0 {
-		return "", ErrUnenforcedSchema
 	}
 	var out struct {
 		Choices []struct {

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The request carries what the spike measured: thinking off, the schema as a
@@ -102,5 +103,25 @@ func TestHTTPChatSendsModelOnlyWhenSet(t *testing.T) {
 	}
 	if _, ok := bodies[1]["model"]; ok {
 		t.Errorf("model field with Model empty = %v, want the key absent", bodies[1]["model"])
+	}
+}
+
+// The Warning header decides before the body is read: a server that warned and
+// then stalls must still fail closed, not hold the chunk until its deadline.
+// Mutation: internal/meeting/chat.go Complete, move the Warning check back
+// below io.ReadAll -> RED (the stalled body ends in a deadline error).
+func TestHTTPChatWarningDecidesBeforeTheBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Warning", `299 - "response_format json_schema not enforced"`)
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done() // the body never comes
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := HTTPChat{BaseURL: srv.URL}.Complete(ctx, Request{Schema: map[string]any{"type": "object"}})
+	if !errors.Is(err, ErrUnenforcedSchema) {
+		t.Fatalf("a warned 200 with a stalled body = %v, want ErrUnenforcedSchema", err)
 	}
 }

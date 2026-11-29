@@ -2,9 +2,12 @@
 # probe-notes-contract.sh <base-url> <model-id> <api-key-env-var>
 #
 # Fitness probe F1 for an OpenAI-compatible notes endpoint: one small
-# json_schema chat completion must come back as HTTP 200, without a Warning
-# header, and with content that is exactly the schema's object. The API key is
-# read indirectly from the named environment variable and is never printed.
+# json_schema chat completion must come back as HTTP 200, without any Warning
+# header, finishing with "stop", as exactly one JSON document whose content is
+# exactly one object of the schema: the rules HTTPChat.Complete applies. The
+# API key is read indirectly from the named environment variable, reaches curl
+# through its config on stdin (never argv, which ps shows) and is never printed;
+# neither is a Warning value.
 set -euo pipefail
 
 usage() {
@@ -52,36 +55,46 @@ jq -n --arg model "$model" '{
     }
 }' >"$tmp/request.json"
 
-auth=()
+# The Authorization header travels on curl's stdin as a config line, not in argv.
+auth_config=
 if [ -n "$api_key" ]; then
-    auth=(-H "Authorization: Bearer $api_key")
+    if [[ $api_key == *[$'\n\r']* ]]; then
+        echo "probe-notes-contract: the API key has a line break" >&2
+        exit 2
+    fi
+    escaped=${api_key//\\/\\\\}
+    escaped=${escaped//\"/\\\"}
+    auth_config="header = \"Authorization: Bearer $escaped\""
 fi
-status=$(curl -s -o "$tmp/body" -D "$tmp/headers" -w '%{http_code}' \
-    -X POST "$base_url/v1/chat/completions" \
-    -H 'Content-Type: application/json' ${auth[@]+"${auth[@]}"} \
+status=$(printf '%s\n' "$auth_config" | curl -s -o "$tmp/body" -D "$tmp/headers" -w '%{http_code}' \
+    --config - -X POST "$base_url/v1/chat/completions" \
+    -H 'Content-Type: application/json' \
     --data @"$tmp/request.json") || status=000
 
-warning=$(awk 'tolower($0) ~ /^warning:/ {
-    sub(/^[^:]*:[[:space:]]*/, "")
-    sub(/\r$/, "")
-    print
-    exit
-}' "$tmp/headers")
+# Any Warning header, in any header block, even an empty one, fails the probe.
+warned=0
+if grep -qi '^warning:' "$tmp/headers"; then
+    warned=1
+fi
 
 fail=0
 [ "$status" = 200 ] || fail=1
-[ -z "$warning" ] || fail=1
+[ "$warned" = 0 ] || fail=1
 if [ "$fail" = 0 ]; then
-    if ! jq -e '.choices | type == "array" and length > 0 and (.[0].message.content | type == "string")' "$tmp/body" >/dev/null 2>&1; then
+    # One JSON document, finishing with "stop", whose content is one object of the schema.
+    if ! jq -se 'length == 1 and (.[0].choices | type == "array" and length > 0
+        and (.[0].finish_reason == "stop")
+        and (.[0].message.content | type == "string"))' "$tmp/body" >/dev/null 2>&1; then
         fail=1
-    elif ! jq -r '.choices[0].message.content' "$tmp/body" 2>/dev/null | jq -e 'type == "object" and keys == ["ok"] and (.ok | type == "boolean")' >/dev/null 2>&1; then
+    elif ! jq -r '.choices[0].message.content' "$tmp/body" 2>/dev/null |
+        jq -se 'length == 1 and (.[0] | type == "object" and keys == ["ok"] and (.ok | type == "boolean"))' >/dev/null 2>&1; then
         fail=1
     fi
 fi
 
 printf 'status %s\n' "$status"
-if [ -n "$warning" ]; then
-    printf 'warning %s\n' "$warning"
+if [ "$warned" = 1 ]; then
+    echo 'warning present'
 fi
 if [ "$fail" = 0 ]; then
     echo PASS
