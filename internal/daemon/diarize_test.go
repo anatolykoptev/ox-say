@@ -129,13 +129,11 @@ func TestDiarReady(t *testing.T) {
 	if got := d.diarReady(); got != meeting.DiarModelsMissing {
 		t.Fatalf("no models: %q", got)
 	}
-	marker := filepath.Join(cfg.DiarModelsDir(), "nemotron-3-diarization", ".ox-say-revision") // the default engine's marker
-	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
-		t.Fatal(err)
+	writeMarker(t, cfg, nemotronMarker, config.NemotronModelsRevision)
+	if got := d.diarReady(); got != meeting.DiarModelsMissing {
+		t.Fatalf("Nemotron set without the embedding set: %q", got)
 	}
-	if err := os.WriteFile(marker, []byte(config.NemotronModelsRevision+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeMarker(t, cfg, embedMarker, config.DiarModelsRevision)
 	if got := d.diarReady(); got != "" {
 		t.Fatalf("everything there: %q", got)
 	}
@@ -191,7 +189,7 @@ func TestDiarReadyPlatformRefusalsHoldOnAFullyInstalledMac(t *testing.T) {
 		t.Fatal(err)
 	}
 	for rel, rev := range map[string]string{
-		"speaker-diarization/.fluidaudio-revision": "df2625ac79a7ac6b65ad868fee6d80f320da4232", // the removed pyannote set
+		"speaker-diarization/.fluidaudio-revision": config.DiarModelsRevision,
 		"nemotron-3-diarization/.ox-say-revision":  config.NemotronModelsRevision,
 	} {
 		path := filepath.Join(cfg.DiarModelsDir(), filepath.FromSlash(rel))
@@ -262,7 +260,7 @@ func TestRunDiarizerSkipsARecordingAboveTheSizeCap(t *testing.T) {
 
 // The numbers that must be the same in two languages are compared, read from the source of the other side:
 // the models revision (fetch-models.sh, Pins.swift, config), the oldest macOS and ox-diar's exit codes.
-// Mutations: scripts/fetch-models.sh, change `nem_rev=` to another revision -> RED; engine/diar/Sources/OxDiarCore/
+// Mutations: scripts/fetch-models.sh, change `nem_rev=` or `diar_rev=` to another revision -> RED; engine/diar Pins.swift, change `modelsRevision` -> RED; engine/diar/Sources/OxDiarCore/
 // Platform.swift, change `minimumMajor = 15` to `14` -> RED; engine/diar/Sources/OxDiarCore/Platform.swift, change
 // `case unsupportedOS = 5` to `= 6` -> RED.
 func TestDiarPinsAgreeAcrossLanguages(t *testing.T) {
@@ -289,6 +287,12 @@ func TestDiarPinsAgreeAcrossLanguages(t *testing.T) {
 	}
 	if got := find("engine/diar/Sources/OxDiarCore/Pins.swift", `nemotronModelsRevision = "([0-9a-f]{40})"`); got != config.NemotronModelsRevision {
 		t.Errorf("Pins.swift names %s, config expects %s", got, config.NemotronModelsRevision)
+	}
+	if got := find("scripts/fetch-models.sh", `(?m)^diar_rev=([0-9a-f]{40})$`); got != config.DiarModelsRevision {
+		t.Errorf("fetch-models.sh fetches %s, config expects %s", got, config.DiarModelsRevision)
+	}
+	if got := find("engine/diar/Sources/OxDiarCore/Pins.swift", `modelsRevision = "([0-9a-f]{40})"`); got != config.DiarModelsRevision {
+		t.Errorf("Pins.swift names %s, config expects %s", got, config.DiarModelsRevision)
 	}
 	if got := find("engine/diar/Sources/OxDiarCore/Platform.swift", `minimumMajor = (\d+)`); got != "15" || diarMinMacOS != 15 {
 		t.Errorf("minimumMajor %s, diarMinMacOS %d", got, diarMinMacOS)

@@ -986,18 +986,16 @@ func TestNotesPortRejectsBadValues(t *testing.T) {
 	}
 }
 
-// The diarization models are ready only when the revision marker fetch-models.sh writes last names the revision
+// The diarization models are ready only when BOTH revision markers fetch-models.sh writes last name the revisions
 // this build expects: absent (a fetch cut short), another revision (older models) and a half-written marker are all
-// "not ready". Only the Nemotron marker is read: the speaker-diarization/ set of the removed pyannote engine, still on
-// the disk of a Mac that installed an earlier release, neither makes the models ready nor spoils them.
-// Mutations: internal/config/config.go DiarModelsReady, make it read the speaker-diarization/.fluidaudio-revision marker
-// instead of the Nemotron one -> RED on the "only the old pyannote-set marker" and "the Nemotron marker" rows; change
-// markerIs's `== want` to `!= ""` -> RED on the wrong-revision rows.
+// "not ready", and so is a Mac with one set only (ox-diar loads both).
+// Mutations: internal/config/config.go DiarModelsReady, drop the second markerIs from the `&&` -> RED on the
+// "only the Nemotron marker" row (a Mac that has not fetched the embedding set reads as ready); drop the first -> RED on
+// "only the embedding marker"; change markerIs's `== want` to `!= ""` -> RED on the wrong-revision rows.
 func TestDiarModelsReady(t *testing.T) {
 	const (
-		oldMarker = "speaker-diarization/.fluidaudio-revision"
-		nemotron  = "nemotron-3-diarization/.ox-say-revision"
-		oldRev    = "df2625ac79a7ac6b65ad868fee6d80f320da4232" // the revision the removed pyannote set was pinned to
+		embed    = "speaker-diarization/.fluidaudio-revision"
+		nemotron = "nemotron-3-diarization/.ox-say-revision"
 	)
 	for _, tc := range []struct {
 		name    string
@@ -1005,14 +1003,15 @@ func TestDiarModelsReady(t *testing.T) {
 		want    bool
 	}{
 		{"nothing fetched", nil, false},
-		{"the Nemotron marker", map[string]string{nemotron: NemotronModelsRevision + "\n"}, true},
-		{"the Nemotron marker without a newline", map[string]string{nemotron: NemotronModelsRevision}, true},
-		{"only the old pyannote-set marker", map[string]string{oldMarker: oldRev + "\n"}, false},
-		{"both markers (an updated Mac)", map[string]string{oldMarker: oldRev, nemotron: NemotronModelsRevision}, true},
-		{"wrong Nemotron marker next to the old one", map[string]string{oldMarker: oldRev, nemotron: "deadbeef\n"}, false},
-		{"the old revision in the Nemotron marker", map[string]string{nemotron: oldRev}, false},
-		{"a prefix of the revision", map[string]string{nemotron: NemotronModelsRevision[:8] + "\n"}, false},
-		{"empty marker", map[string]string{nemotron: ""}, false},
+		{"both markers", map[string]string{nemotron: NemotronModelsRevision + "\n", embed: DiarModelsRevision + "\n"}, true},
+		{"both markers without a newline", map[string]string{nemotron: NemotronModelsRevision, embed: DiarModelsRevision}, true},
+		{"only the Nemotron marker", map[string]string{nemotron: NemotronModelsRevision + "\n"}, false},
+		{"only the embedding marker", map[string]string{embed: DiarModelsRevision + "\n"}, false},
+		{"wrong Nemotron marker", map[string]string{embed: DiarModelsRevision, nemotron: "deadbeef\n"}, false},
+		{"wrong embedding marker", map[string]string{embed: "deadbeef\n", nemotron: NemotronModelsRevision}, false},
+		{"the embedding revision in the Nemotron marker", map[string]string{nemotron: DiarModelsRevision, embed: DiarModelsRevision}, false},
+		{"a prefix of the revision", map[string]string{nemotron: NemotronModelsRevision[:8] + "\n", embed: DiarModelsRevision}, false},
+		{"empty marker", map[string]string{nemotron: "", embed: DiarModelsRevision}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &Config{Home: t.TempDir()}

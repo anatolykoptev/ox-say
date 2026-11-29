@@ -1,6 +1,7 @@
 import CoreML
 import FluidAudio
 import Foundation
+import SlotRecluster
 
 /// The preset and the compute units ox-diar runs with, as values the unit tests can read: a different one is a
 /// different accuracy claim (or a GPU taken from Parakeet), and a test that only runs the binary cannot see it.
@@ -34,7 +35,7 @@ public enum Pinned {
     public static func withNemotronUnits<Models, R>(
         env: [String: String],
         load: (MLComputeUnits) async throws -> Models,
-        stream: (Models) throws -> R
+        stream: (Models) async throws -> R
     ) async throws -> (value: R, fellBack: Bool) {
         let units = effectiveUnits(env: env)
         do {
@@ -52,7 +53,7 @@ public enum Pinned {
     private static func attempt<Models, R>(
         _ units: MLComputeUnits,
         load: (MLComputeUnits) async throws -> Models,
-        stream: (Models) throws -> R
+        stream: (Models) async throws -> R
     ) async throws -> R {
         let models: Models
         do {
@@ -61,7 +62,7 @@ public enum Pinned {
             throw NemotronPhaseError.load(error)
         }
         do {
-            return try stream(models)
+            return try await stream(models)
         } catch {
             throw NemotronPhaseError.stream(error)
         }
@@ -78,6 +79,29 @@ public enum Pinned {
         let models = try await Nemotron3Models.load(config: nemotron, directory: directory, computeUnits: units)
         FileHandle.standardError.write(Data("ox-diar: compute units \(name(of: models.model.configuration.computeUnits))\n".utf8))
         return models
+    }
+
+    /// The speaker-embedding step's settings, eDIAR's rules (see `SlotSplit`): a slot is split only when the head is
+    /// saturated, into at most `maxClusters` clusters whose centroids stay below 0.6 cosine of each other and that hold
+    /// 2 s and 3 % of the slot each. The numbers are eDIAR's, not fitted here; the one change is `maxClusters`, 8
+    /// instead of its 4 (a finished meeting, not a 90 s window).
+    public static let slotSplit = SlotRecluster.Settings()
+
+    /// ox-diar's embedding loader: FluidAudio's offline diarizer models from `directory` (which holds
+    /// `speaker-diarization/`, the set fetch-models.sh laid out, with its `.fluidaudio-revision` marker) at `units`,
+    /// as a manager that embeds spans. Only the embedding and FBank models are used; the library loads the whole set.
+    public static func loadEmbedding(from directory: URL, computeUnits units: MLComputeUnits) async throws -> OfflineDiarizerManager {
+        let ml = MLModelConfiguration()
+        ml.computeUnits = units
+        let models = try await OfflineDiarizerModels.load(from: directory, configuration: ml)
+        let manager = OfflineDiarizerManager(config: OfflineDiarizerConfig())
+        manager.initialize(models: models)
+        return manager
+    }
+
+    /// The embedder `SlotSplit.run` takes, over one recording.
+    public static func embedder(_ manager: OfflineDiarizerManager, over source: AudioSampleSource) -> SlotRecluster.Embed {
+        { spans in try await manager.embedSpans(audioSource: source, spans: spans) }
     }
 
     /// The name of a compute-units value, for the line `loadNemotron` logs (test_cli.py reads it back from the

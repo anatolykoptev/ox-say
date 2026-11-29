@@ -5,7 +5,7 @@ import OxDiarCore
 
 // ox-diar <pcm16k-mono-s16le> <out.json> --models DIR   one diarization, then exit
 // ox-diar --version
-// DIR holds the model set scripts/fetch-models.sh downloads: nemotron-3-diarization/. Nothing here touches the
+// DIR holds the model sets scripts/fetch-models.sh downloads: nemotron-3-diarization/ and speaker-diarization/. Nothing here touches the
 // network: ModelHub.offlineMode makes every download path throw, so a missing model is exit 3, never a fetch.
 // Exit codes: OxDiarCore.ExitCode.
 
@@ -60,8 +60,9 @@ func diarize(pcmPath: String, outPath: String, modelsPath: String) async {
     }
 }
 
-/// Nemotron 3 fast128 on the Neural Engine over the mapped file (no embeddings, every speaker's `embedding`
-/// stays empty). Its readiness is its own marker: a models dir holding only `nemotron-3-diarization/` runs.
+/// Nemotron 3 fast128 on the Neural Engine over the mapped file, then the speaker-embedding step (SlotSplit) that gives
+/// the slots' segments speakers of their own, each with a centroid `embedding`. Each model set has its own marker
+/// (`nemotron-3-diarization/.ox-say-revision`; `speaker-diarization/.fluidaudio-revision`, checked by FluidAudio's loader).
 func diarizeNemotron(pcmPath: String, modelsDir: URL) async -> (Double, [RawSegment], [String: Double]) {
     let source: MappedPCM16Source
     do {
@@ -83,36 +84,44 @@ func diarizeNemotron(pcmPath: String, modelsDir: URL) async -> (Double, [RawSegm
     // The load AND the stream sit inside one retry attempt (Pinned.withNemotronUnits): an ANE failure at the
     // first prediction falls back to the CPU, not to exit 1. The phase tag on the error keeps the exit-code
     // contract — a models problem is exit 3, a stream that broke after it exit 1 — and the timings are the
-    // successful attempt's own.
+    // successful attempt's own. The stream is Nemotron's timeline, then the speaker-embedding step over it
+    // (SlotSplit): both model sets load first, so a Mac missing the embedding set is exit 3 like one missing Nemotron.
     var loadSeconds = 0.0
     var diarizeSeconds = 0.0
-    let outcome: (value: (p: [Float], frames: Int), fellBack: Bool)
+    var embedSeconds = 0.0
+    let outcome: (value: SlotSplit.Outcome, fellBack: Bool)
     do {
         outcome = try await Pinned.withNemotronUnits(env: ProcessInfo.processInfo.environment) { units in
             let t = Date()
             let models = try await Pinned.loadNemotron(from: nemDir, computeUnits: units)
+            let embedder = try await Pinned.loadEmbedding(from: modelsDir, computeUnits: units)
             loadSeconds = Date().timeIntervalSince(t)
-            return models
-        } stream: { models in
+            return (models, embedder)
+        } stream: { (models, embedder) in
             let t = Date()
             let r = try NemotronEngine.probabilities(source: source, models: models)
             diarizeSeconds = Date().timeIntervalSince(t)
-            return r
+            let spans = Timeline.mergeGaps(Timeline.exclusive(probabilities: r.p, frameCount: r.frames))
+            let t2 = Date()
+            let split = try await SlotSplit.run(spans: spans, settings: Pinned.slotSplit,
+                                                embed: Pinned.embedder(embedder, over: source))
+            embedSeconds = Date().timeIntervalSince(t2)
+            return split
         }
     } catch let phase as NemotronPhaseError {
         switch phase {
         case .load(let error):
-            die(phase.exitCode, "cannot load the Nemotron models from \(nemDir.path): \(error.localizedDescription)")
+            die(phase.exitCode, "cannot load the diarization models from \(modelsDir.path): \(error.localizedDescription)")
         case .stream(let error):
             die(phase.exitCode, "diarization failed: \(error.localizedDescription)")
         }
     } catch {
         die(.failure, "diarization failed: \(error.localizedDescription)")
     }
-    let (p, frames) = outcome.value
 
-    var timing = ["load": loadSeconds, "diarize": diarizeSeconds]
+    var timing = ["load": loadSeconds, "diarize": diarizeSeconds, "embed": embedSeconds,
+                  "units": Double(outcome.value.units)]
     if outcome.fellBack { timing["cpu_fallback"] = 1 }   // ~4x slower; timing_s is the only record that outlives stderr
-    let segments = Timeline.raw(Timeline.mergeGaps(Timeline.exclusive(probabilities: p, frameCount: frames)))
+    let segments = outcome.value.segments
     return (duration, segments, timing)
 }

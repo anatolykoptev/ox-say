@@ -2,6 +2,7 @@ import CoreML
 import FluidAudio
 import Foundation
 import Testing
+import SlotRecluster
 @testable import OxDiarCore
 
 private func os(_ major: Int, _ minor: Int = 0) -> OperatingSystemVersion {
@@ -90,6 +91,24 @@ private func os(_ major: Int, _ minor: Int = 0) -> OperatingSystemVersion {
     }
 }
 
+@Suite struct EmbeddingPinsTests {
+    /// The speaker-embedding set's revision is the one fetch-models.sh pins (`diar_rev`); the Go pin test
+    /// (TestDiarPinsAgreeAcrossLanguages) holds the same constant against internal/config.DiarModelsRevision.
+    @Test func theEmbeddingPinMatchesFetchModels() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("scripts/fetch-models.sh")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        let line = text.split(separator: "\n").first { $0.hasPrefix("diar_rev=") }
+        #expect(line == "diar_rev=\(Pins.modelsRevision)")
+    }
+
+    /// The loader accepts the models' revision marker only when it equals the revision the library asks for.
+    @Test func theModelsRevisionIsTheOneTheLibraryAsksFor() {
+        #expect(Pins.modelsRevision == Repo.diarizer.revision)
+    }
+}
+
 @Suite struct PinnedTests {
     @Test func theGPUIsLeftToParakeet() {
         #expect(Pinned.computeUnits == .cpuAndNeuralEngine)
@@ -109,6 +128,16 @@ private func os(_ major: Int, _ minor: Int = 0) -> OperatingSystemVersion {
     @Test func theNemotronPresetIsFast128() {
         #expect(Pinned.nemotron.modelFileName == "Nemotron3Diarizer_fast128.mlmodelc")
         #expect(Pinned.nemotron.chunkLen == 128)
+    }
+
+    /// ox-diar runs the speaker-embedding step with eDIAR's published numbers; a different one is a different accuracy
+    /// claim (the SlotSplit doc comment names the source of each).
+    @Test func theSlotSplitIsEDIARsRulesWithTheMeetingWideClusterLimit() {
+        let s = Pinned.slotSplit
+        #expect(s.maxCosine == 0.6)
+        #expect(s.minClusterSeconds == 2)
+        #expect(s.minClusterShare == 0.03)
+        #expect(s.maxClusters == 8)
     }
 
     /// OX_DIAR_COMPUTE_UNITS can only lower the units a Nemotron run asks for (CI runners have no Neural
@@ -135,6 +164,9 @@ private func os(_ major: Int, _ minor: Int = 0) -> OperatingSystemVersion {
             .joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
         #expect(code.contains("Pinned.withNemotronUnits(env: ProcessInfo.processInfo.environment) { units in"))
         #expect(code.contains("Pinned.loadNemotron(from: nemDir, computeUnits: units)"))
+        #expect(code.contains("Pinned.loadEmbedding(from: modelsDir, computeUnits: units)"))
+        // the split runs on the timeline with the pinned settings: a call site that skipped it would keep every test above green
+        #expect(code.contains("SlotSplit.run(spans: spans, settings: Pinned.slotSplit,"))
         for hardcoded in [".cpuOnly", ".cpuAndNeuralEngine", ".cpuAndGPU", ".all"] {
             #expect(!code.contains(hardcoded), "main.swift names \(hardcoded): the units must come from the environment")
         }

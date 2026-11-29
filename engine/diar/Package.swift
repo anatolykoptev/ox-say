@@ -14,8 +14,12 @@ let package = Package(
     targets: [
         // Everything that needs no model file: the OS gate, the pinned configuration, the audio reader and the JSON
         // the daemon reads. Linking FluidAudio here (types only) lets `swift test` pin the configuration.
-        .target(name: "OxDiarCore", dependencies: [.product(name: "FluidAudio", package: "FluidAudio")]),
+        // The slot re-cluster step (eDIAR's rules), self-contained so it can be published as a package of its own: Foundation
+        // and Accelerate only, no FluidAudio, no ox-diar type.
+        .target(name: "SlotRecluster"),
+        .target(name: "OxDiarCore", dependencies: ["SlotRecluster", .product(name: "FluidAudio", package: "FluidAudio")]),
         .executableTarget(name: "ox-diar", dependencies: ["OxDiarCore", .product(name: "FluidAudio", package: "FluidAudio")]),
+        .testTarget(name: "SlotReclusterTests", dependencies: ["SlotRecluster"]),
         .testTarget(name: "OxDiarCoreTests", dependencies: ["OxDiarCore", .product(name: "FluidAudio", package: "FluidAudio")]),
     ]
 )
