@@ -68,8 +68,13 @@ func errorDetail(data []byte) string {
 		return ""
 	}
 	d := strings.TrimSpace(strings.TrimSpace(e.Error.Type) + " " + strings.Join(strings.Fields(e.Error.Message), " "))
+	return clip(d)
+}
+
+// clip caps a server's message at maxDetail characters.
+func clip(d string) string {
 	if utf8.RuneCountInString(d) > maxDetail {
-		d = string([]rune(d)[:maxDetail])
+		return string([]rune(d)[:maxDetail])
 	}
 	return d
 }
@@ -150,7 +155,7 @@ func (h HTTPChat) Complete(ctx context.Context, r Request) (string, error) {
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", &StatusError{Code: resp.StatusCode, Detail: errorDetail(data)}
+		return "", classifyStatus(resp.StatusCode, data)
 	}
 	var out struct {
 		Choices []struct {
