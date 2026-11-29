@@ -39,6 +39,7 @@ func TestGroundNumbersNormalisesGroupingSpaces(t *testing.T) {
 		"budget 120 000 rubles",
 		"budget 120 000 rubles",
 		"pi 3,14",
+		"pi 3.14",
 		"no digits here",
 	}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
@@ -104,11 +105,11 @@ func TestComposeCountsAnUnenforcedSchemaAsAFailedChunk(t *testing.T) {
 	}
 }
 
-// Grounding is exact on digits and whole on dates, and forgiving only on the
-// writing of one number: grouping spaces, leading zeros, a time's separator.
-// Mutations: notes_ground.go -- bind no month to a day -> the "3 июня" rows
-// RED; collapse every space between digit runs -> the "3 14" rows RED; drop
-// the time keys -> the "09:30" rows RED.
+// Grounding compares numeric values only: a digit run is a value, leading zeros and thousands grouping are
+// writing, and no number is ever bound into a date or a time. A fact whose numbers are in the transcript survives;
+// a number the transcript lacks drops the line.
+// Mutations: notes_ground.go -- collapse every space between digit runs -> the "314" row RED; drop the leading-zero
+// trim -> the "09:30" row RED; drop the parts a decimal token offers -> the "09:30 over 9.30" row RED.
 func TestGroundingOracle(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -117,47 +118,40 @@ func TestGroundingOracle(t *testing.T) {
 		keep  bool
 	}{
 		{"grouped rubles", "the budget is 120 000 ₽", "120 000 ₽", true},
-		{"nbsp grouping", "the budget is 120 000 ₽", "120 000 ₽", true},
-		{"thin grouping", "the budget is 120 000 ₽", "120 000 ₽", true},
+		{"nbsp grouping", "the budget is 120\u00a0000 ₽", "120 000 ₽", true},
+		{"thin grouping", "the budget is 120\u2009000 ₽", "120 000 ₽", true},
+		{"narrow nbsp grouping", "the budget is 120\u202f000 ₽", "120 000 ₽", true},
 		{"millions", "we raised 1 200 000 so far", "1 200 000", true},
 		{"millions ungrouped", "we raised 1 200 000 so far", "1200000", true},
-		{"invented amount", "the budget is 120 000 ₽", "130 000 ₽", false},
+		{"invented amount", "the budget is 120 000 ₽", "120 500 ₽", false},
 		{"ordinal", "до 3-го числа", "3-го", true},
 		{"range", "рост 10–15%", "10–15%", true},
 		{"range invented end", "рост 10–15%", "10–20%", false},
 		{"decimal comma", "pi is 3,14", "3,14", true},
-		{"decimal point is another writing", "pi is 3,14", "3.14", false},
+		{"decimal point and comma are one value", "pi is 3,14", "3.14", true},
+		{"decimal invented", "pi is 3,14", "3.15", false},
 		{"time leading zero", "встреча в 9:30 утра", "09:30", true},
-		{"time dot", "встреча в 9.30 утра", "9:30", true},
-		{"time space", "встреча в 9 30 утра", "09:30", true},
+		{"time over a dotted chunk", "встреча в 9.30 утра", "09:30", true},
+		{"time dotted over a colon chunk", "встреча в 9:30 утра", "9.30", true},
+		{"time over a spaced chunk", "встреча в 9 30 утра", "09:30", true},
 		{"time other minute", "встреча в 9:30 утра", "9:45", false},
+		{"time without a time word", "Start time: 9 30.", "09:30", true},
 		{"adjacent numbers are not one", "rooms 3 14 and 5", "314", false},
 		{"adjacent numbers kept apart", "rooms 3 14 and 5", "3 14", true},
-		{"day of another month", "3 мая, 10 июня", "3 июня", false},
-		{"first date whole", "3 мая, 10 июня", "3 мая", true},
-		{"second date whole", "3 мая, 10 июня", "10 июня", true},
-		{"swapped day and month", "3 мая, 10 июня", "10 мая", false},
-		{"ordinal day with month", "до 3-го июня", "3 июня", true},
-		{"en month first, ru order", "deadline March 3", "3 March", true},
-		{"en day first", "deadline 3 March", "March 3", true},
-		{"en month without day", "we met in March", "March 3", false},
-		{"en second date", "March 3, June 10", "June 3", false},
+		{"month name plays no role", "3 мая, 10 июня", "3 июня", true},
+		{"day absent", "3 мая, 10 июня", "12 июня", false},
+		{"abbreviated month with a period", "Deadline: Jun. 3", "June 3", true},
+		{"date then another date", "The first deadline is June 3. July 4 is the second.", "June 3", true},
+		{"date then a headcount", "On 3 June 12 people registered.", "June 3", true},
+		{"day after a sentence end", "Use room 12. June 3 is the deadline.", "June 3", true},
+		{"ru day after a sentence end", "Комната 12. 3 июня дедлайн.", "3 июня", true},
+		{"day in neither", "Use room 3. We meet in June.", "June 12", false},
+		{"month without a day", "we met in March", "March 3", false},
 		{"year not spoken", "3 мая", "3 мая 2026", false},
 		{"year spoken, not asked", "3 мая 2026", "3 мая", true},
 		{"numeric date", "сдать до 03.06.2026", "3 июня 2026", true},
-		{"numeric date other month", "сдать до 03.06.2026", "3 мая 2026", false},
-		{"sentence end keeps the day away from the month", "Use room 12. June 3 is the deadline.", "June 3", true},
-		{"invented day across a sentence end", "Use room 12. June 3 is the deadline.", "June 12", false},
-		{"ru sentence end keeps the day away", "Комната 12. 3 июня дедлайн.", "3 июня", true},
-		{"ru invented day across a sentence end", "Комната 12. 3 июня дедлайн.", "12 июня", false},
-		{"semicolon splits too", "room 12; June 3 it is", "June 12", false},
-		{"month without a day, day after a sentence end", "We meet in June. 12 people came.", "June 12", false},
-		{"month without a day, day before a sentence end", "Room 12. June is the deadline.", "June 12", false},
-		{"ru month without a day, day before a sentence end", "Комната 12. Июнь дедлайн.", "12 июня", false},
-		{"ru month without a day, day after a sentence end", "Дедлайн в июне. 12 человек пришли.", "12 июня", false},
-		{"spaced pair without time context", "rooms 3 14 and 5", "03:14", false},
-		{"spaced time after at", "meet at 9 30 sharp", "9:30", true},
-		{"spaced time before a marker", "приходи 9 30 вечера", "09:30", true},
+		{"numeric date invented year", "сдать до 03.06.2026", "3 июня 2027", false},
+		{"no digits", "nothing numeric here", "next Friday", true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

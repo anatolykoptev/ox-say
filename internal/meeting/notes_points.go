@@ -168,7 +168,7 @@ type textIndex struct {
 	speakers []string              // who spoke each turn, as the transcript prints it
 	them     string                // the label of the single far-side voice
 	at       map[string][]tokenPos // where each word occurs
-	facts    map[string]bool       // the keys of the numbers and dates the text says (see parseFacts)
+	facts    map[string]bool       // the numeric values the text says (see parseValues)
 }
 
 type tokenPos struct{ turn, pos int }
@@ -179,7 +179,8 @@ func newTextIndex(text string) textIndex {
 	for _, line := range strings.Split(text, "\n") {
 		prefix := turnPrefix.FindString(line)
 		spoken := line[len(prefix):]
-		for _, k := range parseFacts(spoken).have {
+		_, have := parseValues(spoken)
+		for _, k := range have {
 			x.facts[k] = true
 		}
 		toks := quoteTokens(spoken)
