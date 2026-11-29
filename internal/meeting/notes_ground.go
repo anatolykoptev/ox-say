@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -29,6 +30,7 @@ const (
 	century       = 2000
 	maxFillers    = 2 // ordinal endings and "of the" the day and its month may be apart by
 	numSeparators = ".,:/"
+	clauseEnds    = ".!?;:\n" // a day and a month on two sides of one of these are two statements
 )
 
 var (
@@ -49,6 +51,11 @@ var (
 		{"январ", 1}, {"феврал", 2}, {"март", 3}, {"апрел", 4}, {"июн", 6}, {"июл", 7}, {"август", 8},
 		{"сентябр", 9}, {"октябр", 10}, {"ноябр", 11}, {"декабр", 12},
 	}
+	// timeBefore and timeAfter are the words that make two plain numbers one time: "в 9 30", "9 30 вечера".
+	timeBefore = map[string]bool{"в": true, "во": true, "at": true, "by": true, "до": true, "с": true, "со": true,
+		"к": true, "until": true, "till": true, "from": true, "около": true, "around": true}
+	timeAfter = map[string]bool{"ч": true, "час": true, "часа": true, "часов": true, "h": true, "hrs": true,
+		"hours": true, "am": true, "pm": true, "утра": true, "вечера": true, "дня": true, "ночи": true}
 	// dayFillers sit between a day and its month: the ending of an ordinal and "of the".
 	dayFillers = map[string]bool{"го": true, "й": true, "е": true, "rd": true, "th": true, "st": true, "nd": true,
 		"of": true, "the": true, "числа": true}
@@ -61,6 +68,7 @@ type groundTok struct {
 	day        int      // a plain integer 1..31, else 0
 	year       int      // a plain four-digit year, else 0
 	month      int      // a month word, else 0
+	word       string   // a word's text
 	filler     bool
 	used       bool // taken into a date
 	extra      []string
@@ -82,7 +90,7 @@ func parseFacts(s string) spokenFacts {
 		if toks[i].month == 0 {
 			continue
 		}
-		if keys, ok := bindDate(toks, i); ok {
+		if keys, ok := bindDate(s, toks, i); ok {
 			f.need = append(f.need, keys[len(keys)-1:])
 			f.have = append(f.have, keys...)
 		}
@@ -119,6 +127,7 @@ func tokenize(s string) []groundTok {
 				}
 			}
 		} else {
+			t.word = text
 			t.month = monthOf(text)
 			t.filler = dayFillers[text]
 		}
@@ -139,12 +148,17 @@ func monthOf(word string) int {
 	return 0
 }
 
-// bindDate joins the month word at i with the unused day beside it: the one before ("3 мая") first, else the one
-// after ("March 3"). A year right after the date belongs to it. keys are the date's keys, the strictest last.
-func bindDate(toks []groundTok, i int) (keys []string, ok bool) {
-	day := dayNear(toks, i, -1)
+// bindDate joins the month word at i with the unused day beside it, never across a clause end: the order of the
+// month's language first (Russian "3 июня", the day before; English "June 3", the day after), else the other side.
+// A year right after the date belongs to it. keys are the date's keys, the strictest last.
+func bindDate(s string, toks []groundTok, i int) (keys []string, ok bool) {
+	sides := [2]int{-1, 1}
+	if toks[i].word != "" && toks[i].word[0] < utf8.RuneSelf { // Latin: "June 3" is the common order
+		sides = [2]int{1, -1}
+	}
+	day := dayNear(s, toks, i, sides[0])
 	if day < 0 {
-		if day = dayNear(toks, i, 1); day < 0 {
+		if day = dayNear(s, toks, i, sides[1]); day < 0 {
 			return nil, false
 		}
 	}
@@ -159,11 +173,19 @@ func bindDate(toks []groundTok, i int) (keys []string, ok bool) {
 	return keys, true
 }
 
-// dayNear is the index of the unused day within maxFillers filler words of i in direction step, else -1.
-func dayNear(toks []groundTok, i, step int) int {
+// dayNear is the index of the unused day within maxFillers filler words of i in direction step, else -1. The text
+// between the month and the day holds no clause end, and a day another month follows ("3 June 10 July") is that
+// month's.
+func dayNear(s string, toks []groundTok, i, step int) int {
 	skipped := 0
 	for k := i + step; k >= 0 && k < len(toks); k += step {
+		if strings.ContainsAny(gapBetween(s, toks, k, k-step), clauseEnds) {
+			return -1
+		}
 		if toks[k].day > 0 && !toks[k].used {
+			if step > 0 && k+1 < len(toks) && toks[k+1].month > 0 && toks[i].word[0] < utf8.RuneSelf {
+				return -1
+			}
 			return k
 		}
 		if !toks[k].filler || skipped >= maxFillers {
@@ -174,13 +196,26 @@ func dayNear(toks []groundTok, i, step int) int {
 	return -1
 }
 
-// spacedTime is the time key of "9 30": two numbers one plain space apart, an hour and two-digit minutes.
+// gapBetween is the text between tokens a and b, in either order.
+func gapBetween(s string, toks []groundTok, a, b int) string {
+	if a > b {
+		a, b = b, a
+	}
+	return s[toks[a].end:toks[b].start]
+}
+
+// spacedTime is the time key of "9 30": two numbers one plain space apart, an hour and two-digit minutes, with a
+// time word next to them ("в 9 30", "9 30 вечера"). Two bare numbers ("rooms 3 14") are not a time.
 func spacedTime(s string, toks []groundTok, i int) string {
 	if i+1 >= len(toks) || s[toks[i].end:toks[i+1].start] != " " {
 		return ""
 	}
-	a, b := s[toks[i].start:toks[i].end], s[toks[i+1].start:toks[i+1].end]
-	return timeKey(a, b)
+	before := i > 0 && timeBefore[toks[i-1].word] && !strings.ContainsAny(gapBetween(s, toks, i-1, i), clauseEnds)
+	after := i+2 < len(toks) && timeAfter[toks[i+2].word] && !strings.ContainsAny(gapBetween(s, toks, i+1, i+2), clauseEnds)
+	if !before && !after {
+		return ""
+	}
+	return timeKey(s[toks[i].start:toks[i].end], s[toks[i+1].start:toks[i+1].end])
 }
 
 // timeKey is "t:H:MM" when h and m read as an hour and minutes, else "".

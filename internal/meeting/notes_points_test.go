@@ -146,6 +146,18 @@ func TestGroundingOracle(t *testing.T) {
 		{"year spoken, not asked", "3 мая 2026", "3 мая", true},
 		{"numeric date", "сдать до 03.06.2026", "3 июня 2026", true},
 		{"numeric date other month", "сдать до 03.06.2026", "3 мая 2026", false},
+		{"sentence end keeps the day away from the month", "Use room 12. June 3 is the deadline.", "June 3", true},
+		{"invented day across a sentence end", "Use room 12. June 3 is the deadline.", "June 12", false},
+		{"ru sentence end keeps the day away", "Комната 12. 3 июня дедлайн.", "3 июня", true},
+		{"ru invented day across a sentence end", "Комната 12. 3 июня дедлайн.", "12 июня", false},
+		{"semicolon splits too", "room 12; June 3 it is", "June 12", false},
+		{"month without a day, day after a sentence end", "We meet in June. 12 people came.", "June 12", false},
+		{"month without a day, day before a sentence end", "Room 12. June is the deadline.", "June 12", false},
+		{"ru month without a day, day before a sentence end", "Комната 12. Июнь дедлайн.", "12 июня", false},
+		{"ru month without a day, day after a sentence end", "Дедлайн в июне. 12 человек пришли.", "12 июня", false},
+		{"spaced pair without time context", "rooms 3 14 and 5", "03:14", false},
+		{"spaced time after at", "meet at 9 30 sharp", "9:30", true},
+		{"spaced time before a marker", "приходи 9 30 вечера", "09:30", true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
