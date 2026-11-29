@@ -649,7 +649,7 @@ func TestWhoSaidWhatScorerSynthetic(t *testing.T) {
 func TestWhoSaidWhatScorerManualTimeline(t *testing.T) {
 	// The exclusive manual timeline end to end at fixture size: a ParseDiarization-shaped diarization where
 	// every reference word sits in its speaker's segment must score 1.0. Two 60 s speakers keep
-	// both clusters substantial (>=45 s and >=8 %), so Decide's Mode is VoicesOffer and
+	// both clusters substantial (>=45 s and >=3 %), so Decide's Mode is VoicesOffer and
 	// AssignVoices runs. No embeddings, as the shipped manual timeline carries none.
 	diar := []byte(`{"version":1,"duration_s":120,"speakers":[
 		{"id":0,"speech_s":60},
