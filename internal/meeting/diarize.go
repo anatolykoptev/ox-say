@@ -21,8 +21,11 @@ const (
 	// recordings (it binds above 25 min of speech); it was 8 %, which caps a meeting at 12 voices and, with a chair
 	// holding half the speech, at 6: on three public hour-long meetings (TestDecideKeepsEveryClusterOfALongMeeting)
 	// it folded 2 to 4 real clusters into the nearest voice and cost 9 and 20 points of who-said-what accuracy.
-	// Every cluster of 45 s or more in those meetings was a real voice; 3 % is the middle of the 2 % to 4 % range
-	// over which the measurement does not move.
+	// Every cluster of 45 s or more in those meetings was a real voice. 3 % was picked on those three meetings (2 % and
+	// 4 % score the same there); the cost is a false split of one speaker between 3 % and 8 % of the speech, which
+	// used to fold back into its speaker and is now a voice of its own: of the 15 files of the 2026-10-30 bake-off
+	// it changes one, ru_movie_podcast (a 319 s false split, 5.6 %, 3 speakers read as 4). Only speaker embeddings
+	// can tell that split from a real quiet speaker.
 	SubstantialSeconds = 45.0
 	SubstantialShare   = 0.03
 	// AutoVoices: this many substantial clusters or more label the transcript
