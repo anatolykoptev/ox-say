@@ -260,7 +260,8 @@ func TestRunDiarizerSkipsARecordingAboveTheSizeCap(t *testing.T) {
 
 // The numbers that must be the same in two languages are compared, read from the source of the other side:
 // the models revision (fetch-models.sh, Pins.swift, config), the oldest macOS and ox-diar's exit codes.
-// Mutations: scripts/fetch-models.sh, change `nem_rev=` or `diar_rev=` to another revision -> RED; engine/diar Pins.swift, change `modelsRevision` -> RED; engine/diar/Sources/OxDiarCore/
+// Mutations: scripts/fetch-models.sh, change `nem_rev=` or `diar_rev=` to another revision -> RED;
+// engine/diar/Sources/OxDiarCore/Pins.swift, change `modelsRevision` -> RED; engine/diar/Sources/OxDiarCore/
 // Platform.swift, change `minimumMajor = 15` to `14` -> RED; engine/diar/Sources/OxDiarCore/Platform.swift, change
 // `case unsupportedOS = 5` to `= 6` -> RED.
 func TestDiarPinsAgreeAcrossLanguages(t *testing.T) {

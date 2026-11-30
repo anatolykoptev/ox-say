@@ -128,11 +128,11 @@ func TestDecideBoundaries(t *testing.T) {
 }
 
 // A long meeting with a chair: the chair holds the biggest cluster and every other voice is a few minutes. The
-// speech seconds are ox-diar's output (Nemotron 3 fast128) on three public Kremlin meetings (kremlin.ru, CC BY 4.0),
-// 1 h each; clusters are numbered by descending speech. Checked against the official transcripts, none of these
+// speech seconds are ox-diar's output (Nemotron 3 fast128) on three public hour-long Russian-language meetings with
+// official transcripts; clusters are numbered by descending speech. Checked against the transcripts, none of these
 // clusters is spurious: each is a real speaker's speech, or the speech of several speakers who share one engine
 // slot (the engine holds at most 8, Timeline.slots, so 8 is the most this table can reach). With the old 8 % bar the
-// 12-speaker meeting read as 6 voices and the culture council as 4, and the words of every folded cluster went to
+// 12-speaker meeting read as 6 voices and the 14-speaker one as 4, and the words of every folded cluster went to
 // the nearest of the voices left.
 // Mutation: internal/meeting/diarize.go, set `SubstantialShare` back to `0.08` -> RED (6 and 4 voices).
 func TestDecideKeepsEveryClusterOfALongMeeting(t *testing.T) {
@@ -141,9 +141,9 @@ func TestDecideKeepsEveryClusterOfALongMeeting(t *testing.T) {
 		speech []float64
 		voices int
 	}{
-		{"government meeting, 12 speakers", []float64{717.62, 607.51, 562, 446, 404, 304, 275, 151}, 8},
-		{"council, 6 speakers", []float64{1397, 837, 494, 454, 408, 331}, 6},
-		{"culture council, 14 speakers in the hour", []float64{1173, 699, 568, 392, 240, 184, 180, 152}, 8},
+		{"a meeting of 12 speakers", []float64{717.62, 607.51, 562, 446, 404, 304, 275, 151}, 8},
+		{"a meeting of 6 speakers", []float64{1397, 837, 494, 454, 408, 331}, 6},
+		{"a meeting of 14 speakers, the first hour", []float64{1173, 699, 568, 392, 240, 184, 180, 152}, 8},
 	} {
 		p := Decide(diar(c.speech...))
 		if p.Mode != VoicesAuto || p.Voices != c.voices {

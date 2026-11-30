@@ -14,12 +14,13 @@
 #                                                 fetches this one model and nothing else; the daemon names the
 #                                                 catalog file, its pinned SHA-256 and its pinned resolve URL, and
 #                                                 runs it from $OX_SAY_HOME/fetch-models.sh.
-#   Core ML community-1 diarization models (CC-BY-4.0), 24 files and 4 documents, 22 MB, in <dest>/diar/speaker-diarization/: who
-#                                                 spoke on a group call (ox-diar). In the default set; --diar-only fetches
-#                                                 just these.
 #   Nemotron 3 Diarization fast128 (OpenMDW-1.1), 5 files and 2 documents, 199 MB, in <dest>/diar/nemotron-3-diarization/:
-#                                                 the ox-diar engine that replaces the pyannote pipeline. In the default set
-#                                                 and in --diar-only on every Apple Silicon Mac, whatever its macOS; --nemotron-only fetches just it.
+#                                                 who spoke on a group call (ox-diar). In the default set and in --diar-only
+#                                                 on every Apple Silicon Mac, whatever its macOS; --nemotron-only fetches just it.
+#   Core ML community-1 speaker-embedding models (CC-BY-4.0), 24 files and 4 documents, 22 MB, in
+#                                                 <dest>/diar/speaker-diarization/: which voice is which (ox-diar embeds the
+#                                                 segments Nemotron finds). Fetched with the Nemotron set and nowhere else
+#                                                 (the set is useless without it): the default set and --diar-only on Apple Silicon.
 #   MossFormer2 SE 48K Core ML voice cleanup (Apache-2.0), 8 files and 4 documents, 131 MB, in
 #                                                 <dest>/clean/mossformer2-se-48k/: ox-clean. In NO default set, on any Mac:
 #                                                 the daemon runs --clean-only on the user's first use of cleanup. Apple Silicon
@@ -168,9 +169,9 @@ fi
 # SHA-256, the rest by git blob id). Stored as <dest>/diar/speaker-diarization/<path>, the layout FluidAudio's offline
 # loader expects under `ox-diar --models <dest>/diar`. CC-BY-4.0 (attribution in NOTICE). The three documents the
 # licence asks us to keep (LICENSE, NOTICE.md, README.md with the citations) and PROVENANCE.md come with them. Bumping
-# the revision means new hashes and a new modelsRevision in engine/diar's Pins.swift (a unit test compares it with the
-# library's own pin, and engine/diar/build.sh compares it with diar_rev). Task 20b.2 adds the Go side
-# (internal/config DiarModelsRevision) and TestDiarPinsAgreeAcrossLanguages, which compares the three.
+# the revision means new hashes here, a new modelsRevision in engine/diar's Pins.swift and a new
+# config.DiarModelsRevision: TestDiarPinsAgreeAcrossLanguages compares the three, and a Swift test compares Pins.swift with the
+# library's own pin.
 diar_rev=df2625ac79a7ac6b65ad868fee6d80f320da4232
 diar_url=https://huggingface.co/FluidInference/speaker-diarization-coreml/resolve/$diar_rev
 diar_files=(
@@ -210,9 +211,8 @@ for entry in "${diar_files[@]}" "${diar_docs[@]}"; do
     read -r sum rel <<< "$entry"
     diar_models+=("diar/speaker-diarization/$rel $sum $diar_url $rel")
 done
-models+=("${diar_models[@]}")
 
-# Nemotron 3 Diarization (the ox-diar engine that replaces the pyannote pipeline): FluidInference/nemotron-3-diarization-coreml, the Core ML conversion of
+# Nemotron 3 Diarization (ox-diar): FluidInference/nemotron-3-diarization-coreml, the Core ML conversion of
 # nvidia/Nemotron-3-Diarization (OpenMDW-1.1), fast128 preset (monolithic/v2), at the revision the spike measured. Stored as
 # <dest>/diar/nemotron-3-diarization/, the flat layout Nemotron3Models.load(config:directory:) reads. Never `main`: the
 # library's own default revision is a moving branch. Bumping means new hashes here and nem_rev in
@@ -241,11 +241,11 @@ for entry in "${nem_files[@]}" "${nem_docs[@]}"; do
     nem_models+=("diar/nemotron-3-diarization/$rel $sum $nem_url $remote")
 done
 
-# A Mac that cannot run ox-diar gets no 199 MB it cannot use: the engine refuses Intel (internal/daemon/diarize.go
+# A Mac that cannot run ox-diar gets no 221 MB (the two sets) it cannot use: the engine refuses Intel (internal/daemon/diarize.go
 # diarReady), so the set joins the default list and --diar-only on Apple Silicon only. The macOS version is NOT
 # tested: a Mac installed on macOS 14 that later upgrades to 15 gets no new fetch (nothing re-runs this script
 # without a release), and the daemon reads only the Nemotron marker, so a version test here would leave it at
-# models_missing for good. The set waits on disk (199 MB) while diarReady answers os_too_old.
+# models_missing for good. The sets wait on disk (221 MB) while diarReady answers os_too_old.
 # OX_SAY_NEMOTRON=1 forces the set on (a seeded test dir, a CI cache); =0 forces it off.
 nemotron_ok() {
     case ${OX_SAY_NEMOTRON:-} in
@@ -259,7 +259,7 @@ nemotron_ok() {
 
 nem_in_set=0
 if nemotron_ok; then
-    models+=("${nem_models[@]}")   # Nemotron last
+    models+=("${diar_models[@]}" "${nem_models[@]}")   # the speaker-embedding set, then Nemotron last
     nem_in_set=1
 fi
 
@@ -305,10 +305,11 @@ if [ "$notes_only" = 1 ]; then
     models=("$notes_file $notes_sha $notes_url")
 fi
 if [ "$diar_only" = 1 ]; then
-    models=("${diar_models[@]}")
-    if [ "$nem_in_set" = 1 ]; then
-        models+=("${nem_models[@]}")
+    if [ "$nem_in_set" != 1 ]; then
+        echo "nothing to fetch: ox-diar does not run on this Mac"   # an empty list would trip `set -u` on bash 3.2
+        exit 0
     fi
+    models=("${diar_models[@]}" "${nem_models[@]}")
 fi
 if [ "$nemotron_only" = 1 ]; then
     models=("${nem_models[@]}")
@@ -477,10 +478,10 @@ done
 # to expect (ox-diar sets it to diar_rev); .ox-say-revision is the same contract for the nemotron set, ours because no
 # loader outside this repo reads it. Each marker is written last, after every file of its set passed its checksum, so
 # an interrupted fetch has no marker: ox-diar cannot load it, and the daemon will not call the models ready either
-# (Task 20b.2: Config.DiarModelsReady). An old marker is removed before the first file of its set is fetched, for the
+# (Config.DiarModelsReady). An old marker is removed before the first file of its set is fetched, for the
 # same reason. The clean set's marker is the same contract, read by the daemon alone (Config.CleanModelsReady).
 if [ "$notes_only" != 1 ] && [ "$clean_only" != 1 ]; then
-    if [ "$nemotron_only" != 1 ]; then
+    if [ "$nemotron_only" != 1 ] && [ "$nem_in_set" = 1 ]; then
         printf '%s\n' "$diar_rev" > "$dest/diar/speaker-diarization/.fluidaudio-revision.part"
         mv "$dest/diar/speaker-diarization/.fluidaudio-revision.part" "$dest/diar/speaker-diarization/.fluidaudio-revision"
     fi

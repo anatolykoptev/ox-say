@@ -75,6 +75,8 @@
 set -u
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
+# the revision of the speaker-embedding set, read from the script under test: one source, not three copies
+diar_rev=$(sed -n 's/^diar_rev=//p' "$root/scripts/fetch-models.sh")
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ox-say-fetchtest.XXXXXX")
 fails=0
 trap 'rm -rf "${tmp:?}"' EXIT
@@ -189,7 +191,7 @@ fi
 # A marker from an earlier complete fetch must not outlive a failed one: the next run replaces files, and a marker over a
 # half-replaced set would tell the loader the models are all there.
 mkdir -p "$tmp/ddest2/diar/speaker-diarization"
-echo "df2625ac79a7ac6b65ad868fee6d80f320da4232" > "$tmp/ddest2/diar/speaker-diarization/.fluidaudio-revision"
+echo "$diar_rev" > "$tmp/ddest2/diar/speaker-diarization/.fluidaudio-revision"
 OX_SAY_MODELS_FROM="$tmp/dfrom" bash "$root/scripts/fetch-models.sh" --diar-only "$tmp/ddest2" > /dev/null 2>&1
 if [ ! -e "$tmp/ddest2/diar/speaker-diarization/.fluidaudio-revision" ]; then
     pass "a failed fetch removes the marker of an earlier one"
@@ -201,7 +203,7 @@ fi
 # be the only one listed): its own directory and marker; a bad file there removes ITS marker and leaves the WeSpeaker
 # marker alone.
 mkdir -p "$tmp/ndest/diar/speaker-diarization" "$tmp/nfrom/diar/nemotron-3-diarization"
-echo "df2625ac79a7ac6b65ad868fee6d80f320da4232" > "$tmp/ndest/diar/speaker-diarization/.fluidaudio-revision"
+echo "$diar_rev" > "$tmp/ndest/diar/speaker-diarization/.fluidaudio-revision"
 mkdir -p "$tmp/ndest/diar/nemotron-3-diarization"
 echo "25a90f97f254428d4b30374b76af9c74fdee8327" > "$tmp/ndest/diar/nemotron-3-diarization/.ox-say-revision"
 mkdir -p "$tmp/nfrom/diar/nemotron-3-diarization/Nemotron3Diarizer_fast128.mlmodelc"
@@ -237,6 +239,7 @@ done
 out=$(PATH="$d/bin:$PATH" OX_SAY_NEMOTRON=0 bash "$root/scripts/fetch-models.sh" --diar-only "$d/dest" 2>&1); rc=$?
 if [ "$rc" -eq 0 ]; then pass "OX_SAY_NEMOTRON=0 --diar-only completes"; else fail "OX_SAY_NEMOTRON=0 --diar-only failed (rc $rc): $out"; fi
 case $out in *nemotron*) fail "OX_SAY_NEMOTRON=0 still listed the nemotron set: $out" ;; *) pass "OX_SAY_NEMOTRON=0 skips the nemotron set" ;; esac
+case $out in *"ok      diar/speaker-diarization/"*) fail "OX_SAY_NEMOTRON=0 still fetched the speaker-embedding set (useless without Nemotron): $out" ;; *) pass "OX_SAY_NEMOTRON=0 skips the speaker-embedding set too" ;; esac
 
 # The gate itself, on faked Macs: with OX_SAY_NEMOTRON unset, nemotron_ok reads uname -m and hw.optional.arm64 (not
 # the macOS version: a Mac that upgrades 14 -> 15 later must already hold the set), so fakes on PATH answer for another machine — including the Rosetta case, an x86_64
@@ -313,10 +316,12 @@ nem_listed() {
         *) fail "$1 — the first nemotron file reached no copy line: $3"; return ;;
     esac
     n=$(printf '%s\n' "$3" | grep -c '^ok      diar/nemotron-3-diarization/')
-    if [ "$n" = 7 ]; then pass "$1"; else fail "$1 — $n of 7 nemotron files reached 'ok': $3"; fi
+    e=$(printf '%s\n' "$3" | grep -c '^ok      diar/speaker-diarization/')
+    if [ "$n" = 7 ] && [ "$e" = 28 ]; then pass "$1 (with the 28 speaker-embedding files)"; else fail "$1 — $n of 7 nemotron and $e of 28 embedding files reached 'ok': $3"; fi
 }
 nem_not_listed() {
     case $3 in *nemotron*) fail "$1 — the nemotron set was fetched: $3"; return ;; esac
+    case $3 in *speaker-diarization*) fail "$1 — the speaker-embedding set was fetched without Nemotron: $3"; return ;; esac
     if [ "$2" = 0 ]; then pass "$1"; else fail "$1 — the run failed (rc $2): $3"; fi
 }
 
@@ -727,7 +732,7 @@ grep '^    "[0-9a-f]\{64\}  ' "$root/scripts/fetch-models.sh" | sed 's/^    "[0-
     mkdir -p "$d/dest/diar/speaker-diarization/$(dirname "$rel")"
     printf intact > "$d/dest/diar/speaker-diarization/$rel"
 done
-echo df2625ac79a7ac6b65ad868fee6d80f320da4232 > "$d/dest/diar/speaker-diarization/.fluidaudio-revision"
+echo "$diar_rev" > "$d/dest/diar/speaker-diarization/.fluidaudio-revision"
 echo "not the model" > "$d/from/qwen-talker-0.6b-base-Q8_0.gguf"
 PATH="$d/bin:$PATH" OX_SAY_MODELS_FROM="$d/from" bash "$root/scripts/fetch-models.sh" "$d/dest" > "$d/out" 2>&1
 rc=$?
