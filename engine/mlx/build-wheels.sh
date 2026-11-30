@@ -21,8 +21,17 @@ work=$(cd "$work" && pwd)
 out=$(cd "$out" && pwd)
 [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] || { echo "engine/mlx/build-wheels.sh: an arm64 Mac is required" >&2; exit 1; }
 
+command -v uv > /dev/null || { echo "engine/mlx/build-wheels.sh: uv is not on PATH" >&2; exit 1; }
 mlx_fetch_python "$work" "$work"
 py="$work/python/bin/python3"
+# The build backends come from a hashed, binary-only lock into a scratch environment, and pip builds with
+# --no-build-isolation: no build dependency is fetched outside a hash (a build backend runs arbitrary code).
+rm -rf "${work:?}/buildenv"
+"$py" -m venv "$work/buildenv"
+uv pip install --python "$work/buildenv/bin/python" --cache-dir "$work/uv-cache" --no-config --no-deps \
+    --require-hashes --only-binary :all: -r "$here/build-requires.lock" > "$work/buildenv.log" 2>&1 \
+    || { tail -20 "$work/buildenv.log" >&2; echo "engine/mlx/build-wheels.sh: installing the build backends failed" >&2; exit 1; }
+bpy="$work/buildenv/bin/python"
 mlx_fetch "$OMLX_WHEEL_URL" "$OMLX_WHEEL_SHA256" "$work/$OMLX_WHEEL_NAME"
 
 # The git requirements of the oMLX wheel, as "name url@commit" lines, and the pins the same lines must equal.
@@ -55,7 +64,7 @@ while read -r name spec; do
     # name and the wheel filename then stops parsing. no-local-version keeps the public part; the commit is
     # in pins.env and in the release notes of the pack tag.
     envname=SETUPTOOLS_SCM_OVERRIDES_FOR_$(printf '%s' "$name" | tr 'a-z-' 'A-Z_')
-    if ! env "$envname"='{local_scheme="no-local-version"}' "$py" -m pip wheel --no-deps --no-cache-dir --quiet -w "$out" "git+$spec" > "$work/wheel-$name.log" 2>&1; then
+    if ! env "$envname"='{local_scheme="no-local-version"}' "$bpy" -m pip wheel --no-build-isolation --no-deps --no-cache-dir --quiet -w "$out" "git+$spec" > "$work/wheel-$name.log" 2>&1; then
         tail -20 "$work/wheel-$name.log" >&2
         echo "engine/mlx/build-wheels.sh: building $name from $spec failed" >&2
         exit 1

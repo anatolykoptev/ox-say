@@ -3,8 +3,8 @@
 #   OX_MLX_WHEELS=<dir> engine/mlx/build.sh <work-dir> <out-dir> <macos15|macos26>
 #     -> <out-dir>/notes-mlx-<variant>.tar.gz
 #
-# <dir> holds the wheels of the wheels stage (build-wheels.sh, or the assets of the pack's release tag) and its
-# gitwheels.lock. The variants differ only in the mlx and mlx-metal wheels (macosx_15_0 or macosx_26_0).
+# <dir> holds the wheels of the wheels stage (build-wheels.sh; in CI the same run's artifact) and its gitwheels.lock.
+# The variants differ only in the mlx and mlx-metal wheels (macosx_15_0 or macosx_26_0).
 # Everything is installed with --require-hashes --only-binary :all:, into the interpreter's own site-packages
 # (the launcher runs `python -I`, which sees no other path). Never `strip`: it invalidates signatures.
 # check.sh is the gate on the tarball; the build itself checks only what it needs to continue.
@@ -29,7 +29,7 @@ out=$(cd "$out" && pwd)
 wheels=$(cd "$wheels" && pwd)
 
 # The wheels stage lock: once engine/mlx/gitwheels.lock is committed (the pin PR after the tag exists) the
-# downloaded one must equal it, so a replaced release asset cannot change what the pack installs.
+# one in <dir> must equal it, so a later rebuild cannot silently change what the pack installs.
 [ -f "$wheels/gitwheels.lock" ] || { echo "engine/mlx/build.sh: $wheels/gitwheels.lock is missing" >&2; exit 1; }
 if [ -f "$here/gitwheels.lock" ] && ! cmp -s "$here/gitwheels.lock" "$wheels/gitwheels.lock"; then
     echo "engine/mlx/build.sh: $wheels/gitwheels.lock differs from the pinned engine/mlx/gitwheels.lock" >&2
