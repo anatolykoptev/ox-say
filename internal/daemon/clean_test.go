@@ -801,7 +801,7 @@ func TestSpeechStartDuringACleanupGetsAClearError(t *testing.T) {
 // The daemon's own outer time cap is a 504 with a log line; a client that left gets nothing written.
 // Mutation: clean.go Clean, delete the `cleanOuterCap` DeadlineExceeded branch -> RED (500).
 func TestOuterCapIs504AndAClientThatLeftGetsNoAnswer(t *testing.T) {
-	_, h, _ := newCleanDaemon(t, `sleep 5; cp "$IN" "$OUT"`)
+	_, h, _ := newCleanDaemon(t, `exec sleep 5`)
 	dir := t.TempDir()
 	in := filepath.Join(dir, "in.wav")
 	makeWav(t, in, 1)
