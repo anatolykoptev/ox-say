@@ -81,12 +81,12 @@ public enum Pinned {
         return models
     }
 
-    /// The speaker-embedding step's settings, eDIAR's rules (see `SlotSplit`): a slot is split only when the head is
+    /// The speaker-embedding step's settings, eDIAR's rules (see `SlotRecluster`): a slot is split only when the head is
     /// saturated, into at most `maxClusters` clusters whose centroids stay below 0.6 cosine of each other and that hold
     /// 2 s and 3 % of the slot each. The numbers are eDIAR's, not fitted here; the changes are `maxClusters`, 8 instead
-    /// of its 4 (a finished meeting, not a 90 s window: on the culture council DER is 25.5 as is, 16.1 at 4, 10.8 at 8),
+    /// of its 4 (a finished meeting, not a 90 s window: on a 14-speaker council meeting DER is 25.5 as is, 16.1 at 4, 10.8 at 8),
     /// and the cross-slot merge at 0.7 cosine (a person the head gave two slots; the gap between speakers and a split
-    /// speaker is measured in `SlotRecluster.Settings`).
+    /// speaker is measured, see `SlotRecluster.Settings.mergeCosine`).
     public static let slotSplit = SlotRecluster.Settings()
 
     /// ox-diar's embedding loader: FluidAudio's offline diarizer models from `directory` (which holds

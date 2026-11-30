@@ -1,6 +1,3 @@
-import Accelerate
-import Foundation
-
 // SPDX-License-Identifier: Apache-2.0
 //
 // SlotRecluster: give the speakers of a slot-limited end-to-end diarizer back their identities.
@@ -9,20 +6,25 @@ import Foundation
 // several people on a meeting with more people than slots. This module takes the diarizer's timeline (who-speaks-when per
 // slot) and a way to embed time ranges of the recording, and splits each slot into the voices its segments fall into.
 //
-// The rules are eDIAR's (arXiv 2611.18529; code Apache-2.0, github.com/KyuDan1/eDIAR), which puts WeSpeaker ResNet34-LM
-// embeddings and spherical e-means on the same Nemotron head, with no retraining:
-//  - only when the head is saturated (every slot in use) is any slot split: on a meeting that fits the slots the head's
-//    own labels are kept, so a meeting of the head's usual size is untouched by construction;
-//  - a slot is split by spherical k-means into k = 2, 3, ... clusters, as many as satisfy: pairwise cosine between the
-//    clusters' centroids below `maxCosine` (eDIAR: 0.6), and every cluster holding at least `minClusterSeconds` (eDIAR:
-//    2 s) and `minClusterShare` (eDIAR: 3 %) of the slot's speech.
-// Not in eDIAR: clusters whose centroids have a cosine of `mergeCosine` or more are one voice, whatever their slots. A
-// person the head gave two slots (a false split of one speaker, which eDIAR leaves) comes back together; this runs whether
-// or not the head is saturated.
-// Differences from eDIAR: it runs once over the whole finished meeting instead of in a 90 s streaming window (whose
-// slot-anchored ids drift on long meetings with short turns), so one slot can hold more people than eDIAR's limit of 4
-// clusters (`maxClusters`, default 8); a segment too short to embed takes the label of the nearest embedded segment of its
-// slot; a long segment is cut into pieces of at most `maxUnitSeconds`, each embedded on its own.
+// The split rules are eDIAR's (arXiv 2611.18529; code Apache-2.0, github.com/KyuDan1/eDIAR), which puts WeSpeaker
+// ResNet34-LM embeddings and spherical e-means on the same Nemotron head, with no retraining:
+//  - slots are split only when the head is saturated. eDIAR's definition (SlotEMeansDiarizer.fit_predict in its
+//    emeans_diar/clustering.py): the number of slots with at least 2 s of activity in its 90 s window is the number of slots
+//    (`sat_slots = 8`). Here the window is the whole meeting, where 2 s says nothing (one stray slot of a few seconds would
+//    switch splitting on for a two-hour meeting), so a slot counts as in use at `minClusterSeconds` AND `minClusterShare`
+//    of the meeting's speech, the same bar a cluster must clear (2 s of eDIAR's 90 s window is 2.2 %, its sub-cluster bar 3 %);
+//  - an unsaturated meeting's slots are therefore never split: the head's own labelling stands, whatever the embeddings say;
+//  - a saturated head's slot is split by spherical k-means into k = 2, 3, ... clusters, as many as satisfy: pairwise cosine
+//    between the clusters' centroids below `maxCosine` (eDIAR: 0.6), and every cluster holding at least `minClusterSeconds`
+//    (eDIAR: 2 s) and `minClusterShare` (eDIAR: 3 %) of the slot's speech.
+// Not in eDIAR: after the split, clusters whose centroids have a cosine of `mergeCosine` or more are one voice, whatever their
+// slots. A person the head gave two slots (a false split of one speaker, which eDIAR leaves) comes back together. This runs on
+// EVERY meeting, saturated or not, so an unsaturated meeting keeps its slots as voices only where the embeddings say they are
+// different people; it can merge, never split.
+// Other differences from eDIAR: it runs once over the whole finished meeting instead of in a 90 s streaming window (whose
+// slot-anchored ids drift on long meetings with short turns), so one slot can hold more people than eDIAR's limit of 4 clusters
+// (`maxClusters`, default 8); a segment too short to embed takes the label of the nearest embedded segment of its slot; a long
+// segment is cut into pieces of at most `maxUnitSeconds`, each embedded on its own.
 //
 // No model, file or network is touched here: embeddings come from the caller's `Embed` closure, so the whole step runs
 // on made-up vectors in a unit test. Foundation and Accelerate only.
@@ -41,8 +43,9 @@ public enum SlotRecluster {
         /// The most clusters one slot is split into (eDIAR: 4, for its 90 s window).
         public var maxClusters: Int
         /// Clusters whose duration-weighted centroids have a cosine of at least this are merged into one voice (not eDIAR).
-        /// Measured on 27 labelled recordings: centroids of different speakers on different slots reach 0.585 (188 pairs),
-        /// the same speaker on two slots is at 0.75 and 0.96; 0.7 sits in the gap and the results do not move between 0.6 and 0.8.
+        /// Measured on 27 labelled recordings (the ox-diar-eval tool's `slotcos` script re-runs it): centroids of different
+        /// speakers on different slots reach 0.585 (188 pairs of slots of 20 s or more), the same speaker on two slots is at
+        /// 0.75 and 0.96; 0.7 sits in the gap and the results do not move between 0.6 and 0.8.
         public var mergeCosine: Float
         /// A segment shorter than this has no embedding of its own.
         public var minUnitSeconds: Double
@@ -99,6 +102,9 @@ public enum SlotRecluster {
 
     public enum SplitError: Error, Equatable {
         case embeddingCount(asked: Int, got: Int)
+        /// A vector with a NaN or infinite value, or of another length than the first: the embedder is broken, and
+        /// clustering it would give a confident wrong answer.
+        case badEmbedding(index: Int)
     }
 
     /// The pieces to embed: every segment of `minUnitSeconds` or more, cut into equal pieces of at most `maxUnitSeconds`.
@@ -133,6 +139,9 @@ public enum SlotRecluster {
             vectors += got
             from += batch
         }
+        for (i, v) in vectors.enumerated() where v.count != vectors[0].count || v.isEmpty || !v.allSatisfy(\.isFinite) {
+            throw SplitError.badEmbedding(index: i)
+        }
         let (labels, saturated) = cluster(units: units, vectors: vectors, slotCount: slotCount, settings: settings)
         let segments = assemble(spans: spans, units: units, vectors: vectors, labels: labels)
         return Outcome(segments: segments, units: units.count, saturated: saturated, speakers: Set(segments.map(\.speaker)).count)
@@ -143,7 +152,11 @@ public enum SlotRecluster {
         let unit = vectors.map(normalized)
         var bySlot: [Int: [Int]] = [:]
         for (i, u) in units.enumerated() { bySlot[u.slot, default: []].append(i) }
-        let inUse = bySlot.filter { $0.value.reduce(0.0) { $0 + units[$1].seconds } >= settings.minClusterSeconds }.count
+        let total = units.reduce(0.0) { $0 + $1.seconds }
+        let inUse = bySlot.filter {
+            let seconds = $0.value.reduce(0.0) { $0 + units[$1].seconds }
+            return seconds >= settings.minClusterSeconds && seconds >= settings.minClusterShare * total
+        }.count
         let saturated = inUse >= slotCount
         var labels = [Int](repeating: 0, count: units.count)
         var next = 0

@@ -103,8 +103,8 @@ func diarizeNemotron(pcmPath: String, modelsDir: URL) async -> (Double, [RawSegm
             diarizeSeconds = Date().timeIntervalSince(t)
             let spans = Timeline.mergeGaps(Timeline.exclusive(probabilities: r.p, frameCount: r.frames))
             let t2 = Date()
-            let split = try await SlotSplit.run(spans: spans, settings: Pinned.slotSplit,
-                                                embed: Pinned.embedder(embedder, over: source))
+            let split = await SlotSplit.run(spans: spans, settings: Pinned.slotSplit,
+                                            embed: Pinned.embedder(embedder, over: source))
             embedSeconds = Date().timeIntervalSince(t2)
             return split
         }
@@ -121,6 +121,11 @@ func diarizeNemotron(pcmPath: String, modelsDir: URL) async -> (Double, [RawSegm
 
     var timing = ["load": loadSeconds, "diarize": diarizeSeconds, "embed": embedSeconds,
                   "units": Double(outcome.value.units)]
+    if let why = outcome.value.skipped {
+        // the answer is Nemotron's own labels, without voiceprints: timing_s is the only record that outlives stderr
+        FileHandle.standardError.write(Data("ox-diar: speaker split skipped, keeping Nemotron's labels: \(why)\n".utf8))
+        timing["split_skipped"] = 1
+    }
     if outcome.fellBack { timing["cpu_fallback"] = 1 }   // ~4x slower; timing_s is the only record that outlives stderr
     let segments = outcome.value.segments
     return (duration, segments, timing)

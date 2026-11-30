@@ -68,7 +68,7 @@ private func report(_ m: Meeting, _ out: SlotRecluster.Outcome) -> (speakers: In
         #expect(r.mixed == 0)
     }
 
-    /// A slot with five people in it (the culture council has one): the split goes past eDIAR's 4 clusters.
+    /// A slot with five people in it (a 14-speaker council meeting has one): the split goes past eDIAR's 4 clusters.
     @Test func aSlotSharedByFivePeopleIsSplitIntoFive() async throws {
         var segs: [Meeting.Seg] = []
         for who in 0..<5 { segs += turns(0, who, from: Double(who) * 40) }
@@ -81,9 +81,10 @@ private func report(_ m: Meeting, _ out: SlotRecluster.Outcome) -> (speakers: In
     }
 
     /// The head is not saturated (six slots): a slot is never split, even one that holds two clearly different voices.
-    /// That is eDIAR's gate and the no-regression guarantee for meetings that fit the slots (AMI-sized ones).
+    /// That is eDIAR's gate and the no-regression guarantee for meetings that fit the slots (AMI-sized ones). Labels can
+    /// still change in such a meeting, but only by merging (see the merge tests below), never by splitting.
     /// Mutation: SlotRecluster.cluster, `if saturated {` -> `if true {` -> RED (the shared slot is split, 7 speakers).
-    @Test func aMeetingThatFitsTheSlotsKeepsTheHeadsLabels() async throws {
+    @Test func aMeetingThatFitsTheSlotsIsNotSplit() async throws {
         var segs = turns(0, 0, from: 0) + turns(0, 1, from: 40)   // two people share slot 0
         for slot in 1..<6 { segs += turns(slot, 10 + slot, from: 100 + Double(slot) * 40) }
         let m = Meeting(segs: segs.sorted { $0.start < $1.start })
@@ -205,5 +206,52 @@ private func report(_ m: Meeting, _ out: SlotRecluster.Outcome) -> (speakers: In
         let m = Meeting(segs: (0..<7).flatMap { turns($0, $0, from: Double($0) * 40) })
         let out = try await SlotRecluster.run(spans: m.spans, slotCount: 8, settings: SlotRecluster.Settings(), embed: m.embed)
         #expect(report(m, out).speakers == 7)
+    }
+
+    /// Two DIFFERENT real people on two slots of a meeting that fits the slots are not merged, even when their voices
+    /// are alike (cosine 0.5, the high end of what different speakers reach): the merge is by cosine of the centroids and
+    /// stops at 0.7. Mutation: Settings.mergeCosine default 0.7 -> 0.4 -> RED (the two alike voices become one).
+    @Test func twoAlikeButDifferentPeopleOnTwoSlotsStayTwo() async throws {
+        struct Alike {
+            let segs: [Meeting.Seg]
+            func embed(_ ranges: [Range<Double>]) -> [[Float]] {
+                ranges.map { r in
+                    let who = segs.first { $0.start <= (r.lowerBound + r.upperBound) / 2 && (r.lowerBound + r.upperBound) / 2 < $0.end }!.speaker
+                    // person 0 = (1, 0); person 1 = (0.5, 0.866): unit vectors, cosine 0.5
+                    return who == 0 ? [1, 0, 0] : [0.5, 0.866, 0]
+                }
+            }
+        }
+        let segs = turns(0, 0, from: 0) + turns(1, 1, from: 100)
+        let a = Alike(segs: segs)
+        let out = try await SlotRecluster.run(spans: segs.map { .init(slot: $0.slot, start: $0.start, end: $0.end) }, slotCount: 8,
+                                              settings: SlotRecluster.Settings(), embed: { a.embed($0) })
+        #expect(!out.saturated)
+        #expect(out.speakers == 2)
+    }
+
+    /// One stray slot of a few seconds on a long meeting does not saturate the head: eDIAR counts a slot in use at 2 s of
+    /// its 90 s window; over a whole meeting the same bar is 3 % of the speech as well. Seven real slots plus a 6 s one
+    /// on a long recording: not saturated, so the slot that holds two people is not split.
+    /// Mutation: SlotRecluster.cluster, drop `&& seconds >= settings.minClusterShare * total` -> RED (saturated, 9 speakers).
+    @Test func aStraySlotOfFewSecondsDoesNotSaturateTheHead() async throws {
+        var segs = turns(0, 0, from: 0, count: 30) + turns(0, 1, from: 300, count: 30)   // two people on slot 0
+        for slot in 1..<7 { segs += turns(slot, 10 + slot, from: 600 + Double(slot) * 200, count: 30) }
+        segs += turns(7, 20, from: 2000, count: 1)                                       // 6 s on the eighth slot
+        let m = Meeting(segs: segs.sorted { $0.start < $1.start })
+        let out = try await SlotRecluster.run(spans: m.spans, slotCount: 8, settings: SlotRecluster.Settings(), embed: m.embed)
+        #expect(!out.saturated)
+        #expect(report(m, out).speakers == 8)   // slot 0 stays one voice: 6 slots of one person + slot 0 + the stray one
+    }
+
+    /// An embedder that returns a NaN, an infinity or a vector of another length is an error, not an input: clustering it
+    /// would give a confident wrong answer.
+    @Test func unusableEmbeddingsAreRefused() async {
+        let spans: [SlotRecluster.Span] = [.init(slot: 0, start: 0, end: 10), .init(slot: 0, start: 20, end: 30)]
+        for bad in [[[1, 0], [.nan, 0]], [[1, 0], [.infinity, 0]], [[1, 0], [1, 0, 0]], [[1, 0], []]] as [[[Float]]] {
+            await #expect(throws: SlotRecluster.SplitError.badEmbedding(index: 1)) {
+                _ = try await SlotRecluster.run(spans: spans, slotCount: 8, settings: SlotRecluster.Settings(), embed: { _ in bad })
+            }
+        }
     }
 }
