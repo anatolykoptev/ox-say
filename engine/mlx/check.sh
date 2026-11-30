@@ -2,19 +2,29 @@
 # The gate on a built pack: unpack the tarball as shipped and fail on any of
 #   - a Mach-O file that is not arm64-only;
 #   - a Mach-O file that fails `codesign --verify --strict`;
-#   - a macos15 pack with a Mach-O file whose minimum macOS is newer than 15 (a dependency wheel built for 26);
+#   - a pack that is not the variant the caller expects (it must carry exactly one `variant=` stamp, equal to it);
+#   - a Mach-O file whose deployment target (major.minor.patch) is newer than the variant's floor: 15.0 for
+#     macos15; 26.2 for macos26, because the macosx_26_0 mlx wheels are built with minos 26.2 (libmlx, libjaccl and
+#     core.so), so dyld refuses them on 26.0 and 26.1;
 #   - a compressed size over 400 MB;
 #   - `bin/omlx serve --help` lacking a flag the daemon starts it with;
 #   - `bin/omlx`'s interpreter failing to import mlx.core, omlx and xgrammar (imports only: no model is
 #     loaded and no kernel runs, so the check needs no GPU).
-#   engine/mlx/check.sh <notes-mlx-<variant>.tar.gz>
+#   engine/mlx/check.sh <notes-mlx-<variant>.tar.gz> <macos15|macos26>
 # Every check runs, so one run lists all the failures.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=../lib-check.sh
 . "$here/../lib-check.sh"
-tarball=${1:?usage: $0 <notes-mlx-variant.tar.gz>}
+tarball=${1:?usage: $0 <notes-mlx-variant.tar.gz> <macos15|macos26>}
+# The variant is what the caller built, never what the pack says about itself.
+expect=${2:?usage: $0 <notes-mlx-variant.tar.gz> <macos15|macos26>}
+case $expect in
+    macos15) floor=15.0 ;;
+    macos26) floor=26.2 ;;
+    *) echo "engine/mlx/check.sh: variant must be macos15 or macos26, not $expect" >&2; exit 1 ;;
+esac
 [ -f "$tarball" ] || { echo "engine/mlx/check.sh: $tarball does not exist" >&2; exit 1; }
 max_bytes=$((400 * 1024 * 1024))
 # The flags the daemon starts the notes server with (internal/daemon/meetings.go); keep this list in step with it.
@@ -26,9 +36,17 @@ tar -xzf "$tarball" -C "$dir"
 for f in bin/omlx python/bin/python3 pack-info.txt; do
     [ -e "$dir/$f" ] || { echo "engine/mlx/check.sh: the tarball has no $f" >&2; exit 1; }
 done
-variant=$(sed -n 's/^variant=//p' "$dir/pack-info.txt")
 fail=0
 bad() { echo "engine/mlx/check.sh: $*" >&2; fail=1; }
+stamps=$(grep -c '^variant=' "$dir/pack-info.txt" || true)
+stamp=$(sed -n 's/^variant=//p' "$dir/pack-info.txt")
+if [ "$stamps" != 1 ] || [ "$stamp" != "$expect" ]; then
+    bad "pack-info.txt must carry exactly one variant=$expect stamp (it has $stamps: '$(printf '%s' "$stamp" | tr '\n' ' ')')"
+fi
+# newer <version> <floor>: success when <version> (major[.minor[.patch]]) is newer than <floor>.
+newer() {
+    awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, "."); for (i = 1; i <= 3; i++) { if ((x[i] + 0) > (y[i] + 0)) exit 0; if ((x[i] + 0) < (y[i] + 0)) exit 1 } exit 1 }'
+}
 
 # Size.
 bytes=$(wc -c < "$tarball" | tr -d " ")
@@ -47,11 +65,11 @@ while IFS= read -r f; do
     archs=$(lipo -archs "$f") || { bad "$rel: lipo could not read it"; continue; }
     [ "$archs" = arm64 ] || bad "$rel is not arm64-only ($archs)"
     codesign --verify --strict "$f" > /dev/null 2>&1 || bad "$rel fails codesign --verify --strict"
-    if [ "$variant" = macos15 ]; then
-        build=$(vtool -show-build "$f" 2>&1) || { bad "$rel: vtool could not read it"; continue; }
-        minos=$(printf '%s\n' "$build" | awk '/cmd LC_VERSION_MIN_MACOSX/ {legacy = 1} $1 == "minos" {print $2; exit} legacy && $1 == "version" {print $2; exit}')
-        [ -n "$minos" ] || { bad "$rel: no minimum macOS in its load commands"; continue; }
-        [ "${minos%%.*}" -le 15 ] || bad "$rel needs macOS $minos; the macos15 pack must run on 15"
+    build=$(vtool -show-build "$f" 2>&1) || { bad "$rel: vtool could not read it"; continue; }
+    minos=$(printf '%s\n' "$build" | awk '/cmd LC_VERSION_MIN_MACOSX/ {legacy = 1} $1 == "minos" {print $2; exit} legacy && $1 == "version" {print $2; exit}')
+    [ -n "$minos" ] || { bad "$rel: no minimum macOS in its load commands"; continue; }
+    if newer "$minos" "$floor"; then
+        bad "$rel needs macOS $minos; the $expect pack must run from $floor"
     fi
 done < "$macho"
 rm -f "$macho"
@@ -79,4 +97,4 @@ if [ "$fail" -ne 0 ]; then
     echo "engine/mlx/check.sh: $tarball FAILED" >&2
     exit 1
 fi
-echo "engine/mlx/check.sh: $tarball ok ($variant, $count Mach-O files, $((bytes / 1024 / 1024)) MiB compressed)"
+echo "engine/mlx/check.sh: $tarball ok ($expect, $count Mach-O files, $((bytes / 1024 / 1024)) MiB compressed)"
