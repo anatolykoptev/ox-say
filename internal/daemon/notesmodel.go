@@ -102,6 +102,17 @@ func notesModelPath(cfg *config.Config) string {
 	return cfg.NotesModel
 }
 
+// notesUnsupportedHostCode is whether a NotesBlock code names a host floor no
+// download can fix: memory, macOS version or engine architecture.
+func notesUnsupportedHostCode(code string) bool {
+	switch code {
+	case config.NotesReasonUnsupported, config.NotesReasonUnsupportedOS, config.NotesReasonUnsupportedEngine:
+		return true
+	default:
+		return false
+	}
+}
+
 // notesCouldBeExclusive is the static half of notesExclusive: this Mac shares
 // memory between the GPU engines (unified memory — a discrete card runs notes
 // on the CPU and never takes turns) and is under config.NotesExclusiveBelowGB
@@ -128,7 +139,7 @@ func (d *Daemon) notesExclusive() bool {
 	size := int64(0)
 	switch {
 	case res.Entry != nil:
-		size = res.Entry.Bytes
+		size = res.Entry.TotalBytes()
 	case res.Installed:
 		size, _ = fileSize(res.Path) // the user's own model: its real size
 	}
@@ -165,11 +176,11 @@ func (d *Daemon) notesModelChoices() []notesModelChoice {
 	out := make([]notesModelChoice, 0, len(config.NotesCatalog))
 	for i := range config.NotesCatalog {
 		e := &config.NotesCatalog[i]
-		_, installed := fileSize(filepath.Join(d.Cfg.ModelsDir(), e.File))
+		_, installed := fileSize(e.Path(d.Cfg.ModelsDir()))
 		out = append(out, notesModelChoice{
-			ID: e.ID, Name: e.Name, Kind: e.Kind, Bytes: e.Bytes,
+			ID: e.ID, Name: e.Name, Kind: e.Kind, Bytes: e.TotalBytes(),
 			Installed: installed,
-			Supported: d.Cfg.HostMemoryBytes == 0 || d.Cfg.HostMemoryBytes >= uint64(e.MinMemoryGB)<<30,
+			Supported: config.NotesOffered(e, d.Cfg.NotesHost()),
 			Upstream:  d.notesUpstream(e, installed),
 		})
 	}
@@ -304,7 +315,7 @@ func (d *Daemon) handleNotesModelPut(w http.ResponseWriter, r *http.Request) {
 		}
 		// Refuse what this Mac cannot run before anything is saved — the same
 		// verdict (and sentence) /status gives through NotesBlock.
-		if code, reason := d.Cfg.NotesBlock(config.NotesResolution{Entry: e}); code == config.NotesReasonUnsupported {
+		if code, reason := d.Cfg.NotesBlock(config.NotesResolution{Entry: e}); notesUnsupportedHostCode(code) {
 			writeErr(w, http.StatusBadRequest, reason)
 			return
 		}

@@ -117,7 +117,7 @@ func (d *Daemon) notesModelDefs() []modelDef {
 		file: func(d *Daemon) string { return d.notesResolve().Path },
 		pinnedFor: func(d *Daemon) string {
 			if e := d.notesResolve().Entry; e != nil {
-				return e.File
+				return e.Files[0].Name
 			}
 			return ""
 		},
@@ -130,8 +130,8 @@ func (d *Daemon) notesModelDefs() []modelDef {
 			id:    "notes:" + e.ID,
 			entry: func(d *Daemon) modelEntry { return d.notesCatalogEntry(e) },
 			removal: &modelRemoval{
-				file:   func(d *Daemon) string { return filepath.Join(d.Cfg.ModelsDir(), e.File) },
-				pinned: e.File,
+				file:   func(d *Daemon) string { return e.Path(d.Cfg.ModelsDir()) },
+				pinned: e.Files[0].Name,
 				busy:   (*Daemon).notesModelBusy,
 				engine: func(d *Daemon) *engine.Supervisor {
 					if res := d.notesResolve(); res.Entry != nil && res.Entry.ID == e.ID {
@@ -277,13 +277,14 @@ func (d *Daemon) notesModelEntry() modelEntry {
 	if res.Entry != nil {
 		name = res.Entry.Name
 		if !ok {
-			bytes = res.Entry.Bytes
+			bytes = res.Entry.TotalBytes()
 		}
 	}
+	automatic := d.Cfg.NotesAutomaticDefault()
 	e := modelEntry{
 		ID: "notes", Kind: "notes", Name: name,
 		Bytes: bytes, Installed: ok,
-		Default:   res.Entry != nil && res.Entry.ID == d.Cfg.NotesAutomaticDefault().ID,
+		Default:   res.Entry != nil && automatic != nil && res.Entry.ID == automatic.ID,
 		Supported: true, Installing: d.notesInstalling() > 0,
 		Selected: true, // the notes row always names the effective model
 	}
@@ -297,29 +298,33 @@ func (d *Daemon) notesModelEntry() modelEntry {
 // notesCatalogEntry is a "notes:<id>" row: one catalog file, whether or not
 // it is the resolved one.
 func (d *Daemon) notesCatalogEntry(entry *config.NotesModelEntry) modelEntry {
-	path := filepath.Join(d.Cfg.ModelsDir(), entry.File)
+	path := entry.Path(d.Cfg.ModelsDir())
 	size, ok := fileSize(path)
 	res := d.notesResolve()
+	automatic := d.Cfg.NotesAutomaticDefault()
 	e := modelEntry{
 		ID: "notes:" + entry.ID, Kind: "notes", Name: entry.Name,
 		Bytes: size, Installed: ok,
-		Default:   entry.ID == d.Cfg.NotesAutomaticDefault().ID,
+		Default:   automatic != nil && entry.ID == automatic.ID,
 		Supported: true,
 		Selected:  res.Entry != nil && res.Entry.ID == entry.ID,
 		Upstream:  d.notesUpstream(entry, ok),
 	}
 	if !ok {
-		e.Bytes = entry.Bytes
+		e.Bytes = entry.TotalBytes()
 	}
 	if file, _, _ := d.notes.target(); file == path && d.notesInstalling() > 0 {
 		e.Installing = true
 	}
-	// Only the memory floor makes a catalog model unsupportable; a missing
+	// Only the host floors make a catalog model unsupportable; a missing
 	// file or engine is what an install fixes.
-	if d.Cfg.HostMemoryBytes != 0 && d.Cfg.HostMemoryBytes < uint64(entry.MinMemoryGB)<<30 {
-		e.Supported, e.ReasonCode = false, config.NotesReasonUnsupported
-		e.Reason = fmt.Sprintf("%s needs at least %d GB of memory; this Mac has %d GB.",
-			entry.Name, entry.MinMemoryGB, d.Cfg.HostMemoryBytes>>30)
+	if !config.NotesOffered(entry, d.Cfg.NotesHost()) {
+		e.Supported = false
+		code, reason := d.Cfg.NotesBlock(config.NotesResolution{Entry: entry, Installed: true})
+		switch code {
+		case config.NotesReasonUnsupported, config.NotesReasonUnsupportedOS, config.NotesReasonUnsupportedEngine:
+			e.ReasonCode, e.Reason = code, reason
+		}
 	}
 	return e
 }

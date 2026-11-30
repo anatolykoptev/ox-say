@@ -2,8 +2,29 @@ package config
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
 )
+
+// The notes engines a catalog row can run on. mlx is the Apple Silicon
+// engine; llamacpp is the llama.cpp build today's releases install.
+const (
+	NotesEngineMLX      = "mlx"
+	NotesEngineLlamaCpp = "llamacpp"
+)
+
+// NotesFile is one pinned file of a notes model. llama.cpp rows have one;
+// MLX rows name every file of their model directory.
+type NotesFile struct {
+	Name   string
+	Bytes  int64
+	SHA256 string
+}
 
 // The notes-model catalog: the one place that names the files the daemon can
 // download for meeting notes. Kind drives behaviour, not order: standard and
@@ -11,14 +32,21 @@ import (
 // only where it fits and is never picked automatically. custom is not a row —
 // it is the user's own file, which ox-say never downloads and never deletes.
 type NotesModelEntry struct {
-	ID          string // catalog id, as PUT /v1/meetings/notes-model takes it
-	Kind        string // standard | compact | uncensored
-	Name        string // shown in the app's model list
-	File        string // file name inside <home>/models
-	Bytes       int64  // pinned download size (progress and disk check)
-	SHA256      string // integrity pin fetch-models.sh verifies
-	URL         string // https://huggingface.co/<repo>/resolve/<rev> the file is fetched from
-	MinMemoryGB int    // the smallest Mac this model is offered on
+	ID       string // catalog id, as PUT /v1/meetings/notes-model takes it
+	Kind     string // standard | compact | uncensored
+	Name     string // shown in the app's model list
+	Engine   string // mlx | llamacpp
+	Files    []NotesFile
+	Dir      string // MLX model directory inside <home>/models; empty for a single-file GGUF
+	Revision string // pinned Hugging Face revision of a directory model
+	URL      string // https://huggingface.co/<repo>/resolve/<rev> a GGUF file is fetched from
+	// ResidentBytes is the memory the loaded model itself occupies. It is not
+	// TotalBytes: TotalBytes is download/disk size, while resident bytes feed
+	// the memory-floor validation. 0 means the row does not know its residency.
+	ResidentBytes int64
+	MinMemoryGB   int    // the smallest Mac this model is offered on
+	MinMacOS      int    // the oldest macOS major version this row runs on; 0 = no row-specific floor
+	Arch          string // the one host architecture this row serves; "" = the legacy llama.cpp rule
 }
 
 const (
@@ -32,33 +60,89 @@ const (
 
 // NotesCatalog is ordered for the automatic choice: the standard model first,
 // the compact one as its lighter fallback. The uncensored entry is offered to
-// a user who asks for it, never picked on its own.
+// a user who asks for it, never picked on its own. Today's rows are all
+// llama.cpp GGUFs: they serve Intel Macs, and Apple Silicon Macs while the
+// engine transition is open.
 var NotesCatalog = []NotesModelEntry{
 	{
 		ID: "qwen3.5-9b", Kind: NotesKindStandard, Name: "Qwen3.5-9B Q4_K_M",
-		File: "Qwen3.5-9B-Q4_K_M.gguf", Bytes: 5680522464,
-		SHA256: "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
-		URL:    "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5",
+		Engine: NotesEngineLlamaCpp,
+		Files: []NotesFile{
+			{
+				Name: "Qwen3.5-9B-Q4_K_M.gguf", Bytes: 5680522464,
+				SHA256: "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+			},
+		},
+		URL: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5",
 		// 24 GB: below it the 9B (about 7 GB resident, plus its KV cache) leaves
 		// the browser running the call (1.5-4 GB) and macOS too little room; an
 		// emulated 16 GB run fitted it with ~300 MB of GPU headroom.
 		MinMemoryGB: 24,
+		Arch:        "",
 	},
 	{
 		ID: "qwen3.5-4b", Kind: NotesKindCompact, Name: "Qwen3.5-4B Q4_K_M",
-		File: NotesModelFile, Bytes: NotesModelBytes,
-		SHA256: "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-		URL:    "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523",
+		Engine: NotesEngineLlamaCpp,
+		Files: []NotesFile{
+			{
+				Name: NotesModelFile, Bytes: NotesModelBytes,
+				SHA256: "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+			},
+		},
+		URL: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523",
 		// NotesMinMemoryGB: the smallest Mac any catalog model is offered on.
 		MinMemoryGB: NotesMinMemoryGB,
+		Arch:        "",
 	},
 	{
 		ID: "qwen3.8-27b-uncensored", Kind: NotesKindUncensored, Name: "Qwen3.8-27B abliterated UD Q5_K_XL",
-		File: "Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf", Bytes: 20673612704,
-		SHA256:      "a6ff520853eba5cad302a2a16144b7fe683792cca7fb2830a08479e78ebe12b6",
+		Engine: NotesEngineLlamaCpp,
+		Files: []NotesFile{
+			{
+				Name: "Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf", Bytes: 20673612704,
+				SHA256: "a6ff520853eba5cad302a2a16144b7fe683792cca7fb2830a08479e78ebe12b6",
+			},
+		},
 		URL:         "https://huggingface.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF/resolve/1c69098e9c32db6dc06fc48f1d6cc75ad07da89e",
 		MinMemoryGB: 32,
+		Arch:        "",
 	},
+}
+
+// NotesMLXPack is one pinned oMLX engine build. The catalog is empty until
+// the engine pack is pinned; model rows must never rely on a floating pack.
+type NotesMLXPack struct {
+	Variant  string
+	URL      string
+	Bytes    int64
+	SHA256   string
+	MinMacOS int
+}
+
+// NotesMLXPacks is deliberately empty while notes runs on the llama.cpp
+// backend alone.
+var NotesMLXPacks []NotesMLXPack
+
+// TotalBytes is the model's download and disk size: the sum of its pinned
+// files, not a second number that can drift from them.
+func (e NotesModelEntry) TotalBytes() int64 {
+	var total int64
+	for _, f := range e.Files {
+		total += f.Bytes
+	}
+	return total
+}
+
+// Path is where the resolved model lives under modelsDir: the GGUF file for
+// llama.cpp, the model directory for MLX.
+func (e NotesModelEntry) Path(modelsDir string) string {
+	if e.Dir != "" {
+		return filepath.Join(modelsDir, e.Dir)
+	}
+	if len(e.Files) == 0 {
+		return ""
+	}
+	return filepath.Join(modelsDir, e.Files[0].Name)
 }
 
 // NotesExclusiveBytes is the size above which a notes model is a large
@@ -83,6 +167,19 @@ const (
 	NotesSourceAutomatic = "automatic"
 )
 
+// Why the resolved model is not the preferred one. disk is the compact-model
+// disk fallback today's installer already reports; legacy_engine is a
+// llama.cpp row standing in for MLX during the engine transition.
+const (
+	NotesFallbackDisk         = "disk"
+	NotesFallbackLegacyEngine = "legacy_engine"
+)
+
+// Why the row a fallback replaced could not run on this host.
+const (
+	NotesFallbackCauseUnsupportedArch = "unsupported_arch"
+)
+
 // NotesChoice is the user's stored pick of notes model — the contents of
 // $OX_SAY_HOME/notes-model.json: {"id":"<catalog id>"} or {"path":"/abs/x.gguf"}.
 // Exactly one of ID and Path is set; a file that holds neither (or an unknown
@@ -92,26 +189,44 @@ type NotesChoice struct {
 	Path string `json:"path,omitempty"`
 }
 
+// NotesHost is what model resolution needs to know about this Mac. Arch is
+// the process architecture (arm64, amd64; x86_64 is accepted as an alias).
+// MacOSMajor is 15 for macOS 15.x, 0 when it cannot be read. Transition is
+// true while llama.cpp is still allowed to serve Apple Silicon.
+type NotesHost struct {
+	HostMem    uint64
+	Arch       string
+	MacOSMajor int
+	Transition bool
+}
+
 // NotesResolveInput is what ResolveNotesModel needs; the caller gathers the
-// IO (env, saved file, host memory, installed checks) so the choice itself
+// IO (env, saved file, host facts, installed checks) so the choice itself
 // stays pure and table-tested.
 type NotesResolveInput struct {
 	EnvPath   string            // OX_SAY_NOTES_MODEL, "" when unset
 	Choice    *NotesChoice      // nil: no saved choice (absent, unreadable or unknown)
 	ModelsDir string            // <home>/models
-	HostMem   uint64            // bytes of RAM; 0 = unknown, fits everything
+	Host      NotesHost         // memory, architecture, macOS and transition state
 	Catalog   []NotesModelEntry // the rows the choice may name
 	Installed func(string) bool // regular-file check on a model path
 }
 
-// NotesResolution is the answer: which file the notes engine loads next, why
-// that file, and whether it is on disk. Entry is nil for a custom file.
+// NotesResolution is the answer: which file or directory the notes engine
+// loads next, why that model, and whether it is on disk. Entry is nil for a
+// custom file. Fallback names an engine substitution; it is empty whenever
+// the resolution is the host's preferred engine.
 type NotesResolution struct {
 	Source    string           // env | saved | automatic
 	ID        string           // catalog id, or "custom"
-	Path      string           // the file ox-llm's -m names
+	Path      string           // the file or directory the notes engine names
 	Entry     *NotesModelEntry // the catalog row, nil for a custom file
 	Installed bool
+	Host      NotesHost
+	// Fallback names the substitution (legacy_engine); FallbackCause keeps why
+	// the replaced row was unusable here (unsupported_arch) when that is known.
+	Fallback      string
+	FallbackCause string
 }
 
 // NotesModelByID finds a catalog entry by id.
@@ -124,15 +239,62 @@ func NotesModelByID(catalog []NotesModelEntry, id string) *NotesModelEntry {
 	return nil
 }
 
-// notesModelByFile finds a catalog entry by file name (what an env path or a
-// saved custom path's base names).
-func notesModelByFile(catalog []NotesModelEntry, base string) *NotesModelEntry {
+// NotesEntryForPath finds the catalog entry a model path belongs to. A GGUF
+// path names its file; an MLX path names the model directory or a file inside
+// it. This is the one by-path lookup, shared by the resolver and the daemon.
+func NotesEntryForPath(catalog []NotesModelEntry, p string) *NotesModelEntry {
+	if p == "" {
+		return nil
+	}
+	clean := filepath.Clean(p)
+	base := filepath.Base(clean)
 	for i := range catalog {
-		if catalog[i].File == base {
-			return &catalog[i]
+		e := &catalog[i]
+		if e.Dir != "" && notesPathHasSegment(clean, e.Dir) {
+			return e
+		}
+		for _, f := range e.Files {
+			if filepath.Base(f.Name) == base {
+				return e
+			}
 		}
 	}
 	return nil
+}
+
+func notesPathHasSegment(path, want string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
+		if part == want {
+			return true
+		}
+	}
+	return false
+}
+
+// NotesEngineOf is the engine the resolution needs: the catalog row's engine,
+// or the custom-path rule — a directory is MLX, a regular file is llama.cpp
+// whatever its suffix. The .gguf suffix decides only a path that is not on
+// disk yet, so a missing download keeps the gate it had before the stat.
+func NotesEngineOf(r NotesResolution) string {
+	if r.Entry != nil {
+		return r.Entry.Engine
+	}
+	path := filepath.Clean(r.Path)
+	if path == "." || path == string(filepath.Separator) {
+		return ""
+	}
+	if st, err := os.Stat(path); err == nil {
+		if st.IsDir() {
+			return NotesEngineMLX
+		}
+		if st.Mode().IsRegular() {
+			return NotesEngineLlamaCpp
+		}
+	}
+	if strings.EqualFold(filepath.Ext(path), ".gguf") {
+		return NotesEngineLlamaCpp
+	}
+	return NotesEngineMLX
 }
 
 // notesFits reports whether this Mac's memory runs the entry; an unknown size
@@ -141,95 +303,298 @@ func notesFits(e *NotesModelEntry, hostMem uint64) bool {
 	return hostMem == 0 || hostMem >= uint64(e.MinMemoryGB)*bytesPerGB
 }
 
-// automaticEntry picks the model an install with no id downloads and a
-// resolution with nothing installed reports: the first catalog entry of the
-// automatic kinds (standard, then compact) that fits this Mac, or the compact
-// entry when nothing fits (the lightest file, for a sensible -m and size).
-func automaticEntry(catalog []NotesModelEntry, hostMem uint64) *NotesModelEntry {
-	var compact *NotesModelEntry
+func notesNormalizedArch(arch string) string {
+	switch strings.ToLower(arch) {
+	case "x86_64", "amd64":
+		return "amd64"
+	case "aarch64", "arm64":
+		return "arm64"
+	default:
+		return strings.ToLower(arch)
+	}
+}
+
+func notesKnownEngine(engine string) bool {
+	return engine == NotesEngineMLX || engine == NotesEngineLlamaCpp
+}
+
+const notesMLXMinMacOS = 15
+
+func notesEntryMinMacOS(e *NotesModelEntry) int {
+	if e == nil {
+		return 0
+	}
+	if e.Engine == NotesEngineMLX && e.MinMacOS == 0 {
+		return notesMLXMinMacOS
+	}
+	return e.MinMacOS
+}
+
+// notesEngineArchSupported is the architecture half of the engine rule. The
+// legacy rows have Arch "": llama.cpp serves Intel, and arm64 only while the
+// transition is open. MLX is native Apple Silicon only.
+func notesEngineArchSupported(engine, entryArch string, h NotesHost) bool {
+	arch := notesNormalizedArch(h.Arch)
+	if want := notesNormalizedArch(entryArch); want != "" && arch != want {
+		return false
+	}
+	switch engine {
+	case NotesEngineMLX:
+		return arch == "arm64"
+	case NotesEngineLlamaCpp:
+		return arch == "amd64" || (arch == "arm64" && h.Transition)
+	default:
+		return false
+	}
+}
+
+func notesOSCompatible(minMacOS int, h NotesHost) bool {
+	return minMacOS == 0 || (h.MacOSMajor != 0 && h.MacOSMajor >= minMacOS)
+}
+
+// notesEngineCompatible is the engine/architecture/OS gate without the memory
+// floor. A saved choice that fails it can fall back to the automatic row; a
+// choice that merely needs more memory stays the user's choice and blocks.
+func notesEngineCompatible(e *NotesModelEntry, h NotesHost) bool {
+	return e != nil && len(e.Files) > 0 && notesKnownEngine(e.Engine) &&
+		notesEngineArchSupported(e.Engine, e.Arch, h) &&
+		notesOSCompatible(notesEntryMinMacOS(e), h)
+}
+
+// NotesOffered reports whether this host can run the entry: engine,
+// architecture, macOS floor and memory. It is the row-level gate the catalog
+// UI and the automatic resolver share.
+func NotesOffered(e *NotesModelEntry, h NotesHost) bool {
+	return notesEngineCompatible(e, h) && notesFits(e, h.HostMem)
+}
+
+func notesPreferredEngine(h NotesHost) string {
+	if notesNormalizedArch(h.Arch) == "arm64" && h.MacOSMajor >= notesMLXMinMacOS {
+		return NotesEngineMLX
+	}
+	return NotesEngineLlamaCpp
+}
+
+func notesAutomaticKindRank(kind string) int {
+	switch kind {
+	case NotesKindStandard:
+		return 0
+	case NotesKindCompact:
+		return 1
+	default:
+		return 2
+	}
+}
+
+type notesAutomaticCandidate struct {
+	entry *NotesModelEntry
+	index int
+}
+
+// notesAutomaticCandidates is the automatic catalog in priority order:
+// standard before compact, and within a kind the host's preferred engine
+// first. Catalog order breaks remaining ties. requireOS=false is used only to
+// find a row whose sole blocker is an old macOS, so the user-facing gate can
+// name that floor instead of reporting a generic missing model.
+func notesAutomaticCandidates(catalog []NotesModelEntry, h NotesHost, requireOS bool) []notesAutomaticCandidate {
+	out := make([]notesAutomaticCandidate, 0, len(catalog))
 	for i := range catalog {
 		e := &catalog[i]
-		if e.Kind == NotesKindCompact {
-			compact = e
+		if e.Kind == NotesKindUncensored || len(e.Files) == 0 || !notesKnownEngine(e.Engine) {
+			continue
 		}
-		if e.Kind == NotesKindUncensored {
-			continue // offered only where it fits and asked for, never automatic
+		if !notesEngineArchSupported(e.Engine, e.Arch, h) {
+			continue
 		}
-		if notesFits(e, hostMem) {
-			return e
+		if requireOS && !notesOSCompatible(notesEntryMinMacOS(e), h) {
+			continue
+		}
+		out = append(out, notesAutomaticCandidate{entry: e, index: i})
+	}
+	preferred := notesPreferredEngine(h)
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if ka, kb := notesAutomaticKindRank(a.entry.Kind), notesAutomaticKindRank(b.entry.Kind); ka != kb {
+			return ka < kb
+		}
+		if a.entry.Engine != b.entry.Engine {
+			return a.entry.Engine == preferred
+		}
+		return a.index < b.index
+	})
+	return out
+}
+
+func notesAutomaticOSBlocked(catalog []NotesModelEntry, h NotesHost) []notesAutomaticCandidate {
+	all := notesAutomaticCandidates(catalog, h, false)
+	out := all[:0]
+	for _, c := range all {
+		if !notesOSCompatible(notesEntryMinMacOS(c.entry), h) {
+			out = append(out, c)
 		}
 	}
-	return compact
+	return out
+}
+
+// automaticEntry picks the model an install with no id downloads and a
+// resolution with nothing installed reports: the first automatic entry that
+// fits this Mac, or the compact entry when nothing fits (the lightest file,
+// for a sensible -m and size). When every compatible row is excluded only by
+// the macOS floor, the first such row is returned so NotesBlock can name the
+// required macOS version.
+func automaticEntry(catalog []NotesModelEntry, host NotesHost) *NotesModelEntry {
+	candidates := notesAutomaticCandidates(catalog, host, true)
+	for _, c := range candidates {
+		if notesFits(c.entry, host.HostMem) {
+			return c.entry
+		}
+	}
+	for _, c := range candidates {
+		if c.entry.Kind == NotesKindCompact {
+			return c.entry
+		}
+	}
+	if len(candidates) == 0 {
+		if blocked := notesAutomaticOSBlocked(catalog, host); len(blocked) > 0 {
+			return blocked[0].entry
+		}
+	}
+	return nil
+}
+
+// NotesDiskFallback is the model a no-id install drops to when the disk
+// cannot hold the target: the first compact row in the resolver's eligible
+// automatic set that runs on the target's own engine family. The host gate is
+// the resolver's gate — an Intel Mac must not receive an MLX compact row, and
+// a post-transition Apple Silicon Mac must not receive a llama.cpp one.
+func NotesDiskFallback(catalog []NotesModelEntry, target *NotesModelEntry, host NotesHost) *NotesModelEntry {
+	if target == nil || !notesKnownEngine(target.Engine) {
+		return nil
+	}
+	for _, c := range notesAutomaticCandidates(catalog, host, true) {
+		e := c.entry
+		if e.Kind != NotesKindCompact || e.ID == target.ID || e.Engine != target.Engine {
+			continue
+		}
+		if !notesFits(e, host.HostMem) {
+			continue
+		}
+		return e
+	}
+	return nil
+}
+
+// NotesAutomaticEntry is the resolver's automatic target for a host before
+// the disk check runs: the same candidate set and memory floors as a real
+// resolution, exported so the install status reports the disk fallback
+// against exactly the target the installer would have chosen.
+func NotesAutomaticEntry(catalog []NotesModelEntry, host NotesHost) *NotesModelEntry {
+	return automaticEntry(catalog, host)
+}
+
+func notesCatalogHasAutomaticEngine(catalog []NotesModelEntry, kind, engine string) bool {
+	for i := range catalog {
+		if catalog[i].Kind == kind && catalog[i].Engine == engine {
+			return true
+		}
+	}
+	return false
 }
 
 // ResolveNotesModel is the one place the notes model file is chosen, in order:
 //
 //  1. OX_SAY_NOTES_MODEL set (an operator's pin, written by the installer):
-//     it wins over a saved choice. Its base name matching a catalog file is
-//     that entry; anything else is a custom file.
-//  2. A saved choice: a catalog id resolves to <models dir>/<its file>; a
-//     custom path resolves to the path itself.
-//  3. Automatic: the first of the automatic entries (9B, then 4B) that fits
-//     this Mac's memory AND is installed; when none is installed, the first
-//     that fits — so a Mac that only ever downloaded the 4B keeps running it
-//     while the 9B is the reported default.
+//     it wins over a saved choice. Its path matching a catalog model is that
+//     entry; anything else is a custom file.
+//  2. A saved choice: a catalog id resolves to its model path when that
+//     engine can run here; a custom path resolves to the path itself. A known
+//     catalog id whose engine cannot run here falls through to automatic and
+//     the substitution is reported in Fallback.
+//  3. Automatic: the first of the automatic entries (standard, then compact)
+//     that fits this Mac's memory AND is installed; when none is installed,
+//     the first that fits. The host's preferred engine wins inside one kind:
+//     MLX on Apple Silicon macOS 15+, llama.cpp on Intel and during the
+//     transition where an installed GGUF is what the Mac already has.
 //
 // It runs per notes-engine start and per status read: a model deleted or
 // fetched between calls is picked up without a restart.
 func ResolveNotesModel(in NotesResolveInput) NotesResolution {
+	installed := in.Installed
+	if installed == nil {
+		installed = func(string) bool { return false }
+	}
 	if in.EnvPath != "" {
-		out := NotesResolution{Source: NotesSourceEnv, Path: in.EnvPath}
-		if e := notesModelByFile(in.Catalog, filepath.Base(in.EnvPath)); e != nil {
+		out := NotesResolution{Source: NotesSourceEnv, Path: in.EnvPath, Host: in.Host}
+		if e := NotesEntryForPath(in.Catalog, in.EnvPath); e != nil {
 			out.ID, out.Entry = e.ID, e
 		} else {
 			out.ID = NotesCustomID
 		}
-		out.Installed = in.Installed(in.EnvPath)
+		out.Installed = installed(in.EnvPath)
 		return out
 	}
+	var incompatibleSaved *NotesModelEntry
 	if in.Choice != nil {
-		out := NotesResolution{Source: NotesSourceSaved}
+		out := NotesResolution{Source: NotesSourceSaved, Host: in.Host}
 		switch {
 		case in.Choice.Path != "":
 			out.ID, out.Path = NotesCustomID, in.Choice.Path
 		default:
 			if e := NotesModelByID(in.Catalog, in.Choice.ID); e != nil {
-				out.ID, out.Entry = e.ID, e
-				out.Path = filepath.Join(in.ModelsDir, e.File)
+				if notesEngineCompatible(e, in.Host) {
+					out.ID, out.Entry = e.ID, e
+					out.Path = e.Path(in.ModelsDir)
+				} else {
+					incompatibleSaved = e
+				}
 			}
 		}
 		if out.ID != "" {
-			out.Installed = in.Installed(out.Path)
+			out.Installed = installed(out.Path)
 			return out
 		}
-		// A choice the loader should never have passed (unknown id): fall
-		// through to automatic rather than resolving nothing.
+		// A choice the loader should never have passed (unknown id), or one
+		// whose engine this host cannot run: fall through to automatic rather
+		// than resolving nothing. The second case is reported in Fallback.
 	}
-	out := NotesResolution{Source: NotesSourceAutomatic}
+	out := NotesResolution{Source: NotesSourceAutomatic, Host: in.Host}
 	// The first fitting model that is already here wins; only when none is
 	// installed does the reported model become the first fitting download.
 	var firstFit *NotesModelEntry
-	for i := range in.Catalog {
-		e := &in.Catalog[i]
-		if e.Kind == NotesKindUncensored || !notesFits(e, in.HostMem) {
+	for _, c := range notesAutomaticCandidates(in.Catalog, in.Host, true) {
+		e := c.entry
+		if !notesFits(e, in.Host.HostMem) {
 			continue
 		}
 		if firstFit == nil {
 			firstFit = e
 		}
-		path := filepath.Join(in.ModelsDir, e.File)
-		if in.Installed(path) {
+		path := e.Path(in.ModelsDir)
+		if installed(path) {
 			out.ID, out.Entry, out.Path, out.Installed = e.ID, e, path, true
-			return out
+			break
 		}
 	}
-	if firstFit == nil {
-		firstFit = automaticEntry(in.Catalog, in.HostMem)
+	if out.Entry == nil {
+		if firstFit == nil {
+			firstFit = automaticEntry(in.Catalog, in.Host)
+		}
+		if firstFit != nil {
+			out.ID, out.Entry = firstFit.ID, firstFit
+			out.Path = firstFit.Path(in.ModelsDir)
+			out.Installed = installed(out.Path)
+		}
 	}
-	if firstFit != nil {
-		out.ID, out.Entry = firstFit.ID, firstFit
-		out.Path = filepath.Join(in.ModelsDir, firstFit.File)
-		out.Installed = in.Installed(out.Path)
+	if out.Entry != nil && out.Entry.Engine == NotesEngineLlamaCpp {
+		switch {
+		case incompatibleSaved != nil && incompatibleSaved.Engine == NotesEngineMLX:
+			out.Fallback = NotesFallbackLegacyEngine
+			if !notesEngineArchSupported(incompatibleSaved.Engine, incompatibleSaved.Arch, in.Host) {
+				out.FallbackCause = NotesFallbackCauseUnsupportedArch
+			}
+		case notesPreferredEngine(in.Host) == NotesEngineMLX && notesCatalogHasAutomaticEngine(in.Catalog, out.Entry.Kind, NotesEngineMLX):
+			out.Fallback = NotesFallbackLegacyEngine
+		}
 	}
 	return out
 }
@@ -238,7 +603,7 @@ func ResolveNotesModel(in NotesResolveInput) NotesResolution {
 // names its own size; a custom file that is not there gets no download size.
 func (r NotesResolution) MissingText() string {
 	if r.Entry != nil {
-		return fmt.Sprintf("The notes model is not downloaded yet (about %.1f GB).", float64(r.Entry.Bytes)/1e9)
+		return fmt.Sprintf("The notes model is not downloaded yet (about %.1f GB).", float64(r.Entry.TotalBytes())/1e9)
 	}
 	return "The notes model file the notes engine is configured to use is not there."
 }
@@ -261,14 +626,71 @@ func (c *Config) NotesEnvPath() string {
 	}
 }
 
+// hostMacOSMajor is the running macOS's major version, 0 off macOS or when
+// the system version cannot be read. It is a variable so tests can pin the
+// host without needing a Darwin build.
+var hostMacOSMajor = sync.OnceValue(readHostMacOSMajor)
+
+func readHostMacOSMajor() int {
+	if runtime.GOOS != "darwin" {
+		return 0
+	}
+	raw, err := os.ReadFile("/System/Library/CoreServices/SystemVersion.plist")
+	if err != nil {
+		return 0
+	}
+	const key = "<key>ProductVersion</key>"
+	text := string(raw)
+	i := strings.Index(text, key)
+	if i < 0 {
+		return 0
+	}
+	rest := text[i+len(key):]
+	start := strings.Index(rest, "<string>")
+	if start < 0 {
+		return 0
+	}
+	rest = rest[start+len("<string>"):]
+	end := strings.Index(rest, "</string>")
+	if end < 0 {
+		return 0
+	}
+	major, _, _ := strings.Cut(rest[:end], ".")
+	n, err := strconv.Atoi(major)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// NotesHost is the host view notes resolution uses: the memory load already
+// gathered, the process architecture and macOS version, and the release's
+// engine-transition state.
+func (c *Config) NotesHost() NotesHost {
+	arch := c.HostArch
+	if arch == "" {
+		arch = runtime.GOARCH
+	}
+	macOS := c.HostMacOSMajor
+	if macOS == 0 {
+		macOS = hostMacOSMajor()
+	}
+	return NotesHost{
+		HostMem:    c.HostMemoryBytes,
+		Arch:       arch,
+		MacOSMajor: macOS,
+		Transition: isRegularFile(c.NotesPackagedBin),
+	}
+}
+
 // ResolveNotes resolves the notes model this daemon would load now, against
-// the real catalog, this Mac's memory and the stored choice the caller read.
+// the real catalog, this Mac and the stored choice the caller read.
 func (c *Config) ResolveNotes(choice *NotesChoice, installed func(string) bool) NotesResolution {
 	return ResolveNotesModel(NotesResolveInput{
 		EnvPath:   c.NotesEnvPath(),
 		Choice:    choice,
 		ModelsDir: c.ModelsDir(),
-		HostMem:   c.HostMemoryBytes,
+		Host:      c.NotesHost(),
 		Catalog:   NotesCatalog,
 		Installed: installed,
 	})
@@ -278,5 +700,5 @@ func (c *Config) ResolveNotes(choice *NotesChoice, installed func(string) bool) 
 // missing-everything resolution reports: the first automatic entry this Mac
 // can run.
 func (c *Config) NotesAutomaticDefault() *NotesModelEntry {
-	return automaticEntry(NotesCatalog, c.HostMemoryBytes)
+	return automaticEntry(NotesCatalog, c.NotesHost())
 }

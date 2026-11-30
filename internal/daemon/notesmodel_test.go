@@ -295,7 +295,12 @@ func TestNotesModelPutValidatesTheOwnModelPath(t *testing.T) {
 // d.Meet.WithAdmissionLock(body) -> RED (the lock probe sees the section
 // unheld and the Finish lands before the choice is saved).
 func TestNotesModelPutIsOneStepAgainstJobAdmission(t *testing.T) {
-	d, mux := meetingFixture(t, nil)
+	d, mux := meetingFixture(t, func(c *config.Config) {
+		bin := filepath.Join(filepath.Dir(c.Home), "ox-llm")
+		_ = os.MkdirAll(filepath.Dir(bin), 0o755)
+		_ = os.WriteFile(bin, []byte("x"), 0o755)
+		c.NotesBin = bin
+	})
 	inSwitch := make(chan struct{})
 	release := make(chan struct{})
 	held := make(chan bool, 1)
@@ -440,7 +445,12 @@ func mapsEqual(a, b map[string]bool) bool {
 // and changes nothing (F4). Mutation: drop the notesModelBusy check in
 // handleNotesModelPut -> the PUT writes the file -> RED.
 func TestNotesModelPutWhileBusyIsConflict(t *testing.T) {
-	d, mux := meetingFixture(t, nil)
+	d, mux := meetingFixture(t, func(c *config.Config) {
+		bin := filepath.Join(filepath.Dir(c.Home), "ox-llm")
+		_ = os.MkdirAll(filepath.Dir(bin), 0o755)
+		_ = os.WriteFile(bin, []byte("x"), 0o755)
+		c.NotesBin = bin
+	})
 	_ = os.MkdirAll(d.Cfg.ModelsDir(), 0o755)
 	if err := os.WriteFile(filepath.Join(d.Cfg.ModelsDir(), config.NotesModelFile), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -468,13 +478,13 @@ func TestNotesModelPutWhileBusyIsConflict(t *testing.T) {
 // targets it, marked fallback "disk" — the journey F3 falsifies by removing
 // the fallback branch in InstallNotesModel.
 // Mutation: internal/daemon/meetings.go InstallNotesModel, delete the
-// `fb := notesDiskFallback(target)` block (return err at once) -> RED.
+// `fb := config.NotesDiskFallback(config.NotesCatalog, target)` block (return err at once) -> RED.
 func TestInstallFallsBackToThe4BWhenThe9BCannotFit(t *testing.T) {
 	d := installFixture(t, "#!/bin/sh\necho model > \"$5/$2\"\n")
 	var nineBytes int64
 	for i := range config.NotesCatalog {
 		if config.NotesCatalog[i].ID == "qwen3.5-9b" {
-			nineBytes = config.NotesCatalog[i].Bytes
+			nineBytes = config.NotesCatalog[i].TotalBytes()
 		}
 	}
 	// The 4B plus margin fits; the 9B does not.
@@ -493,6 +503,111 @@ func TestInstallFallsBackToThe4BWhenThe9BCannotFit(t *testing.T) {
 	}
 	if got := d.Status().Notes.Fallback; got != "disk" {
 		t.Fatalf("/status notes.fallback = %q, want disk", got)
+	}
+}
+
+// A disk fallback is the compact row of the TARGET's engine that the host
+// gate offers, never merely the first compact row in the catalog. The two
+// subtests put the wrong engine first on purpose: Apple Silicon must fall
+// back from the MLX standard to the MLX compact even though the GGUF compact
+// sorts first, and Intel must fall back to the GGUF compact even though the
+// MLX compact sorts first. /status uses the same eligible answer: the other
+// engine's compact row is not a disk fallback there.
+// Each case also lists a host-gated compact row of the target's OWN engine
+// before the eligible one (an MLX row needing a newer macOS on Apple Silicon;
+// a row pinned to arm64 on Intel), so the same-engine filter alone cannot hide
+// a dropped host check.
+// Mutations: NotesDiskFallback, drop the same-engine filter -> RED (the wrong
+// engine's compact file is fetched); drop the host gate (the candidate set's
+// arch/OS filter) -> RED (the gated same-engine row is fetched); notesFallback, drop the fallback-row
+// comparison -> RED (the wrong compact row still reports "disk").
+func TestInstallDiskFallbackUsesTheTargetEngineAndHostGate(t *testing.T) {
+	sha := strings.Repeat("a", 64)
+	rev := strings.Repeat("0123456789abcdef", 3)[:40]
+	file := func(name string, bytes int64) []config.NotesFile {
+		return []config.NotesFile{{Name: name, Bytes: bytes, SHA256: sha}}
+	}
+	ggufStandard := config.NotesModelEntry{
+		ID: "gguf-standard", Kind: config.NotesKindStandard, Name: "GGUF standard",
+		Engine: config.NotesEngineLlamaCpp, Files: file("standard.gguf", 5<<30),
+		URL: "https://huggingface.co/example/gguf-standard/resolve/x", MinMemoryGB: 16,
+	}
+	mlxStandard := config.NotesModelEntry{
+		ID: "mlx-standard", Kind: config.NotesKindStandard, Name: "MLX standard",
+		Engine: config.NotesEngineMLX, Dir: "standard-mlx", Revision: rev,
+		Files:       file("standard.safetensors", 5<<30),
+		MinMemoryGB: 16, MinMacOS: 15, Arch: "arm64",
+	}
+	ggufCompact := config.NotesModelEntry{
+		ID: "gguf-compact", Kind: config.NotesKindCompact, Name: "GGUF compact",
+		Engine: config.NotesEngineLlamaCpp, Files: file("compact.gguf", 1<<30),
+		URL: "https://huggingface.co/example/gguf-compact/resolve/x", MinMemoryGB: 16,
+	}
+	mlxCompact := config.NotesModelEntry{
+		ID: "mlx-compact", Kind: config.NotesKindCompact, Name: "MLX compact",
+		Engine: config.NotesEngineMLX, Dir: "compact-mlx", Revision: rev,
+		Files:       file("compact.safetensors", 1<<30),
+		MinMemoryGB: 16, MinMacOS: 15, Arch: "arm64",
+	}
+	mlxGated := mlxCompact
+	mlxGated.ID, mlxGated.Name, mlxGated.Dir, mlxGated.MinMacOS = "mlx-compact-gated", "MLX compact (newer macOS)", "gated-mlx", 26
+	mlxGated.Files = file("gated.safetensors", 1<<30)
+	ggufGated := ggufCompact
+	ggufGated.ID, ggufGated.Name, ggufGated.Arch = "gguf-compact-gated", "GGUF compact (arm64 only)", "arm64"
+	ggufGated.Files = file("gated.gguf", 1<<30)
+	for _, tc := range []struct {
+		name       string
+		arch       string
+		gated      config.NotesModelEntry
+		compacts   [2]config.NotesModelEntry
+		wantID     string
+		wrongID    string
+		wantTarget string
+	}{
+		{"arm64", "arm64", mlxGated, [2]config.NotesModelEntry{ggufCompact, mlxCompact}, "mlx-compact", "gguf-compact", "mlx-standard"},
+		{"Intel", "x86_64", ggufGated, [2]config.NotesModelEntry{mlxCompact, ggufCompact}, "gguf-compact", "mlx-compact", "gguf-standard"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			catalog := []config.NotesModelEntry{ggufStandard, mlxStandard, tc.gated, tc.compacts[0], tc.compacts[1]}
+			oldCatalog := config.NotesCatalog
+			config.NotesCatalog = catalog
+			t.Cleanup(func() { config.NotesCatalog = oldCatalog })
+
+			d := installFixtureConfig(t, "#!/bin/sh\nexit 0\n", func(c *config.Config) {
+				c.HostMemoryBytes = 64 << 30
+				c.HostArch = tc.arch
+				c.HostMacOSMajor = 15
+			})
+			room := int64(1<<30) + notesDiskMargin
+			withFreeBytes(t, func(string) (int64, error) { return room, nil })
+			if err := d.InstallNotesModel(""); err != nil {
+				t.Fatal(err)
+			}
+			testutil.WaitFor(t, 5*time.Second, func() bool { return d.notesInstalling() == 0 }, "the fallback download to end")
+
+			want := config.NotesModelByID(catalog, tc.wantID)
+			if want == nil {
+				t.Fatalf("test catalog has no %q", tc.wantID)
+			}
+			file, _, fb := d.notes.target()
+			if fb != config.NotesFallbackDisk || file != want.Path(d.Cfg.ModelsDir()) {
+				t.Fatalf("target = %q %q, want %q as the %q fallback", file, fb, want.Path(d.Cfg.ModelsDir()), tc.wantID)
+			}
+
+			host := config.NotesHost{HostMem: 64 << 30, Arch: tc.arch, MacOSMajor: 15, Transition: true}
+			good := config.NotesResolution{Source: config.NotesSourceAutomatic, ID: want.ID, Entry: want, Host: host}
+			if got := d.notesFallback(good); got != config.NotesFallbackDisk {
+				t.Fatalf("status fallback for the eligible compact = %q, want %q", got, config.NotesFallbackDisk)
+			}
+			wrong := config.NotesModelByID(catalog, tc.wrongID)
+			bad := config.NotesResolution{Source: config.NotesSourceAutomatic, ID: wrong.ID, Entry: wrong, Host: host}
+			if got := d.notesFallback(bad); got != "" {
+				t.Fatalf("status fallback for the other engine's compact = %q, want none", got)
+			}
+			if target := d.Cfg.NotesAutomaticDefault(); target == nil || target.ID != tc.wantTarget {
+				t.Fatalf("automatic target = %+v, want %q (test setup)", target, tc.wantTarget)
+			}
+		})
 	}
 }
 

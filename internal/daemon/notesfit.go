@@ -152,7 +152,7 @@ func (f *notesFit) clock() time.Time {
 // custom file's own size. 0 when unknown.
 func notesWeightBytes(res config.NotesResolution) int64 {
 	if res.Entry != nil {
-		return res.Entry.Bytes
+		return res.Entry.TotalBytes()
 	}
 	if n, ok := fileSize(res.Path); ok {
 		return n
@@ -490,7 +490,7 @@ func (d *Daemon) compactInstalled(res config.NotesResolution) (string, bool) {
 	if e == nil || (res.Entry != nil && res.Entry.ID == e.ID) {
 		return "", false
 	}
-	path := filepath.Join(d.Cfg.ModelsDir(), e.File)
+	path := e.Path(d.Cfg.ModelsDir())
 	return path, notesInstalled(path)
 }
 
