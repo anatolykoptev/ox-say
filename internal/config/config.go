@@ -86,6 +86,12 @@ const NotesModelBytes = 2740937888
 // NotesModelEntry.MinMemoryGB.
 const NotesMinMemoryGB = 16
 
+// DiarModelsRevision is the Hugging Face revision of FluidInference/speaker-diarization-coreml, the community-1 Core ML
+// set whose embedding model ox-diar runs over the segments Nemotron finds. scripts/fetch-models.sh downloads that
+// revision (diar_rev), engine/diar names it in Pins.swift, and a test compares the three. It is also the revision
+// FluidAudio 0.18.0 itself asks for, which is why its loader accepts our `.fluidaudio-revision` marker.
+const DiarModelsRevision = "df2625ac79a7ac6b65ad868fee6d80f320da4232"
+
 // NemotronModelsRevision is the Hugging Face revision of the Nemotron 3 Diarization fast128 Core ML set, the models
 // ox-diar runs. scripts/fetch-models.sh downloads that revision (nem_rev), engine/diar names it in Pins.swift, and a
 // test compares the three.
@@ -408,16 +414,19 @@ func load(getenv func(string) string, overrides map[string]string) (*Config, err
 	return c, nil
 }
 
-// DiarModelsDir is what ox-diar takes as --models: scripts/fetch-models.sh writes nemotron-3-diarization/ inside it.
+// DiarModelsDir is what ox-diar takes as --models: scripts/fetch-models.sh writes nemotron-3-diarization/ and
+// speaker-diarization/ inside it.
 func (c *Config) DiarModelsDir() string { return filepath.Join(c.Home, "models", "diar") }
 
 // DiarModelsReady reports whether the diarization models are all there: the Nemotron set's marker
-// (nemotron-3-diarization/.ox-say-revision) names NemotronModelsRevision and nothing else is read. fetch-models.sh
-// writes the marker last, after every file of the set passed its checksum, so a fetch that was cut short, or an older
-// revision, reads as not ready. The marker is read per call: a model fetched later works at once. A
-// speaker-diarization/ folder left by an earlier release is never looked at.
+// (nemotron-3-diarization/.ox-say-revision) names NemotronModelsRevision AND the speaker-embedding set's marker
+// (speaker-diarization/.fluidaudio-revision) names DiarModelsRevision. ox-diar loads both, so a Mac with one of them
+// would only fail the run. fetch-models.sh writes each marker last, after every file of its set passed its checksum, so
+// a fetch that was cut short, or an older revision, reads as not ready. The markers are read per call: a model fetched
+// later works at once.
 func (c *Config) DiarModelsReady() bool {
-	return markerIs(filepath.Join(c.DiarModelsDir(), "nemotron-3-diarization", ".ox-say-revision"), NemotronModelsRevision)
+	return markerIs(filepath.Join(c.DiarModelsDir(), "nemotron-3-diarization", ".ox-say-revision"), NemotronModelsRevision) &&
+		markerIs(filepath.Join(c.DiarModelsDir(), "speaker-diarization", ".fluidaudio-revision"), DiarModelsRevision)
 }
 
 // CleanModelsDir is where scripts/fetch-models.sh --clean-only writes the voice-cleanup set: mossformer2-se-48k/ inside it.

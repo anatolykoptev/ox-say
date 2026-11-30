@@ -24,10 +24,16 @@ func writeMarker(t *testing.T, cfg *config.Config, rel, revision string) {
 }
 
 const (
-	oldPyannoteMarker = "speaker-diarization/.fluidaudio-revision" // the set of the removed pyannote engine
-	oldPyannoteRev    = "df2625ac79a7ac6b65ad868fee6d80f320da4232"
-	nemotronMarker    = "nemotron-3-diarization/.ox-say-revision"
+	embedMarker    = "speaker-diarization/.fluidaudio-revision" // the speaker-embedding set
+	nemotronMarker = "nemotron-3-diarization/.ox-say-revision"
 )
+
+// writeDiarModels writes both revision markers: the state of a Mac that fetched every diarization model.
+func writeDiarModels(t *testing.T, cfg *config.Config) {
+	t.Helper()
+	writeMarker(t, cfg, nemotronMarker, config.NemotronModelsRevision)
+	writeMarker(t, cfg, embedMarker, config.DiarModelsRevision)
+}
 
 func asAppleSilicon15(t *testing.T) {
 	t.Helper()
@@ -37,29 +43,37 @@ func asAppleSilicon15(t *testing.T) {
 	osMajor = func() (int, bool) { return 15, true }
 }
 
-// diarReady asks for the Nemotron set and nothing else: a Mac that has only the set of the removed pyannote engine is
-// not ready (models_missing: the updater fetches the Nemotron set before it swaps the engine, so this is the Mac that
-// has not finished an update), and a Mac with the Nemotron set is ready whether or not the old folder is still there.
+// diarReady asks for both sets ox-diar loads, the Nemotron one and the speaker-embedding one: a Mac with only one of
+// them is not ready (models_missing: the updater fetches the sets before it swaps the engine, so this is the Mac that
+// has not finished an update), and a Mac with both is ready.
 // Mutation: internal/daemon/diarize.go diarReady, delete the `!d.Cfg.DiarModelsReady()` branch (always ready) -> RED on
-// the first row; internal/config/config.go DiarModelsReady, read the speaker-diarization marker -> RED on both rows.
-func TestDiarReadyAsksForTheNemotronSetOnly(t *testing.T) {
+// the first two rows; internal/config/config.go DiarModelsReady, drop the embedding marker from the `&&` -> RED on the
+// "only the Nemotron set" row.
+func TestDiarReadyAsksForBothSets(t *testing.T) {
 	asAppleSilicon15(t)
 	for _, tc := range []struct {
-		marker string
-		rev    string
-		want   string
+		name     string
+		nemotron bool
+		embed    bool
+		want     string
 	}{
-		{oldPyannoteMarker, oldPyannoteRev, meeting.DiarModelsMissing},
-		{nemotronMarker, config.NemotronModelsRevision, ""},
+		{"only the embedding set", false, true, meeting.DiarModelsMissing},
+		{"only the Nemotron set (an update that has not fetched the new models)", true, false, meeting.DiarModelsMissing},
+		{"both", true, true, ""},
 	} {
 		home := t.TempDir()
 		cfg := &config.Config{Home: home, DiarBin: filepath.Join(home, "ox-diar")}
 		if err := os.WriteFile(cfg.DiarBin, []byte("x"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		writeMarker(t, cfg, tc.marker, tc.rev)
+		if tc.nemotron {
+			writeMarker(t, cfg, nemotronMarker, config.NemotronModelsRevision)
+		}
+		if tc.embed {
+			writeMarker(t, cfg, embedMarker, config.DiarModelsRevision)
+		}
 		if got := (&Daemon{Cfg: cfg}).diarReady(); got != tc.want {
-			t.Errorf("with only %s: diarReady = %q, want %q", tc.marker, got, tc.want)
+			t.Errorf("%s: diarReady = %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }
@@ -86,10 +100,10 @@ printf '{"version":1,"duration_s":1,"speakers":[],"segments":[]}' > "$2"
 			if err != nil {
 				t.Fatalf("a LaunchAgent with OX_SAY_DIAR_ENGINE=%q stopped the daemon: %v", stale, err)
 			}
-			writeMarker(t, cfg, nemotronMarker, config.NemotronModelsRevision) // the set an update fetches first
+			writeDiarModels(t, cfg) // the sets an update fetches first
 			d := &Daemon{Cfg: cfg}
 			if got := d.diarReady(); got != "" {
-				t.Fatalf("diarReady = %q, want ready on the Nemotron set", got)
+				t.Fatalf("diarReady = %q, want ready with both sets", got)
 			}
 			if _, err := runDiarizer(t.Context(), cfg, pcm); err != nil {
 				t.Fatalf("OX_SAY_DIAR_ENGINE=%q: %v", stale, err)
@@ -98,8 +112,8 @@ printf '{"version":1,"duration_s":1,"speakers":[],"segments":[]}' > "$2"
 	}
 }
 
-// The journey of a Mac that has not fetched the Nemotron set yet (an install that updated from the pyannote release has
-// only the old set): the meeting finishes with one far-side label and the reason models_missing; a voices retry is
+// The journey of a Mac that has not fetched the speaker-embedding set yet (an install that updated from a release
+// without it has only the Nemotron set): the meeting finishes with one far-side label and the reason models_missing; a voices retry is
 // refused while the set is missing (voices_not_ready, so the app shows the reason and no "Try Again"); after the fetch
 // the same retry is accepted, ox-diar is started, the voices come out, and the voiceprint file is gone.
 // Mutation: internal/daemon/meetings.go initMeetings, change `DiarizeReady: d.diarReady` to `DiarizeReady: func()
@@ -118,7 +132,7 @@ printf '{"version":1,"duration_s":15,"speakers":[{"id":0,"speech_s":60},{"id":1,
 	if err := d.Meet.Store.SetSettings(meeting.Settings{RetentionDays: meeting.DefaultRetention, AEC: meeting.AECOff}); err != nil {
 		t.Fatal(err)
 	}
-	writeMarker(t, d.Cfg, oldPyannoteMarker, oldPyannoteRev) // the old set only
+	writeMarker(t, d.Cfg, nemotronMarker, config.NemotronModelsRevision) // the Nemotron set only: the update has not fetched the embedding set yet
 
 	rec := call(t, mux, "POST", "/v1/meetings", `{"title":"Plan","labels":{"me":"Anatoly","them":"Other","speaker":"Speaker"}}`)
 	var created createMeetingResponse
@@ -148,7 +162,7 @@ printf '{"version":1,"duration_s":15,"speakers":[{"id":0,"speech_s":60},{"id":1,
 		t.Fatalf("retry before the fetch = %d %s", rec.Code, rec.Body)
 	}
 
-	writeMarker(t, d.Cfg, nemotronMarker, config.NemotronModelsRevision) // the fetch finished
+	writeMarker(t, d.Cfg, embedMarker, config.DiarModelsRevision) // the fetch finished
 
 	if rec = call(t, mux, "POST", "/v1/meetings/"+created.ID+"/voices", ""); rec.Code != http.StatusAccepted {
 		t.Fatalf("retry after the fetch = %d %s", rec.Code, rec.Body)

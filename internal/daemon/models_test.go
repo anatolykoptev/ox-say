@@ -490,6 +490,7 @@ func TestDeleteCannotReachTheDiarizationModels(t *testing.T) {
 	if err := os.WriteFile(path, []byte(config.NemotronModelsRevision+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	writeMarker(t, d.Cfg, embedMarker, config.DiarModelsRevision)
 	if !d.Cfg.DiarModelsReady() {
 		t.Fatal("the fixture is not ready")
 	}

@@ -20,11 +20,13 @@ const (
 	// asks first, so a meeting on macOS 14 says so instead of starting a process that exits 5. A test compares this
 	// number with engine/diar's Platform.minimumMajor.
 	diarMinMacOS = 15
-	// diarMinTimeout and diarTimeoutDivisor bound one ox-diar run: it takes about 2.2 seconds per 1000 s of audio on
-	// the Neural Engine (8 s an hour), so a tenth of the audio's length (six minutes per hour), never under five
-	// minutes, is a run that hung. The five minute floor also covers a cold Core ML compile of the model, the first
-	// run after an install or a macOS update: 26 s of model load with an empty Core ML cache, measured on an M-series
-	// Mac.
+	// diarMinTimeout and diarTimeoutDivisor bound one ox-diar run: it takes about 2.8 seconds per 1000 s of audio on
+	// the Neural Engine (10 s an hour: Nemotron 2.2 s plus the speaker-embedding pass 0.6 s; measured on a 1.66 h
+	// recording with 930 embedded pieces: 13.3 s plus 3.3 s), so a tenth of the audio's length (six minutes per hour),
+	// never under five minutes, is a run that hung. The five minute floor also covers a cold Core ML compile of both model
+	// sets, the first run after an install or a macOS update: 25 s of model load with an empty Core ML cache, measured on
+	// an M-series Mac. The forced-CPU retry (about 4x slower, an estimate from the Nemotron figure; the embedding pass on
+	// the CPU was not timed) of a 6 h call would be about 4 minutes against the 36 minute budget.
 	diarMinTimeout     = 5 * time.Minute
 	diarTimeoutDivisor = 10
 	// diarBytesPerSecond is 16 kHz mono s16le.
@@ -79,7 +81,8 @@ func (d *Daemon) diarReady() string {
 func diarMaxPCMBytes() int64 { return diarMaxSecondsNemotron * diarBytesPerSecond }
 
 // diarTimeout is how long one ox-diar run on a channel of pcmBytes may take. The Neural Engine runs an hour in about
-// 8 s, so at the 6 h cap (36 minutes) the tenth of the audio is generous, and it only has to catch a hung process.
+// 10 s (Nemotron and the speaker-embedding pass), so at the 6 h cap (about a minute) the tenth of the audio, 36 minutes,
+// is generous, and it only has to catch a hung process.
 func diarTimeout(pcmBytes int64) time.Duration {
 	audio := time.Duration(pcmBytes/diarBytesPerSecond) * time.Second
 	return max(diarMinTimeout, audio/diarTimeoutDivisor)
