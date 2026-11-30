@@ -109,13 +109,23 @@ type Config struct {
 	// RecycleWait bounds how long Recycle waits for in-flight users (guards)
 	// to finish before it gives up without touching the child (default 30s).
 	RecycleWait time.Duration
+	// RestartBackoffInitial is the first crash/start-failure backoff; it
+	// doubles to RestartBackoffMax (defaults 1s and 30s). Tests shorten both.
+	RestartBackoffInitial time.Duration
+	RestartBackoffMax     time.Duration
+	// HealthProbeTimeout bounds one /health probe (default 10s). Tests shorten
+	// it so a child that exits before serving its inherited socket fails fast.
+	HealthProbeTimeout time.Duration
 }
 
 const (
-	defaultKillGrace   = 5 * time.Second
-	defaultLogMaxBytes = 10 << 20
-	defaultRecycleWait = 30 * time.Second
-	readyResetAfter    = 60 * time.Second // Ready this long → crash backoff resets
+	defaultKillGrace             = 5 * time.Second
+	defaultLogMaxBytes           = 10 << 20
+	defaultRecycleWait           = 30 * time.Second
+	defaultRestartBackoffInitial = time.Second
+	defaultRestartBackoffMax     = 30 * time.Second
+	defaultHealthProbeTimeout    = 10 * time.Second
+	readyResetAfter              = 60 * time.Second // Ready this long → crash backoff resets
 	// healthProbeInit is the first real wait between /health probes — the
 	// first probe fires at once. Each failure doubles it up to
 	// healthProbeMax: the resident ox-stt becomes healthy in the
@@ -238,6 +248,15 @@ func New(cfg Config) (*Supervisor, error) {
 	if cfg.RecycleWait <= 0 {
 		cfg.RecycleWait = defaultRecycleWait
 	}
+	if cfg.RestartBackoffInitial <= 0 {
+		cfg.RestartBackoffInitial = defaultRestartBackoffInitial
+	}
+	if cfg.RestartBackoffMax <= 0 {
+		cfg.RestartBackoffMax = defaultRestartBackoffMax
+	}
+	if cfg.HealthProbeTimeout <= 0 {
+		cfg.HealthProbeTimeout = defaultHealthProbeTimeout
+	}
 	if cfg.IdleStop > 0 && cfg.IdleTick <= 0 {
 		cfg.IdleTick = min(cfg.IdleStop/2, time.Second)
 	}
@@ -247,7 +266,7 @@ func New(cfg Config) (*Supervisor, error) {
 	}
 	s := &Supervisor{
 		cfg:      cfg,
-		hc:       &http.Client{Timeout: 10 * time.Second},
+		hc:       &http.Client{Timeout: cfg.HealthProbeTimeout},
 		log:      logger,
 		change:   make(chan struct{}),
 		state:    StateStopped,
@@ -1050,8 +1069,8 @@ func (s *Supervisor) releaseGPULocked() {
 }
 
 func (s *Supervisor) backoffLocked() time.Duration {
-	d := time.Second << min(s.failCount-1, 5)
-	return min(d, 30*time.Second)
+	d := s.cfg.RestartBackoffInitial << min(s.failCount-1, 5)
+	return min(d, s.cfg.RestartBackoffMax)
 }
 
 // finishStart commits the outcome of run(). Ready is committed only while

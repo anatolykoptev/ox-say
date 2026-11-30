@@ -333,7 +333,12 @@ func TestSTTSessionCreateBackoff(t *testing.T) {
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	t.Setenv("OXSAY_FAKE_STT_SERVE_EXIT", "1")
-	d := newTestDaemonSTT(t, dir, nil, nil, nil)
+	// Keep the production 1 s first window: the fixture's 10 ms one can lapse
+	// before this test samples Backoff() or sends the in-window request.
+	d := newTestDaemonSTT(t, dir, nil, nil, func(ec *engine.Config) {
+		ec.RestartBackoffInitial = time.Second
+		ec.RestartBackoffMax = 30 * time.Second
+	})
 	log := sttSetupServer(t, d, dir)
 	sttVADModel(t, d, dir)
 	srv := transcriptionServer(t, d)

@@ -95,7 +95,7 @@ func TestRunDiarizerRefusesAnExitWithoutAResult(t *testing.T) {
 // Mutation: internal/oneshot/oneshot.go, change `exec.CommandContext(ctx, bin, args...)` to `exec.Command(bin, args...)`
 // -> RED (this test runs the stub's 30 s sleep out).
 func TestRunDiarizerStopsWhenCancelled(t *testing.T) {
-	cfg, pcm := stubDiar(t, `sleep 30`)
+	cfg, pcm := stubDiar(t, `exec sleep 30`)
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	start := time.Now()
@@ -335,7 +335,7 @@ func TestAKilledDiarizerLeavesNothingOutsideWork(t *testing.T) {
 	cfg, pcm := stubDiar(t, `
 printf 'voiceprint' > "$(dirname "$2")/partial.tmp"  # what ox-diar's atomic write leaves beside its answer
 printf 'voiceprint' > "$2"
-sleep 30
+exec sleep 30
 `)
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()

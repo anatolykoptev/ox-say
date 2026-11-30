@@ -24,6 +24,21 @@ import (
 // meetingFixture is a daemon whose recognizer and notes model are fakes.
 func meetingFixture(t *testing.T, edit func(*config.Config)) (*Daemon, *http.ServeMux) {
 	t.Helper()
+	// liveHold reads the host's real memory pressure; on a Mac under pressure
+	// (level 2) the live-caption tests held every decode and stalled. Tests
+	// that exercise the hold set their own level after this.
+	oldPressure := memoryPressureLevel
+	memoryPressureLevel = func() int { return 0 }
+	t.Cleanup(func() { memoryPressureLevel = oldPressure })
+	// Same for Low Power Mode (liveLowPower -> pmset): pin AC power, normal mode.
+	oldPmset := pmsetOutput
+	pmsetOutput = func(_ context.Context, args ...string) ([]byte, error) {
+		if len(args) == 2 { // -g batt
+			return []byte("Now drawing from 'AC Power'\n"), nil
+		}
+		return []byte(" lowpowermode         0\n"), nil
+	}
+	t.Cleanup(func() { pmsetOutput = oldPmset })
 	d := newTestDaemonSTT(t, t.TempDir(), edit, nil, nil)
 	d.Meet.Transcribe = func(context.Context, string) (*stt.Result, error) {
 		text := "thanks everyone for joining today we will go through the plan and the open questions now and then agree who sends what by when so that nobody leaves with doubts about the next steps"

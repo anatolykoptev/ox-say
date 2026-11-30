@@ -305,7 +305,14 @@ func TestSTTServerBackoffFallsBackFast(t *testing.T) {
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	t.Setenv("OXSAY_FAKE_STT_SERVE_EXIT", "1")
-	d := newTestDaemonSTT(t, dir, nil, nil, nil)
+	// The fixture's short test backoff would never reach the 2 s window below;
+	// start the doubling at 250 ms (250, 500, 1000, 2000 ms) instead of the
+	// production 1 s so the waits are ~2 s, not ~15 s. The 30 s cap is the
+	// production one.
+	d := newTestDaemonSTT(t, dir, nil, nil, func(ec *engine.Config) {
+		ec.RestartBackoffInitial = 250 * time.Millisecond
+		ec.RestartBackoffMax = 30 * time.Second
+	})
 	log := sttSetupServer(t, d, dir)
 	src := testutil.WriteTinyWAV(t, dir, "in.wav")
 
