@@ -58,7 +58,10 @@ func TestRenderDeadlineRecyclesTheChildItReached(t *testing.T) {
 // Mutation: produce_take.go renderWithin, call t.recycle in the success path
 // or when ctx.Err() != nil -> the matching case is RED.
 func TestOnlyAnUnansweredRenderRecycles(t *testing.T) {
-	shortDeadline(t, 150*time.Millisecond)
+	// The cases that get an answer (or a user cancel) run under a deadline
+	// they can never reach, so a slow machine cannot turn them into an
+	// "unanswered" render; only the case that never answers waits one out.
+	shortDeadline(t, time.Minute)
 	t.Run("take failed its checks", func(t *testing.T) {
 		f := newFakePorts(t)
 		f.silentAt = map[int]bool{}
@@ -89,6 +92,7 @@ func TestOnlyAnUnansweredRenderRecycles(t *testing.T) {
 		}
 	})
 	t.Run("no child reached", func(t *testing.T) {
+		shortDeadline(t, 150*time.Millisecond)
 		f := newFakePorts(t)
 		f.block, f.noPID = make(chan struct{}), true
 		tk := &taker{ports: f, dir: t.TempDir()}

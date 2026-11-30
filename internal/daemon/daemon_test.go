@@ -239,7 +239,10 @@ func newTestDaemonVox(t *testing.T, dir string, editCfg func(*config.Config), tu
 		cfg.NotesPackagedBin = cfg.NotesBin
 	}
 	fast := func(ec *engine.Config) {
-		ec.KillGrace = 2 * time.Second
+		ec.KillGrace = 500 * time.Millisecond
+		ec.RestartBackoffInitial = 10 * time.Millisecond
+		ec.RestartBackoffMax = 160 * time.Millisecond
+		ec.HealthProbeTimeout = 50 * time.Millisecond
 	}
 	// Every supervisor the fixture builds serves its port by inheritance:
 	// inheritBoundPort runs last, after the caller's own tune, so it reads
@@ -254,7 +257,10 @@ func newTestDaemonVox(t *testing.T, dir string, editCfg func(*config.Config), tu
 		}
 	}
 	d, err := newDaemon(cfg, testLogger(t), wire(tune), wire(tuneSTT), wire(tuneVox),
-		func(ec *engine.Config) { inheritBoundNotesPort(t, ec, cfg) })
+		func(ec *engine.Config) {
+			fast(ec)
+			inheritBoundNotesPort(t, ec, cfg)
+		})
 	if err != nil {
 		t.Fatal(err)
 	}
