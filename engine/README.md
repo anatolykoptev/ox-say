@@ -86,10 +86,12 @@ The model is Nemotron 3 Diarization (fast128) on Core ML: `.cpuAndNeuralEngine` 
 stays free for Parakeet (`probe_gpu.sh` proves it; `OX_DIAR_COMPUTE_UNITS=cpuOnly` can lower the units, for a machine
 without a Neural Engine such as the CI runner, and never raises them). Its probabilities become an exclusive timeline,
 and same-voice segments less than 1.5 s apart are merged. Nemotron has 8 output slots, so on a meeting of more than 8
-people a slot is shared; when all 8 slots are in use, the speaker-embedding step (`OxDiarCore/SlotSplit.swift`, the rules of
+people a slot is shared; when all 8 slots are in use (each holds at least 2 s and 3 % of the meeting's speech), the speaker-embedding step (`OxDiarCore/SlotSplit.swift`, the rules of
 eDIAR, arXiv 2611.18529, Apache-2.0) embeds the timeline's segments and splits each slot by spherical k-means into the
 voices it holds, and every speaker of the answer carries its centroid `embedding` (the voiceprint `Decide`'s cosine join
-reads). A meeting that fits the slots keeps the head's labels and gets the embeddings only. The recording is mapped read-only and fed in 30 s chunks, so memory stays flat with the
+reads). A meeting that fits the slots is never split, but two slots whose voiceprints match (cosine 0.7 or more) are still
+merged into one voice, on every meeting. If the embedding step fails, the answer keeps Nemotron's own labels with no
+embeddings (`timing_s.split_skipped`). The recording is mapped read-only and fed in 30 s chunks, so memory stays flat with the
 length of the call (about 100 MB at 6 hours) and a call of up to 6 hours is accepted. The first run on a Mac, and the
 first after a macOS update, compiles the model for the Neural Engine (tens of seconds; the cache is
 `~/Library/Caches/ox-diar`), which the daemon's 5 minute floor on one run covers. `--engine nemotron` is
