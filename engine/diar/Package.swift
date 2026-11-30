@@ -11,7 +11,7 @@ let package = Package(
         // (the default set also carries TTS and NemoTextProcessing, which we do not use; an explicit list replaces it).
         .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.0", traits: ["Diarizer"]),
         // The slot re-cluster step (eDIAR's rules), our own package: Foundation and Accelerate only.
-        .package(url: "https://github.com/anatolykoptev/swift-slot-recluster.git", exact: "0.1.0"),
+        .package(url: "https://github.com/anatolykoptev/swift-slot-recluster.git", exact: "0.2.0"),
     ],
     targets: [
         // Everything that needs no model file: the OS gate, the pinned configuration, the audio reader and the JSON
