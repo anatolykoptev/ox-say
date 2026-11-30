@@ -16,6 +16,9 @@ import Foundation
 //  - a slot is split by spherical k-means into k = 2, 3, ... clusters, as many as satisfy: pairwise cosine between the
 //    clusters' centroids below `maxCosine` (eDIAR: 0.6), and every cluster holding at least `minClusterSeconds` (eDIAR:
 //    2 s) and `minClusterShare` (eDIAR: 3 %) of the slot's speech.
+// Not in eDIAR: clusters whose centroids have a cosine of `mergeCosine` or more are one voice, whatever their slots. A
+// person the head gave two slots (a false split of one speaker, which eDIAR leaves) comes back together; this runs whether
+// or not the head is saturated.
 // Differences from eDIAR: it runs once over the whole finished meeting instead of in a 90 s streaming window (whose
 // slot-anchored ids drift on long meetings with short turns), so one slot can hold more people than eDIAR's limit of 4
 // clusters (`maxClusters`, default 8); a segment too short to embed takes the label of the nearest embedded segment of its
@@ -37,17 +40,22 @@ public enum SlotRecluster {
         public var minClusterShare: Double
         /// The most clusters one slot is split into (eDIAR: 4, for its 90 s window).
         public var maxClusters: Int
+        /// Clusters whose duration-weighted centroids have a cosine of at least this are merged into one voice (not eDIAR).
+        /// Measured on 27 labelled recordings: centroids of different speakers on different slots reach 0.585 (188 pairs),
+        /// the same speaker on two slots is at 0.75 and 0.96; 0.7 sits in the gap and the results do not move between 0.6 and 0.8.
+        public var mergeCosine: Float
         /// A segment shorter than this has no embedding of its own.
         public var minUnitSeconds: Double
         /// A longer segment is cut into equal pieces of at most this long.
         public var maxUnitSeconds: Double
 
         public init(maxCosine: Float = 0.6, minClusterSeconds: Double = 2, minClusterShare: Double = 0.03,
-                    maxClusters: Int = 8, minUnitSeconds: Double = 1.5, maxUnitSeconds: Double = 10) {
+                    maxClusters: Int = 8, mergeCosine: Float = 0.7, minUnitSeconds: Double = 1.5, maxUnitSeconds: Double = 10) {
             self.maxCosine = maxCosine
             self.minClusterSeconds = minClusterSeconds
             self.minClusterShare = minClusterShare
             self.maxClusters = maxClusters
+            self.mergeCosine = mergeCosine
             self.minUnitSeconds = minUnitSeconds
             self.maxUnitSeconds = maxUnitSeconds
         }
@@ -149,7 +157,34 @@ public enum SlotRecluster {
             for (m, l) in zip(members, best) { labels[m] = next + l }
             next += bestK
         }
-        return (labels, saturated)
+        return (merge(labels, unit: unit, units: units, cosine: settings.mergeCosine), saturated)
+    }
+
+    /// Merges the two clusters whose duration-weighted centroids have the highest cosine while it is `cosine` or more,
+    /// re-computing the merged centroid each time; the labels come back dense, by first appearance.
+    static func merge(_ labels: [Int], unit: [[Float]], units: [Unit], cosine: Float) -> [Int] {
+        var labels = labels
+        while true {
+            let ids = Set(labels).sorted()
+            guard ids.count > 1 else { break }
+            let centres = ids.map { id -> [Float] in
+                let idx = labels.indices.filter { labels[$0] == id }
+                return centroid(of: idx.map { unit[$0] }, weights: idx.map { units[$0].seconds })
+            }
+            var best: Float = -.infinity
+            var pair = (0, 0)
+            for a in 0..<ids.count { for b in (a + 1)..<ids.count {
+                let c = dot(centres[a], centres[b])
+                if c > best { best = c; pair = (ids[a], ids[b]) }
+            } }
+            guard best >= cosine else { break }
+            labels = labels.map { $0 == pair.1 ? pair.0 : $0 }
+        }
+        var dense: [Int: Int] = [:]
+        return labels.map { l in
+            if dense[l] == nil { dense[l] = dense.count }
+            return dense[l]!
+        }
     }
 
     /// The largest k (2...maxClusters) whose spherical k-means clusters are all distinct and big enough; 1 when k = 2 is

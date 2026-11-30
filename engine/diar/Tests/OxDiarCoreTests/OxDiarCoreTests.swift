@@ -132,12 +132,13 @@ private func os(_ major: Int, _ minor: Int = 0) -> OperatingSystemVersion {
 
     /// ox-diar runs the speaker-embedding step with eDIAR's published numbers; a different one is a different accuracy
     /// claim (the SlotSplit doc comment names the source of each).
-    @Test func theSlotSplitIsEDIARsRulesWithTheMeetingWideClusterLimit() {
+    @Test func theSlotSplitIsEDIARsRulesWithTheMeetingWideLimitAndTheMerge() {
         let s = Pinned.slotSplit
         #expect(s.maxCosine == 0.6)
         #expect(s.minClusterSeconds == 2)
         #expect(s.minClusterShare == 0.03)
         #expect(s.maxClusters == 8)
+        #expect(s.mergeCosine == 0.7)
     }
 
     /// OX_DIAR_COMPUTE_UNITS can only lower the units a Nemotron run asks for (CI runners have no Neural

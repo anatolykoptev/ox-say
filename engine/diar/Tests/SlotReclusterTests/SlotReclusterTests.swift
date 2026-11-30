@@ -181,4 +181,29 @@ private func report(_ m: Meeting, _ out: SlotRecluster.Outcome) -> (speakers: In
         #expect(labels == [0, 0, 0, 1, 1, 1])
         #expect(SlotRecluster.dot(centres[0], centres[1]) < 0.2)
     }
+
+    /// One person the head gave two slots (a false split, like the 319 s second slot of a three-person podcast) is one
+    /// voice again, while two different people on two slots stay two. The head is NOT saturated here (five slots): the
+    /// merge does not depend on the split's gate.
+    /// Mutation: SlotRecluster.cluster, return `labels` instead of `merge(labels, ...)` -> RED (4 speakers).
+    @Test func aPersonWithTwoSlotsIsOneVoiceAgain() async throws {
+        var segs = turns(0, 0, from: 0, count: 8) + turns(1, 0, from: 100, count: 3)   // person 0 on slots 0 and 1
+        segs += turns(2, 1, from: 200) + turns(3, 2, from: 300) + turns(4, 3, from: 400)
+        let m = Meeting(segs: segs.sorted { $0.start < $1.start })
+        let out = try await SlotRecluster.run(spans: m.spans, slotCount: 8, settings: SlotRecluster.Settings(), embed: m.embed)
+        #expect(!out.saturated)
+        let r = report(m, out)
+        #expect(r.speakers == 4)
+        #expect(r.mixed == 0)
+        let first = try #require(out.segments.first { abs($0.start - 0) < 1e-6 })
+        let second = try #require(out.segments.first { abs($0.start - 100) < 1e-6 })
+        #expect(first.speaker == second.speaker)
+    }
+
+    /// The merge is by cosine of the centroids: orthogonal voices are never merged, however many slots they share out.
+    @Test func differentPeopleOnDifferentSlotsAreNeverMerged() async throws {
+        let m = Meeting(segs: (0..<7).flatMap { turns($0, $0, from: Double($0) * 40) })
+        let out = try await SlotRecluster.run(spans: m.spans, slotCount: 8, settings: SlotRecluster.Settings(), embed: m.embed)
+        #expect(report(m, out).speakers == 7)
+    }
 }
