@@ -24,7 +24,8 @@ import (
 func modelsServer(t *testing.T) (d *Daemon, base, models string) {
 	t.Helper()
 	d, base, dir := metaServer(t)
-	d.Cfg.Home = dir // the managed folder is <home>/models
+	d.Cfg.Home = dir         // the managed folder is <home>/models
+	d.Cfg.HostArch = "amd64" // these rows test sizes and install state, not the arm64 engine transition
 	models = filepath.Join(dir, "models")
 	if err := os.MkdirAll(models, 0o755); err != nil {
 		t.Fatal(err)
@@ -130,6 +131,27 @@ func TestModelsListReportsInstalledAndSizes(t *testing.T) {
 	}
 	if len(list) != 9 {
 		t.Fatalf("want the nine models, got %d: %+v", len(list), list)
+	}
+}
+
+// An Apple Silicon package with no ox-llm has no automatic GGUF row at all
+// during the engine transition; the models list still renders its catalog
+// rows instead of dereferencing that absent default.
+func TestNotesModelRowsTolerateNoAutomaticEntry(t *testing.T) {
+	d, _ := meetingFixture(t, func(c *config.Config) {
+		c.HostArch = "arm64"
+		c.HostMacOSMajor = 15
+		c.HostMemoryBytes = 32 << 30
+		c.NotesBin = filepath.Join(c.Home, "engine", "ox-llm")
+	})
+	if got := d.Cfg.NotesAutomaticDefault(); got != nil {
+		t.Fatalf("automatic default = %+v, want nil without ox-llm (test setup)", got)
+	}
+	if row := d.notesModelEntry(); row.Default {
+		t.Fatalf("notes row = %+v, want no default without an automatic entry", row)
+	}
+	if row := d.notesCatalogEntry(&config.NotesCatalog[0]); row.Default {
+		t.Fatalf("catalog row = %+v, want no default without an automatic entry", row)
 	}
 }
 
@@ -437,7 +459,7 @@ func TestDeleteStopsTheResidentEngineThenRemovesTheFile(t *testing.T) {
 	}
 	// With the 4B gone the row reports the automatic default (the 9B): the
 	// model a new install would fetch.
-	if n := find(listModels(t, srv.URL), "notes"); n.Installed || !n.Supported || n.Bytes != d.Cfg.NotesAutomaticDefault().Bytes {
+	if n := find(listModels(t, srv.URL), "notes"); n.Installed || !n.Supported || n.Bytes != d.Cfg.NotesAutomaticDefault().TotalBytes() {
 		t.Fatalf("list after the delete: %+v", n)
 	}
 }

@@ -950,7 +950,7 @@ func (d *Daemon) InstallNotesModel(id string) error {
 		if target == nil {
 			return fmt.Errorf("%w: unknown notes model %q", ErrNotesInstall, id)
 		}
-		if envPath != "" && filepath.Base(envPath) != target.File {
+		if envPath != "" && filepath.Base(envPath) != target.Files[0].Name {
 			return fmt.Errorf("%w: OX_SAY_NOTES_MODEL names a different file; place the model there yourself", ErrNotesInstall)
 		}
 		// Installed suppresses only the model-missing verdict: the entry's
@@ -959,14 +959,14 @@ func (d *Daemon) InstallNotesModel(id string) error {
 			return fmt.Errorf("%w: %s", ErrNotesInstall, reason)
 		}
 	case envPath != "":
-		if code, reason := d.Cfg.NotesBlock(res); code == config.NotesReasonUnsupported || code == config.NotesReasonEngineMissing {
+		if code, reason := d.Cfg.NotesBlock(res); notesUnsupportedHostCode(code) || code == config.NotesReasonEngineMissing {
 			return fmt.Errorf("%w: %s", ErrNotesInstall, reason)
 		}
-		if target = notesModelByFile(envPath); target == nil {
+		if target = config.NotesEntryForPath(config.NotesCatalog, envPath); target == nil {
 			return fmt.Errorf("%w: OX_SAY_NOTES_MODEL names a different file; place the model there yourself", ErrNotesInstall)
 		}
 	default:
-		if code, reason := d.Cfg.NotesBlock(res); code == config.NotesReasonUnsupported || code == config.NotesReasonEngineMissing {
+		if code, reason := d.Cfg.NotesBlock(res); notesUnsupportedHostCode(code) || code == config.NotesReasonEngineMissing {
 			return fmt.Errorf("%w: %s", ErrNotesInstall, reason)
 		}
 		if res.Installed {
@@ -979,7 +979,7 @@ func (d *Daemon) InstallNotesModel(id string) error {
 	// Where the fetch puts the file. The env pin names the path the engine
 	// reads, so a pin outside <home>/models is fetched into its own dir; every
 	// other target lives in the models dir.
-	file := filepath.Join(d.Cfg.ModelsDir(), target.File)
+	file := target.Path(d.Cfg.ModelsDir())
 	dest := d.Cfg.ModelsDir()
 	if envPath != "" {
 		file, dest = envPath, filepath.Dir(envPath)
@@ -1000,19 +1000,19 @@ func (d *Daemon) InstallNotesModel(id string) error {
 	// failure instead: silently fetching a different file leaves the
 	// resolution pointing at the missing one.
 	fallback := ""
-	if err := d.checkNotesDisk(dest, file, target.Bytes); err != nil {
-		fb := notesDiskFallback(target)
+	if err := d.checkNotesDisk(dest, file, target.TotalBytes()); err != nil {
+		fb := config.NotesDiskFallback(config.NotesCatalog, target, res.Host)
 		if fb == nil || id != "" || res.Source != config.NotesSourceAutomatic {
 			return err
 		}
-		fbFile := filepath.Join(d.Cfg.ModelsDir(), fb.File)
+		fbFile := fb.Path(d.Cfg.ModelsDir())
 		if notesInstalled(fbFile) {
 			return fmt.Errorf("%w: the notes model is already installed", ErrNotesInstall)
 		}
-		if ferr := d.checkNotesDisk(d.Cfg.ModelsDir(), fbFile, fb.Bytes); ferr != nil {
+		if ferr := d.checkNotesDisk(d.Cfg.ModelsDir(), fbFile, fb.TotalBytes()); ferr != nil {
 			return err // even the fallback does not fit: name the first failure
 		}
-		target, file, fallback = fb, fbFile, "disk"
+		target, file, fallback = fb, fbFile, config.NotesFallbackDisk
 	}
 	// Single-flight under the lock (#225): two concurrent requests must not
 	// run two fetch processes appending to the same .part file.
@@ -1031,7 +1031,7 @@ func (d *Daemon) InstallNotesModel(id string) error {
 	if d.notes.ctx == nil {
 		d.notes.ctx, d.notes.cancel = context.WithCancel(context.Background())
 	}
-	cmd := exec.CommandContext(d.notes.ctx, script, "--notes", target.File, target.SHA256, target.URL, dest)
+	cmd := exec.CommandContext(d.notes.ctx, script, "--notes", target.Files[0].Name, target.Files[0].SHA256, target.URL, dest)
 	var tail bytes.Buffer
 	cmd.Stderr = &tail
 	// The fetch gets the lock as fd 3 and its own process group, so killing it
@@ -1045,32 +1045,9 @@ func (d *Daemon) InstallNotesModel(id string) error {
 	}
 	_ = lock.Close() // the child's copy keeps the lock
 	d.notes.running, d.notes.err, d.notes.code = true, "", ""
-	d.notes.file, d.notes.bytes, d.notes.fallback = file, target.Bytes, fallback
+	d.notes.file, d.notes.bytes, d.notes.fallback = file, target.TotalBytes(), fallback
 	d.notes.wg.Add(1)
 	go d.runNotesInstall(d.notes.ctx, cmd, &tail)
-	return nil
-}
-
-// notesModelByFile maps an OX_SAY_NOTES_MODEL path to its catalog entry by
-// file name; nil: the user's own file.
-func notesModelByFile(path string) *config.NotesModelEntry {
-	base := filepath.Base(path)
-	for i := range config.NotesCatalog {
-		if config.NotesCatalog[i].File == base {
-			return &config.NotesCatalog[i]
-		}
-	}
-	return nil
-}
-
-// notesDiskFallback is the model a no-id install drops to when the disk
-// cannot hold the target: the catalog's compact entry.
-func notesDiskFallback(target *config.NotesModelEntry) *config.NotesModelEntry {
-	for i := range config.NotesCatalog {
-		if e := &config.NotesCatalog[i]; e.Kind == config.NotesKindCompact && e.ID != target.ID {
-			return e
-		}
-	}
 	return nil
 }
 
@@ -1250,30 +1227,31 @@ func (d *Daemon) notesFallback(res config.NotesResolution) string {
 			return fb
 		}
 	}
+	if res.Fallback != "" {
+		return res.Fallback
+	}
 	if res.Entry == nil || res.Entry.Kind != config.NotesKindCompact {
 		return ""
 	}
 	if res.Source != config.NotesSourceAutomatic {
 		return ""
 	}
-	var std *config.NotesModelEntry
-	for i := range config.NotesCatalog {
-		if config.NotesCatalog[i].Kind == config.NotesKindStandard {
-			std = &config.NotesCatalog[i]
-			break
-		}
+	target := config.NotesAutomaticEntry(config.NotesCatalog, res.Host)
+	if target == nil || target.Kind != config.NotesKindStandard {
+		return "" // a compact automatic target is a memory answer, not a disk fallback
 	}
-	if std == nil || notesInstalled(filepath.Join(d.Cfg.ModelsDir(), std.File)) {
+	fallback := config.NotesDiskFallback(config.NotesCatalog, target, res.Host)
+	if fallback == nil || fallback.ID != res.Entry.ID {
 		return ""
 	}
-	if d.Cfg.HostMemoryBytes != 0 && d.Cfg.HostMemoryBytes < uint64(std.MinMemoryGB)<<30 {
-		return "" // it is memory, not disk, that keeps the standard model out
+	if notesInstalled(target.Path(d.Cfg.ModelsDir())) {
+		return ""
 	}
 	free, err := freeBytes(d.Cfg.ModelsDir())
-	if err != nil || free >= notesDiskNeed(filepath.Join(d.Cfg.ModelsDir(), std.File), std.Bytes) {
+	if err != nil || free >= notesDiskNeed(target.Path(d.Cfg.ModelsDir()), target.TotalBytes()) {
 		return ""
 	}
-	return "disk"
+	return config.NotesFallbackDisk
 }
 
 // notesInstalling is 1 while the notes model downloads.
