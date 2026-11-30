@@ -150,14 +150,15 @@ release, tag `notes-mlx-omlx-<oMLX version>-r<N>`; a pack bump is a new tag. The
 no credentials; one `publish` job, after both packs pass `check.sh`, puts every asset on a draft release and makes it
 public only when the set is complete. A release or tag that exists is never overwritten (a tag with no release
 counts): the run fails before any build, and the next revision is dispatched. `publish.sh` reserves the tag at the
-built commit first, attaches a draft release to it, checks the draft's assets by release ID and publishes by ID;
-nothing runs after publication, and a published release or a tag is never deleted. A failed run deletes only its own
-draft and leaves the reserved tag, so the next revision is dispatched (dispatches are serialized by a concurrency
-group). The variants differ only in the `mlx` and `mlx-metal` wheels, `macosx_15_0` or `macosx_26_0` (`requirements-
-macos15.lock`, `requirements-macos26.lock`). The macosx_26_0 wheels are built with a deployment target of 26.2
-(`libmlx.dylib`, `libjaccl.dylib`, `core.so`), so dyld refuses them on 26.0 and 26.1: the daemon must offer `macos26`
-only from macOS 26.2, not from 26.0. The pins (oMLX, CPython, mlx, the git commits, uv) are in `pins.env` with their
-sources.
+built commit, creates a draft through the REST API, uploads every asset by that release's ID, checks the draft by ID
+and publishes by ID, with `make_latest=false` throughout: the app's installer and updater read `releases/latest`,
+which a pack release must never become. It deletes nothing, ever. A failed run leaves its draft and the reserved tag,
+so the next revision is dispatched (dispatches of one revision are serialized by a concurrency group) and a leftover
+draft is removed by hand. The variants differ only in the `mlx` and `mlx-metal` wheels, `macosx_15_0` or `macosx_26_0`
+(`requirements- macos15.lock`, `requirements-macos26.lock`). The macosx_26_0 wheels are built with a deployment target
+of 26.2 (`libmlx.dylib`, `libjaccl.dylib`, `core.so`), so dyld refuses them on 26.0 and 26.1: the daemon must offer
+`macos26` only from macOS 26.2, not from 26.0. The pins (oMLX, CPython, mlx, the git commits, uv) are in `pins.env`
+with their sources.
 
 ### Build recipe, and why
 

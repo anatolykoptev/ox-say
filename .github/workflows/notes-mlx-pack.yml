@@ -11,8 +11,7 @@ name: notes-mlx-pack
 #            release, which is made public only when the set is complete.
 # The build jobs run build dependencies and third-party code, so they hold a read-only token and no credentials.
 # A tag is immutable: a revision whose release or tag exists fails the run (before any build). A failed run leaves
-# nothing public (publish.sh deletes only its own draft, by ID); its tag stays reserved, so the retry takes the next
-# revision.
+# nothing public and deletes nothing: the draft and the reserved tag stay, so the retry takes the next revision.
 # No model runs here: the hosted arm64 VM's GPU hung on a real model before (see ci.yml, ox-diar and ox-clean). The
 # real-model gate is the notes smoke run on a physical Mac.
 
@@ -27,9 +26,9 @@ on:
 permissions:
   contents: read
 
-# Publishers are serialized: two dispatches never reserve, stage and publish at the same time.
+# Publishers of one revision are serialized: two dispatches of it never reserve, stage and publish at the same time.
 concurrency:
-  group: notes-mlx-pack
+  group: notes-mlx-pack-${{ inputs.revision }}
   cancel-in-progress: false
 
 jobs:
