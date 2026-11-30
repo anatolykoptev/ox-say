@@ -1,5 +1,5 @@
 {
-  "originHash" : "cf1013f86738f6eaaf3f60b890064bd66ec45648c192d68c66d764131e6fb667",
+  "originHash" : "954cdf904532eded443422959e31d5fcb2b26c21e2c5206f67394d15900ee1db",
   "pins" : [
     {
       "identity" : "fluidaudio",
@@ -8,6 +8,15 @@
       "state" : {
         "revision" : "e15287985625dbf544a343df679436789ffb03fb",
         "version" : "0.18.0"
+      }
+    },
+    {
+      "identity" : "swift-slot-recluster",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/anatolykoptev/swift-slot-recluster.git",
+      "state" : {
+        "revision" : "3e36681e7116f2786f7e8d778553d0c7883769aa",
+        "version" : "0.1.0"
       }
     }
   ],
