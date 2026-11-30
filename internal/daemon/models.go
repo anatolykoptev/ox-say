@@ -280,10 +280,11 @@ func (d *Daemon) notesModelEntry() modelEntry {
 			bytes = res.Entry.TotalBytes()
 		}
 	}
+	automatic := d.Cfg.NotesAutomaticDefault()
 	e := modelEntry{
 		ID: "notes", Kind: "notes", Name: name,
 		Bytes: bytes, Installed: ok,
-		Default:   res.Entry != nil && res.Entry.ID == d.Cfg.NotesAutomaticDefault().ID,
+		Default:   res.Entry != nil && automatic != nil && res.Entry.ID == automatic.ID,
 		Supported: true, Installing: d.notesInstalling() > 0,
 		Selected: true, // the notes row always names the effective model
 	}
@@ -300,10 +301,11 @@ func (d *Daemon) notesCatalogEntry(entry *config.NotesModelEntry) modelEntry {
 	path := entry.Path(d.Cfg.ModelsDir())
 	size, ok := fileSize(path)
 	res := d.notesResolve()
+	automatic := d.Cfg.NotesAutomaticDefault()
 	e := modelEntry{
 		ID: "notes:" + entry.ID, Kind: "notes", Name: entry.Name,
 		Bytes: size, Installed: ok,
-		Default:   entry.ID == d.Cfg.NotesAutomaticDefault().ID,
+		Default:   automatic != nil && entry.ID == automatic.ID,
 		Supported: true,
 		Selected:  res.Entry != nil && res.Entry.ID == entry.ID,
 		Upstream:  d.notesUpstream(entry, ok),

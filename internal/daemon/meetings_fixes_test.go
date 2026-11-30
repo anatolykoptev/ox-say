@@ -382,12 +382,22 @@ func TestShutdownStopsTheRunnerAndLeavesNoNotesChild(t *testing.T) {
 // body given; the model is not on disk.
 func installFixture(t *testing.T, script string) *Daemon {
 	t.Helper()
+	return installFixtureConfig(t, script, nil)
+}
+
+// installFixtureConfig is installFixture plus the config adjustments a host-or
+// catalog-specific install test needs.
+func installFixtureConfig(t *testing.T, script string, edit func(*config.Config)) *Daemon {
+	t.Helper()
 	d, _ := meetingFixture(t, func(c *config.Config) {
 		bin := filepath.Join(filepath.Dir(c.Home), "ox-llm")
 		_ = os.MkdirAll(filepath.Dir(bin), 0o755)
 		_ = os.WriteFile(bin, []byte("x"), 0o755)
 		c.NotesBin = bin
 		c.NotesModel = filepath.Join(c.Home, "models", config.NotesModelFile)
+		if edit != nil {
+			edit(c)
+		}
 	})
 	_ = os.MkdirAll(d.Cfg.Home, 0o755)
 	if err := os.WriteFile(filepath.Join(d.Cfg.Home, fetchModelsScript), []byte(script), 0o755); err != nil {

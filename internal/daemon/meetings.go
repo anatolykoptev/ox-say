@@ -1001,7 +1001,7 @@ func (d *Daemon) InstallNotesModel(id string) error {
 	// resolution pointing at the missing one.
 	fallback := ""
 	if err := d.checkNotesDisk(dest, file, target.TotalBytes()); err != nil {
-		fb := config.NotesDiskFallback(config.NotesCatalog, target)
+		fb := config.NotesDiskFallback(config.NotesCatalog, target, res.Host)
 		if fb == nil || id != "" || res.Source != config.NotesSourceAutomatic {
 			return err
 		}
@@ -1236,21 +1236,19 @@ func (d *Daemon) notesFallback(res config.NotesResolution) string {
 	if res.Source != config.NotesSourceAutomatic {
 		return ""
 	}
-	var std *config.NotesModelEntry
-	for i := range config.NotesCatalog {
-		if config.NotesCatalog[i].Kind == config.NotesKindStandard {
-			std = &config.NotesCatalog[i]
-			break
-		}
+	target := config.NotesAutomaticEntry(config.NotesCatalog, res.Host)
+	if target == nil || target.Kind != config.NotesKindStandard {
+		return "" // a compact automatic target is a memory answer, not a disk fallback
 	}
-	if std == nil || notesInstalled(std.Path(d.Cfg.ModelsDir())) {
+	fallback := config.NotesDiskFallback(config.NotesCatalog, target, res.Host)
+	if fallback == nil || fallback.ID != res.Entry.ID {
 		return ""
 	}
-	if d.Cfg.HostMemoryBytes != 0 && d.Cfg.HostMemoryBytes < uint64(std.MinMemoryGB)<<30 {
-		return "" // it is memory, not disk, that keeps the standard model out
+	if notesInstalled(target.Path(d.Cfg.ModelsDir())) {
+		return ""
 	}
 	free, err := freeBytes(d.Cfg.ModelsDir())
-	if err != nil || free >= notesDiskNeed(std.Path(d.Cfg.ModelsDir()), std.TotalBytes()) {
+	if err != nil || free >= notesDiskNeed(target.Path(d.Cfg.ModelsDir()), target.TotalBytes()) {
 		return ""
 	}
 	return config.NotesFallbackDisk

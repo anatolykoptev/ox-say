@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -248,6 +249,9 @@ func TestResolveNotesModelEngineMigration(t *testing.T) {
 		if got.Fallback != NotesFallbackLegacyEngine {
 			t.Fatalf("fallback = %q, want %q: an engine substitution is never silent", got.Fallback, NotesFallbackLegacyEngine)
 		}
+		if got.FallbackCause != NotesFallbackCauseUnsupportedArch {
+			t.Fatalf("fallback cause = %q, want %q: the Intel substitution must keep why MLX was refused", got.FallbackCause, NotesFallbackCauseUnsupportedArch)
+		}
 	})
 
 	t.Run("(d) the transition keeps an installed GGUF until MLX is installed", func(t *testing.T) {
@@ -341,6 +345,48 @@ func TestNotesCatalogEntryForPathAndEngineOf(t *testing.T) {
 	}
 	if got := NotesEngineOf(NotesResolution{Path: "/models/own-mlx"}); got != NotesEngineMLX {
 		t.Fatalf("custom directory engine = %q", got)
+	}
+}
+
+// A custom model is classified by what is on disk, not by a suffix alone:
+// ox-llm can load a GGUF whose file is called model.bin (or has no suffix at
+// all), while a directory is the MLX shape. Mutation: NotesEngineOf, drop the
+// filesystem stat and return MLX for every non-.gguf path -> RED.
+func TestNotesEngineOfClassifiesACustomPathByFilesystem(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "ox-llm")
+	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	host := notesHost(32, "x86_64", 14, false)
+	for _, name := range []string{"model.bin", "model"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(dir, name)
+			if err := os.WriteFile(path, []byte("gguf"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			res := ResolveNotesModel(NotesResolveInput{
+				EnvPath: path, ModelsDir: dir, Host: host, Catalog: NotesCatalog,
+				Installed: notesHave(path),
+			})
+			if got := NotesEngineOf(res); got != NotesEngineLlamaCpp {
+				t.Fatalf("regular-file custom model engine = %q, want %q", got, NotesEngineLlamaCpp)
+			}
+			if code, reason := (&Config{NotesBin: bin}).NotesBlock(res); code != "" {
+				t.Fatalf("NotesBlock = %q, %q; the file llama.cpp can load must not be refused as MLX", code, reason)
+			}
+		})
+	}
+	mlxDir := filepath.Join(dir, "model-mlx")
+	if err := os.Mkdir(mlxDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	res := ResolveNotesModel(NotesResolveInput{
+		EnvPath: mlxDir, ModelsDir: dir, Host: host, Catalog: NotesCatalog,
+		Installed: func(string) bool { return true },
+	})
+	if got := NotesEngineOf(res); got != NotesEngineMLX {
+		t.Fatalf("directory custom model engine = %q, want %q", got, NotesEngineMLX)
 	}
 }
 
@@ -483,6 +529,28 @@ func TestNotesEnvPath(t *testing.T) {
 	}
 }
 
+// The llama.cpp transition is a fact of the package, not a compile-time
+// constant: a package whose ox-llm is at the configured binary path still
+// serves GGUFs on Apple Silicon; one without it does not. Mutation:
+// NotesHost, return the constant true -> the absent half goes RED.
+func TestNotesHostTransitionFollowsTheOxLLMBinary(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "engine", "ox-llm")
+	c := &Config{NotesBin: bin}
+	if got := c.NotesHost().Transition; got {
+		t.Fatalf("Transition = %v with no ox-llm at %q, want false", got, bin)
+	}
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.NotesHost().Transition; !got {
+		t.Fatalf("Transition = %v with ox-llm present at %q, want true", got, bin)
+	}
+}
+
 func notesOneFile(t *testing.T, e NotesModelEntry) NotesFile {
 	t.Helper()
 	if len(e.Files) != 1 {
@@ -495,7 +563,9 @@ func notesOneFile(t *testing.T, e NotesModelEntry) NotesFile {
 // fallback with the unchanged pin, the 27B is opt-in only. A regressed pin is
 // what this table is for: the fetch downloads what these rows name.
 func TestNotesCatalogPins(t *testing.T) {
-	if got := (&Config{}).NotesAutomaticDefault(); got == nil || got.ID != "qwen3.5-9b" {
+	bin := writeFakeExe(t, filepath.Join(t.TempDir(), "ox-llm"))
+	cfg := &Config{NotesBin: bin, HostArch: "arm64", HostMacOSMajor: 15, HostMemoryBytes: 32 << 30}
+	if got := cfg.NotesAutomaticDefault(); got == nil || got.ID != "qwen3.5-9b" {
 		t.Fatalf("automatic default = %v, want the 9B", got)
 	}
 	byID := map[string]NotesModelEntry{}
@@ -561,24 +631,65 @@ func notesLowerHex(s string) bool {
 	return s != ""
 }
 
+func notesMLXRowProblems(catalog []NotesModelEntry) []string {
+	var out []string
+	for i := range catalog {
+		e := &catalog[i]
+		if e.Engine != NotesEngineMLX || e.Arch != "arm64" {
+			continue
+		}
+		if e.Dir == "" {
+			out = append(out, fmt.Sprintf("%s: an MLX row has no model directory", e.ID))
+		}
+		if len(e.Revision) != 40 || !notesLowerHex(e.Revision) {
+			out = append(out, fmt.Sprintf("%s: revision %q is not a 40-hex pin", e.ID, e.Revision))
+		}
+		if e.MinMacOS < 15 {
+			out = append(out, fmt.Sprintf("%s: MinMacOS = %d, want at least 15", e.ID, e.MinMacOS))
+		}
+		if e.ResidentBytes <= 0 {
+			out = append(out, fmt.Sprintf("%s: ResidentBytes = %d, want the model's resident memory", e.ID, e.ResidentBytes))
+		} else if need := e.ResidentBytes + 17*bytesPerGB; int64(e.MinMemoryGB)*bytesPerGB < need {
+			out = append(out, fmt.Sprintf("%s: MinMemoryGB = %d, want at least %.1f GB resident + 17 GB overhead", e.ID, e.MinMemoryGB, float64(e.ResidentBytes)/bytesPerGB))
+		}
+	}
+	return out
+}
+
 // The MLX directory rows are pinned the way the GGUF files are: a directory
 // name, a 40-hex revision and the macOS floor travel with every row. There
 // are no production MLX rows yet, so this loop is vacuous now and binding as
 // soon as the first row lands.
 func TestNotesCatalogMLXRowsArePinned(t *testing.T) {
-	for i := range NotesCatalog {
-		e := &NotesCatalog[i]
-		if e.Engine != NotesEngineMLX || e.Arch != "arm64" {
-			continue
-		}
-		if e.Dir == "" {
-			t.Errorf("%s: an MLX row has no model directory", e.ID)
-		}
-		if len(e.Revision) != 40 || !notesLowerHex(e.Revision) {
-			t.Errorf("%s: revision %q is not a 40-hex pin", e.ID, e.Revision)
-		}
-		if e.MinMacOS < 15 {
-			t.Errorf("%s: MinMacOS = %d, want at least 15", e.ID, e.MinMacOS)
-		}
+	for _, problem := range notesMLXRowProblems(NotesCatalog) {
+		t.Error(problem)
+	}
+}
+
+// The memory floor uses the model's resident bytes, never TotalBytes: the
+// test row downloads only 1 GiB but holds 7 GiB resident, so the 9B row's
+// precedent (7 GiB resident + 17 GiB of KV-cache, caller and macOS headroom)
+// demands a 24 GB floor. Mutation: notesMLXRowProblems, drop the resident
+// memory comparison -> RED (the 23 GB row passes).
+func TestNotesCatalogMLXMemoryFloorUsesResidentBytes(t *testing.T) {
+	row := NotesModelEntry{
+		ID: "mlx-resident", Kind: NotesKindStandard, Name: "MLX resident",
+		Engine: NotesEngineMLX, Dir: "mlx-resident", Revision: strings.Repeat("a", 40),
+		Files: []NotesFile{
+			{Name: "weights.safetensors", Bytes: 1<<30 - 100, SHA256: strings.Repeat("b", 64)},
+			{Name: "config.json", Bytes: 100, SHA256: strings.Repeat("c", 64)},
+		},
+		ResidentBytes: 7 << 30,
+		MinMemoryGB:   23,
+		MinMacOS:      15,
+		Arch:          "arm64",
+	}
+	problems := notesMLXRowProblems([]NotesModelEntry{row})
+	if len(problems) == 0 || !strings.Contains(strings.Join(problems, "\n"), "MinMemoryGB") {
+		t.Fatalf("23 GB floor problems = %v, want a MinMemoryGB failure for 7 GiB resident + 17 GiB overhead", problems)
+	}
+	row.MinMemoryGB = 24
+	if problems := notesMLXRowProblems([]NotesModelEntry{row}); len(problems) != 0 {
+		t.Fatalf("24 GB floor problems = %v, want none", problems)
 	}
 }

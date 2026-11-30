@@ -32,17 +32,21 @@ type NotesFile struct {
 // only where it fits and is never picked automatically. custom is not a row —
 // it is the user's own file, which ox-say never downloads and never deletes.
 type NotesModelEntry struct {
-	ID          string // catalog id, as PUT /v1/meetings/notes-model takes it
-	Kind        string // standard | compact | uncensored
-	Name        string // shown in the app's model list
-	Engine      string // mlx | llamacpp
-	Files       []NotesFile
-	Dir         string // MLX model directory inside <home>/models; empty for a single-file GGUF
-	Revision    string // pinned Hugging Face revision of a directory model
-	URL         string // https://huggingface.co/<repo>/resolve/<rev> a GGUF file is fetched from
-	MinMemoryGB int    // the smallest Mac this model is offered on
-	MinMacOS    int    // the oldest macOS major version this row runs on; 0 = no row-specific floor
-	Arch        string // the one host architecture this row serves; "" = the legacy llama.cpp rule
+	ID       string // catalog id, as PUT /v1/meetings/notes-model takes it
+	Kind     string // standard | compact | uncensored
+	Name     string // shown in the app's model list
+	Engine   string // mlx | llamacpp
+	Files    []NotesFile
+	Dir      string // MLX model directory inside <home>/models; empty for a single-file GGUF
+	Revision string // pinned Hugging Face revision of a directory model
+	URL      string // https://huggingface.co/<repo>/resolve/<rev> a GGUF file is fetched from
+	// ResidentBytes is the memory the loaded model itself occupies. It is not
+	// TotalBytes: TotalBytes is download/disk size, while resident bytes feed
+	// the memory-floor validation. 0 means the row does not know its residency.
+	ResidentBytes int64
+	MinMemoryGB   int    // the smallest Mac this model is offered on
+	MinMacOS      int    // the oldest macOS major version this row runs on; 0 = no row-specific floor
+	Arch          string // the one host architecture this row serves; "" = the legacy llama.cpp rule
 }
 
 const (
@@ -171,6 +175,11 @@ const (
 	NotesFallbackLegacyEngine = "legacy_engine"
 )
 
+// Why the row a fallback replaced could not run on this host.
+const (
+	NotesFallbackCauseUnsupportedArch = "unsupported_arch"
+)
+
 // NotesChoice is the user's stored pick of notes model — the contents of
 // $OX_SAY_HOME/notes-model.json: {"id":"<catalog id>"} or {"path":"/abs/x.gguf"}.
 // Exactly one of ID and Path is set; a file that holds neither (or an unknown
@@ -214,7 +223,10 @@ type NotesResolution struct {
 	Entry     *NotesModelEntry // the catalog row, nil for a custom file
 	Installed bool
 	Host      NotesHost
-	Fallback  string
+	// Fallback names the substitution (legacy_engine); FallbackCause keeps why
+	// the replaced row was unusable here (unsupported_arch) when that is known.
+	Fallback      string
+	FallbackCause string
 }
 
 // NotesModelByID finds a catalog entry by id.
@@ -260,8 +272,9 @@ func notesPathHasSegment(path, want string) bool {
 }
 
 // NotesEngineOf is the engine the resolution needs: the catalog row's engine,
-// or the custom-file rule — a .gguf is llama.cpp, a directory-shaped path is
-// MLX.
+// or the custom-path rule — a directory is MLX, a regular file is llama.cpp
+// whatever its suffix. The .gguf suffix decides only a path that is not on
+// disk yet, so a missing download keeps the gate it had before the stat.
 func NotesEngineOf(r NotesResolution) string {
 	if r.Entry != nil {
 		return r.Entry.Engine
@@ -269,6 +282,14 @@ func NotesEngineOf(r NotesResolution) string {
 	path := filepath.Clean(r.Path)
 	if path == "." || path == string(filepath.Separator) {
 		return ""
+	}
+	if st, err := os.Stat(path); err == nil {
+		if st.IsDir() {
+			return NotesEngineMLX
+		}
+		if st.Mode().IsRegular() {
+			return NotesEngineLlamaCpp
+		}
 	}
 	if strings.EqualFold(filepath.Ext(path), ".gguf") {
 		return NotesEngineLlamaCpp
@@ -297,10 +318,7 @@ func notesKnownEngine(engine string) bool {
 	return engine == NotesEngineMLX || engine == NotesEngineLlamaCpp
 }
 
-const (
-	notesMLXMinMacOS      = 15
-	notesEngineTransition = true // llama.cpp still serves Apple Silicon while the MLX backend is absent
-)
+const notesMLXMinMacOS = 15
 
 func notesEntryMinMacOS(e *NotesModelEntry) int {
 	if e == nil {
@@ -445,14 +463,33 @@ func automaticEntry(catalog []NotesModelEntry, host NotesHost) *NotesModelEntry 
 }
 
 // NotesDiskFallback is the model a no-id install drops to when the disk
-// cannot hold the target: the catalog's compact entry.
-func NotesDiskFallback(catalog []NotesModelEntry, target *NotesModelEntry) *NotesModelEntry {
-	for i := range catalog {
-		if e := &catalog[i]; e.Kind == NotesKindCompact && (target == nil || e.ID != target.ID) {
-			return e
+// cannot hold the target: the first compact row in the resolver's eligible
+// automatic set that runs on the target's own engine family. The host gate is
+// the resolver's gate — an Intel Mac must not receive an MLX compact row, and
+// a post-transition Apple Silicon Mac must not receive a llama.cpp one.
+func NotesDiskFallback(catalog []NotesModelEntry, target *NotesModelEntry, host NotesHost) *NotesModelEntry {
+	if target == nil || !notesKnownEngine(target.Engine) {
+		return nil
+	}
+	for _, c := range notesAutomaticCandidates(catalog, host, true) {
+		e := c.entry
+		if e.Kind != NotesKindCompact || e.ID == target.ID || e.Engine != target.Engine {
+			continue
 		}
+		if !notesFits(e, host.HostMem) {
+			continue
+		}
+		return e
 	}
 	return nil
+}
+
+// NotesAutomaticEntry is the resolver's automatic target for a host before
+// the disk check runs: the same candidate set and memory floors as a real
+// resolution, exported so the install status reports the disk fallback
+// against exactly the target the installer would have chosen.
+func NotesAutomaticEntry(catalog []NotesModelEntry, host NotesHost) *NotesModelEntry {
+	return automaticEntry(catalog, host)
 }
 
 func notesCatalogHasAutomaticEngine(catalog []NotesModelEntry, kind, engine string) bool {
@@ -552,6 +589,9 @@ func ResolveNotesModel(in NotesResolveInput) NotesResolution {
 		switch {
 		case incompatibleSaved != nil && incompatibleSaved.Engine == NotesEngineMLX:
 			out.Fallback = NotesFallbackLegacyEngine
+			if !notesEngineArchSupported(incompatibleSaved.Engine, incompatibleSaved.Arch, in.Host) {
+				out.FallbackCause = NotesFallbackCauseUnsupportedArch
+			}
 		case notesPreferredEngine(in.Host) == NotesEngineMLX && notesCatalogHasAutomaticEngine(in.Catalog, out.Entry.Kind, NotesEngineMLX):
 			out.Fallback = NotesFallbackLegacyEngine
 		}
@@ -627,11 +667,19 @@ func readHostMacOSMajor() int {
 // gathered, the process architecture and macOS version, and the release's
 // engine-transition state.
 func (c *Config) NotesHost() NotesHost {
+	arch := c.HostArch
+	if arch == "" {
+		arch = runtime.GOARCH
+	}
+	macOS := c.HostMacOSMajor
+	if macOS == 0 {
+		macOS = hostMacOSMajor()
+	}
 	return NotesHost{
 		HostMem:    c.HostMemoryBytes,
-		Arch:       runtime.GOARCH,
-		MacOSMajor: hostMacOSMajor(),
-		Transition: notesEngineTransition,
+		Arch:       arch,
+		MacOSMajor: macOS,
+		Transition: isRegularFile(c.NotesBin),
 	}
 }
 

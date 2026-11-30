@@ -872,7 +872,7 @@ func writeFakeExe(t *testing.T, path string) string {
 func TestNotesBlock(t *testing.T) {
 	dir := t.TempDir()
 	bin, model := filepath.Join(dir, "ox-llm"), filepath.Join(dir, NotesModelFile)
-	c := &Config{NotesBin: bin, NotesModel: model, HostMemoryBytes: 16 * bytesPerGB}
+	c := &Config{NotesBin: bin, NotesModel: model, HostMemoryBytes: 16 * bytesPerGB, HostArch: "amd64"}
 	if code, _ := c.NotesBlock(c.ResolveNotes(nil, isRegularFile)); code != NotesReasonEngineMissing {
 		t.Fatalf("no engine: code = %q", code)
 	}

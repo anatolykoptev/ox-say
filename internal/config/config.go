@@ -210,6 +210,13 @@ type Config struct {
 	// HostMemoryBytes is the installed RAM read by load; 0 (a Config literal,
 	// or an unreadable host) means unknown and never blocks VoxCPM2.
 	HostMemoryBytes uint64
+	// HostArch is the process architecture read by load (arm64, amd64). A
+	// Config literal may leave it empty, meaning runtime.GOARCH.
+	HostArch string
+	// HostMacOSMajor is the running macOS major version read by load, 0 off
+	// macOS or when it cannot be read. A Config literal may leave it 0, meaning
+	// the host value is read when the notes gate asks for it.
+	HostMacOSMajor int
 
 	// AssumedMemoryBytes is OX_SAY_ASSUME_MEMORY_GB: a test and diagnostic knob that makes OneLargeEngine decide as if the
 	// Mac had this much memory. 0 (unset) means the real HostMemoryBytes decides. It feeds that decision ONLY: the
@@ -335,15 +342,17 @@ func load(getenv func(string) string, overrides map[string]string) (*Config, err
 	}
 
 	c := &Config{
-		Home:          get("OX_SAY_HOME"),
-		Addr:          orDefault(get("OX_SAY_ADDR"), DefaultAddr),
-		EngineLogDir:  orDefault(get("OX_SAY_ENGINE_LOG_DIR"), filepath.Join(homeDir, "Library", "Logs", "ox-say")),
-		CacheDir:      orDefault(get("OX_SAY_CACHE_DIR"), filepath.Join(homeDir, "Library", "Caches", "ox-say")),
-		ProduceOutDir: orDefault(get("OX_SAY_PRODUCE_OUT_DIR"), filepath.Join(homeDir, DefaultProduceOutDir)),
-		Lang:          get("OX_SAY_LANG"),
-		Voice:         get("OX_SAY_VOICE"),
-		VoiceRU:       get("OX_SAY_VOICE_RU"),
-		VoiceEN:       get("OX_SAY_VOICE_EN"),
+		Home:           get("OX_SAY_HOME"),
+		Addr:           orDefault(get("OX_SAY_ADDR"), DefaultAddr),
+		EngineLogDir:   orDefault(get("OX_SAY_ENGINE_LOG_DIR"), filepath.Join(homeDir, "Library", "Logs", "ox-say")),
+		CacheDir:       orDefault(get("OX_SAY_CACHE_DIR"), filepath.Join(homeDir, "Library", "Caches", "ox-say")),
+		ProduceOutDir:  orDefault(get("OX_SAY_PRODUCE_OUT_DIR"), filepath.Join(homeDir, DefaultProduceOutDir)),
+		Lang:           get("OX_SAY_LANG"),
+		Voice:          get("OX_SAY_VOICE"),
+		VoiceRU:        get("OX_SAY_VOICE_RU"),
+		VoiceEN:        get("OX_SAY_VOICE_EN"),
+		HostArch:       runtime.GOARCH,
+		HostMacOSMajor: hostMacOSMajor(),
 	}
 	if c.Seed, err = seedVar(get("OX_SAY_SEED")); err != nil {
 		return nil, err
