@@ -326,3 +326,46 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         run: system_profiler SPDisplaysDataType | head -30
+
+  # The notes MLX pack (engine/mlx): a pull request that touches it builds the macos15 variant and runs the pack's
+  # check, so a lock, pin or script change fails here and not in the manual notes-mlx-pack workflow. The macos26
+  # variant differs only by the mlx wheel tag and is built by that workflow. No path filter on the trigger (see
+  # release.yml): the job decides, so a PR that leaves engine/mlx alone costs one checkout, not a macOS build.
+  mlx-pack:
+    needs: gate
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+
+      - name: Changed under engine/mlx?
+        id: changed
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          if git diff --name-only "$BASE...HEAD" | grep -q '^engine/mlx/'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: uv
+        if: steps.changed.outputs.run == 'true'
+        run: engine/mlx/install-uv.sh "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
+
+      - name: Build the git-dependency wheels
+        if: steps.changed.outputs.run == 'true'
+        run: engine/mlx/build-wheels.sh "$RUNNER_TEMP/wheels-work" "$RUNNER_TEMP/wheels"
+
+      - name: Build the macos15 pack
+        if: steps.changed.outputs.run == 'true'
+        env:
+          OX_MLX_WHEELS: ${{ runner.temp }}/wheels
+        run: engine/mlx/build.sh "$RUNNER_TEMP/work" "$RUNNER_TEMP/out" macos15
+
+      - name: Check the pack
+        if: steps.changed.outputs.run == 'true'
+        run: engine/mlx/check.sh "$RUNNER_TEMP/out/notes-mlx-macos15.tar.gz"

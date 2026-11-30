@@ -1,0 +1,113 @@
+name: notes-mlx-pack
+
+# Builds the meeting-notes MLX pack (engine/mlx) and publishes it as assets of its own release tag,
+# notes-mlx-omlx-<OMLX_VERSION>-r<revision>, apart from app releases: a pack is rebuilt only when this workflow is
+# dispatched. Two stages:
+#   wheels  every direct-git dependency of oMLX built into a wheel, published to the tag first;
+#   pack    each variant installs from a hashed lock that names those wheels (--require-hashes), is checked,
+#           then uploaded; the last job writes SHA256SUMS over every asset.
+# A tag is immutable: a revision whose release exists fails the run. A fix to the recipe is a new revision.
+# No model runs here: the hosted arm64 VM's GPU hung on a real model before (release.yml, ox-diar and ox-clean
+# notes in ci.yml). The real-model gate is the notes smoke run on a physical Mac.
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: 'Pack revision N of the tag notes-mlx-omlx-<oMLX version>-rN (a new recipe or pins change takes the next N)'
+        required: true
+        default: '1'
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  wheels:
+    runs-on: macos-15
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Tag
+        id: tag
+        env:
+          REVISION: ${{ inputs.revision }}
+        run: |
+          set -euo pipefail
+          case $REVISION in *[!0-9]* | '') echo "revision must be a number" >&2; exit 1 ;; esac
+          . engine/pins.env
+          tag="notes-mlx-omlx-${OMLX_VERSION}-r${REVISION}"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "the release $tag exists; its assets are immutable: dispatch the next revision" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Build the git-dependency wheels
+        run: engine/mlx/build-wheels.sh "$RUNNER_TEMP/wheels-work" "$RUNNER_TEMP/wheels"
+
+      - name: Publish them to the tag
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" \
+            --notes "Notes MLX pack: oMLX and its git-dependency wheels. Built by notes-mlx-pack.yml from $GITHUB_SHA; pins in engine/pins.env." \
+            "$RUNNER_TEMP"/wheels/*.whl "$RUNNER_TEMP/wheels/gitwheels.lock"
+
+  pack:
+    needs: wheels
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: macos15
+            runner: macos-15
+          - variant: macos26
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: uv
+        run: engine/mlx/install-uv.sh "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
+
+      # The assets of the tag, not this run's files: the lock is what the release holds.
+      - name: Download the wheels from the tag
+        env:
+          TAG: ${{ needs.wheels.outputs.tag }}
+        run: gh release download "$TAG" --pattern '*.whl' --pattern gitwheels.lock --dir "$RUNNER_TEMP/wheels"
+
+      - name: Build the pack
+        env:
+          OX_MLX_WHEELS: ${{ runner.temp }}/wheels
+        run: engine/mlx/build.sh "$RUNNER_TEMP/work" "$RUNNER_TEMP/out" "${{ matrix.variant }}"
+
+      - name: Check the pack
+        run: engine/mlx/check.sh "$RUNNER_TEMP/out/notes-mlx-${{ matrix.variant }}.tar.gz"
+
+      - name: Upload to the tag
+        env:
+          TAG: ${{ needs.wheels.outputs.tag }}
+        run: gh release upload "$TAG" "$RUNNER_TEMP/out/notes-mlx-${{ matrix.variant }}.tar.gz"
+
+  sums:
+    needs: [wheels, pack]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - name: SHA256SUMS over every asset
+        env:
+          TAG: ${{ needs.wheels.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir assets
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir assets
+          (cd assets && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" assets/SHA256SUMS
