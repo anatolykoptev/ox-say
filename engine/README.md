@@ -144,10 +144,10 @@ site-packages, arm64-only and ad-hoc signed. The launcher `bin/omlx` is
 `exec "$here/python/bin/python3" -I -m omlx.cli "$@"`: `-I` ignores `PYTHON*` variables, the user site and the
 working directory, so the tree behaves the same whatever the daemon's environment holds.
 
-The pack is versioned apart from app releases. The workflow `notes-mlx-pack.yml` (dispatch only) publishes `notes-
-mlx-{macos15,macos26}.tar.gz`, the four git-dependency wheels, `gitwheels.lock` and `SHA256SUMS` as one release, tag
-`notes-mlx-omlx-<oMLX version>-r<N>`; a pack bump is a new tag. The build jobs hold a read-only token and no
-credentials; one `publish` job, after both packs pass `check.sh`, puts every asset on a draft release and makes it
+The pack is versioned apart from app releases. The workflow `notes-mlx-pack.yml` (dispatch only) publishes
+`notes-mlx-{macos15,macos26}.tar.gz`, the four git-dependency wheels, `gitwheels.lock` and `SHA256SUMS` as one
+release, tag `notes-mlx-omlx-<oMLX version>-r<N>`; a pack bump is a new tag. The build jobs hold a read-only token and
+no credentials; one `publish` job, after both packs pass `check.sh`, puts every asset on a draft release and makes it
 public only when the set is complete. A release or tag that exists is never overwritten (a tag with no release
 counts): the run fails before any build, and the next revision is dispatched. `publish.sh` reserves the tag at the
 built commit first, attaches a draft release to it, checks the draft's assets by release ID and publishes by ID;
