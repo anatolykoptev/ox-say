@@ -1063,7 +1063,7 @@ func TestARetiredDiarEngineSettingIsIgnored(t *testing.T) {
 // Mutation: internal/config/config.go NotesBlock, put a literal "about 9.9 GB" in the model_missing text -> RED.
 func TestNotesModelMissingTextNamesTheModelSize(t *testing.T) {
 	home := t.TempDir()
-	c := &Config{NotesBin: filepath.Join(home, "ox-llm"), NotesModel: filepath.Join(home, NotesModelFile), NotesPort: DefaultNotesPort, HostMemoryBytes: 32 << 30}
+	c := &Config{NotesBin: filepath.Join(home, "ox-llm"), NotesPackagedBin: filepath.Join(home, "ox-llm"), NotesModel: filepath.Join(home, NotesModelFile), NotesPort: DefaultNotesPort, HostMemoryBytes: 32 << 30}
 	if err := os.WriteFile(c.NotesBin, []byte("x"), 0o755); err != nil {
 		t.Fatal(err)
 	}

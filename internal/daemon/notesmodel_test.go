@@ -513,8 +513,13 @@ func TestInstallFallsBackToThe4BWhenThe9BCannotFit(t *testing.T) {
 // sorts first, and Intel must fall back to the GGUF compact even though the
 // MLX compact sorts first. /status uses the same eligible answer: the other
 // engine's compact row is not a disk fallback there.
-// Mutations: NotesDiskFallback, drop the host or same-engine filter -> RED
-// (the wrong compact file is fetched); notesFallback, drop the fallback-row
+// Each case also lists a host-gated compact row of the target's OWN engine
+// before the eligible one (an MLX row needing a newer macOS on Apple Silicon;
+// a row pinned to arm64 on Intel), so the same-engine filter alone cannot hide
+// a dropped host check.
+// Mutations: NotesDiskFallback, drop the same-engine filter -> RED (the wrong
+// engine's compact file is fetched); drop the host gate (the candidate set's
+// arch/OS filter) -> RED (the gated same-engine row is fetched); notesFallback, drop the fallback-row
 // comparison -> RED (the wrong compact row still reports "disk").
 func TestInstallDiskFallbackUsesTheTargetEngineAndHostGate(t *testing.T) {
 	sha := strings.Repeat("a", 64)
@@ -544,19 +549,26 @@ func TestInstallDiskFallbackUsesTheTargetEngineAndHostGate(t *testing.T) {
 		Files:       file("compact.safetensors", 1<<30),
 		MinMemoryGB: 16, MinMacOS: 15, Arch: "arm64",
 	}
+	mlxGated := mlxCompact
+	mlxGated.ID, mlxGated.Name, mlxGated.Dir, mlxGated.MinMacOS = "mlx-compact-gated", "MLX compact (newer macOS)", "gated-mlx", 26
+	mlxGated.Files = file("gated.safetensors", 1<<30)
+	ggufGated := ggufCompact
+	ggufGated.ID, ggufGated.Name, ggufGated.Arch = "gguf-compact-gated", "GGUF compact (arm64 only)", "arm64"
+	ggufGated.Files = file("gated.gguf", 1<<30)
 	for _, tc := range []struct {
 		name       string
 		arch       string
+		gated      config.NotesModelEntry
 		compacts   [2]config.NotesModelEntry
 		wantID     string
 		wrongID    string
 		wantTarget string
 	}{
-		{"arm64", "arm64", [2]config.NotesModelEntry{ggufCompact, mlxCompact}, "mlx-compact", "gguf-compact", "mlx-standard"},
-		{"Intel", "x86_64", [2]config.NotesModelEntry{mlxCompact, ggufCompact}, "gguf-compact", "mlx-compact", "gguf-standard"},
+		{"arm64", "arm64", mlxGated, [2]config.NotesModelEntry{ggufCompact, mlxCompact}, "mlx-compact", "gguf-compact", "mlx-standard"},
+		{"Intel", "x86_64", ggufGated, [2]config.NotesModelEntry{mlxCompact, ggufCompact}, "gguf-compact", "mlx-compact", "gguf-standard"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			catalog := []config.NotesModelEntry{ggufStandard, mlxStandard, tc.compacts[0], tc.compacts[1]}
+			catalog := []config.NotesModelEntry{ggufStandard, mlxStandard, tc.gated, tc.compacts[0], tc.compacts[1]}
 			oldCatalog := config.NotesCatalog
 			config.NotesCatalog = catalog
 			t.Cleanup(func() { config.NotesCatalog = oldCatalog })

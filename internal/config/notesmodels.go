@@ -679,7 +679,7 @@ func (c *Config) NotesHost() NotesHost {
 		HostMem:    c.HostMemoryBytes,
 		Arch:       arch,
 		MacOSMajor: macOS,
-		Transition: isRegularFile(c.NotesBin),
+		Transition: isRegularFile(c.NotesPackagedBin),
 	}
 }
 

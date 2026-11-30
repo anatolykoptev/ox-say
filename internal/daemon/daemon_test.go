@@ -233,6 +233,11 @@ func newTestDaemonVox(t *testing.T, dir string, editCfg func(*config.Config), tu
 	if editCfg != nil {
 		editCfg(cfg)
 	}
+	// Production sets both to the engine dir's ox-llm unless OX_SAY_NOTES_BIN
+	// overrides the runtime path; fixtures that fake the binary fake both.
+	if cfg.NotesPackagedBin == "" {
+		cfg.NotesPackagedBin = cfg.NotesBin
+	}
 	fast := func(ec *engine.Config) {
 		ec.KillGrace = 2 * time.Second
 	}

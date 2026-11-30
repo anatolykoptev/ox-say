@@ -530,24 +530,50 @@ func TestNotesEnvPath(t *testing.T) {
 }
 
 // The llama.cpp transition is a fact of the package, not a compile-time
-// constant: a package whose ox-llm is at the configured binary path still
-// serves GGUFs on Apple Silicon; one without it does not. Mutation:
-// NotesHost, return the constant true -> the absent half goes RED.
+// constant and not of the runtime override: a package whose ox-llm is at the
+// packaged path still serves GGUFs on Apple Silicon; one without it does not,
+// whatever OX_SAY_NOTES_BIN points at. Mutations: NotesHost, return the
+// constant true -> the absent half goes RED; NotesHost, read c.NotesBin
+// instead of c.NotesPackagedBin -> the override halves go RED.
 func TestNotesHostTransitionFollowsTheOxLLMBinary(t *testing.T) {
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "engine", "ox-llm")
-	c := &Config{NotesBin: bin}
+	packaged := filepath.Join(dir, "engine", "ox-llm")
+	override := filepath.Join(dir, "elsewhere", "ox-llm")
+	c := &Config{NotesBin: packaged, NotesPackagedBin: packaged}
 	if got := c.NotesHost().Transition; got {
-		t.Fatalf("Transition = %v with no ox-llm at %q, want false", got, bin)
+		t.Fatalf("Transition = %v with no ox-llm at %q, want false", got, packaged)
 	}
-	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
-		t.Fatal(err)
+	writeFakeExe(t, override)
+	c.NotesBin = override
+	if got := c.NotesHost().Transition; got {
+		t.Fatalf("Transition = %v with only the override %q present, want false (the packaged %q is gone)", got, override, packaged)
 	}
-	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
+	writeFakeExe(t, packaged)
+	if got := c.NotesHost().Transition; !got {
+		t.Fatalf("Transition = %v with the packaged ox-llm present at %q, want true", got, packaged)
+	}
+	if err := os.Remove(override); err != nil {
 		t.Fatal(err)
 	}
 	if got := c.NotesHost().Transition; !got {
-		t.Fatalf("Transition = %v with ox-llm present at %q, want true", got, bin)
+		t.Fatalf("Transition = %v with the override %q absent but the packaged ox-llm present, want true", got, override)
+	}
+}
+
+// The packaged path is resolved from the engine dir and never follows the
+// runtime override. Mutation: loadNotes, assign NotesPackagedBin from the
+// resolved NotesBin -> RED.
+func TestNotesPackagedBinIgnoresTheOverride(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("OX_SAY_HOME", home)
+	t.Setenv("OX_SAY_NOTES_BIN", filepath.Join(home, "custom", "ox-llm"))
+	c, err := Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(home, "engine", "ox-llm")
+	if c.NotesPackagedBin != want || c.NotesBin == want {
+		t.Fatalf("NotesPackagedBin = %q, NotesBin = %q; want the packaged %q and the override on NotesBin", c.NotesPackagedBin, c.NotesBin, want)
 	}
 }
 
@@ -564,7 +590,7 @@ func notesOneFile(t *testing.T, e NotesModelEntry) NotesFile {
 // what this table is for: the fetch downloads what these rows name.
 func TestNotesCatalogPins(t *testing.T) {
 	bin := writeFakeExe(t, filepath.Join(t.TempDir(), "ox-llm"))
-	cfg := &Config{NotesBin: bin, HostArch: "arm64", HostMacOSMajor: 15, HostMemoryBytes: 32 << 30}
+	cfg := &Config{NotesBin: bin, NotesPackagedBin: bin, HostArch: "arm64", HostMacOSMajor: 15, HostMemoryBytes: 32 << 30}
 	if got := cfg.NotesAutomaticDefault(); got == nil || got.ID != "qwen3.5-9b" {
 		t.Fatalf("automatic default = %v, want the 9B", got)
 	}

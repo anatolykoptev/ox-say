@@ -200,6 +200,11 @@ type Config struct {
 	DiarBin       string        // OX_SAY_DIAR_BIN: path to ox-diar (speaker diarization)
 	CleanBin      string        // OX_SAY_CLEAN_BIN: path to ox-clean (voice cleanup)
 	AECBin        string        // OX_SAY_AEC_BIN: path to ox-aec (meeting echo cancellation)
+
+	// NotesPackagedBin is the ox-llm the release package stages in the engine
+	// dir, never the OX_SAY_NOTES_BIN override: its presence is the package
+	// fact that keeps the llama.cpp transition open (NotesHost).
+	NotesPackagedBin string
 	// NotesPortBlocked is set by load when the DEFAULT notes port collides
 	// with another ox-say listener: an explicitly set colliding port is a
 	// load error, but a colliding default must not take the daemon down for
@@ -572,8 +577,9 @@ func loadVoxCPM2(c *Config, get func(string) string, engineDir string) error {
 // loadNotes reads the meeting-notes engine keys. Its port must collide with
 // no other listener.
 func loadNotes(c *Config, get func(string) string, engineDir string) error {
+	c.NotesPackagedBin = filepath.Join(engineDir, "ox-llm")
 	if c.NotesBin = get("OX_SAY_NOTES_BIN"); c.NotesBin == "" {
-		c.NotesBin = filepath.Join(engineDir, "ox-llm")
+		c.NotesBin = c.NotesPackagedBin
 	}
 	if c.NotesModel = get("OX_SAY_NOTES_MODEL"); c.NotesModel == "" {
 		c.NotesModel = filepath.Join(c.Home, "models", NotesModelFile)
