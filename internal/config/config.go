@@ -603,27 +603,57 @@ func loadNotes(c *Config, get func(string) string, engineDir string) error {
 
 // Codes for why the notes engine is unavailable. engine_missing: this install
 // has no ox-llm (update ox-say); model_missing: the download adds it;
-// unsupported: this Mac has too little memory; port_blocked: the default
-// notes port collides with another listener (set OX_SAY_NOTES_PORT).
+// unsupported: this Mac has too little memory; unsupported_os: the macOS
+// version is below the model engine's floor; unsupported_engine: the resolved
+// model's engine cannot run on this architecture any more; port_blocked: the
+// default notes port collides with another listener (set OX_SAY_NOTES_PORT).
 const (
-	NotesReasonEngineMissing = "engine_missing"
-	NotesReasonModelMissing  = "model_missing"
-	NotesReasonUnsupported   = "unsupported"
-	NotesReasonPortBlocked   = "port_blocked"
+	NotesReasonEngineMissing     = "engine_missing"
+	NotesReasonModelMissing      = "model_missing"
+	NotesReasonUnsupported       = "unsupported"
+	NotesReasonUnsupportedOS     = "unsupported_os"
+	NotesReasonUnsupportedEngine = "unsupported_engine"
+	NotesReasonPortBlocked       = "port_blocked"
 )
 
 // NotesBlock reports why the notes engine cannot run, as a code for a program
 // and a sentence for a person; both are "" when it can. The resolved model's
-// own memory floor gates it (a 16 GB Mac runs the 4B but not the 27B). Files
-// are stat'ed per call, so a model downloaded later works without a restart.
+// engine and memory floors gate it (a 16 GB Mac runs the 4B but not the 27B).
+// Files are stat'ed per call, so a model downloaded later works without a
+// restart.
 func (c *Config) NotesBlock(res NotesResolution) (code, reason string) {
-	if res.Entry != nil && c.HostMemoryBytes != 0 && c.HostMemoryBytes < uint64(res.Entry.MinMemoryGB)*bytesPerGB {
-		return NotesReasonUnsupported, fmt.Sprintf("%s needs at least %d GB of memory; this Mac has %d GB.",
-			res.Entry.Name, res.Entry.MinMemoryGB, c.HostMemoryBytes/bytesPerGB)
+	host := res.Host
+	if host.HostMem == 0 && host.Arch == "" && host.MacOSMajor == 0 && !host.Transition {
+		host = c.NotesHost()
 	}
-	if res.Entry == nil && c.HostMemoryBytes != 0 && c.HostMemoryBytes < NotesMinMemoryGB*bytesPerGB {
+	engineName := NotesEngineOf(res)
+	entryArch := ""
+	minMacOS := 0
+	if res.Entry != nil {
+		entryArch = res.Entry.Arch
+		minMacOS = notesEntryMinMacOS(res.Entry)
+	} else if engineName == NotesEngineMLX {
+		minMacOS = notesMLXMinMacOS
+	}
+	if engineName != "" && !notesEngineArchSupported(engineName, entryArch, host) {
+		if engineName == NotesEngineLlamaCpp {
+			return NotesReasonUnsupportedEngine, "This notes model uses llama.cpp, which ox-say no longer runs on Apple Silicon. Choose an MLX notes model."
+		}
+		return NotesReasonUnsupportedEngine, "This notes model needs Apple Silicon; this Mac cannot run MLX notes."
+	}
+	if engineName != "" && !notesOSCompatible(minMacOS, host) {
+		if host.MacOSMajor != 0 {
+			return NotesReasonUnsupportedOS, fmt.Sprintf("Meeting notes need macOS %d or later on Apple Silicon; this Mac runs macOS %d.", minMacOS, host.MacOSMajor)
+		}
+		return NotesReasonUnsupportedOS, fmt.Sprintf("Meeting notes need macOS %d or later on Apple Silicon.", minMacOS)
+	}
+	if res.Entry != nil && host.HostMem != 0 && host.HostMem < uint64(res.Entry.MinMemoryGB)*bytesPerGB {
+		return NotesReasonUnsupported, fmt.Sprintf("%s needs at least %d GB of memory; this Mac has %d GB.",
+			res.Entry.Name, res.Entry.MinMemoryGB, host.HostMem/bytesPerGB)
+	}
+	if res.Entry == nil && host.HostMem != 0 && host.HostMem < NotesMinMemoryGB*bytesPerGB {
 		return NotesReasonUnsupported, fmt.Sprintf("Meeting notes need at least %d GB of memory; this Mac has %d GB.",
-			NotesMinMemoryGB, c.HostMemoryBytes/bytesPerGB)
+			NotesMinMemoryGB, host.HostMem/bytesPerGB)
 	}
 	if c.NotesPortBlocked {
 		return NotesReasonPortBlocked, fmt.Sprintf("The notes port %d is taken by another ox-say listener; set OX_SAY_NOTES_PORT to a free port.", c.NotesPort)

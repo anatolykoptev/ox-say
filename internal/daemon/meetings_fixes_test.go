@@ -456,7 +456,7 @@ func TestShutdownKillsTheModelDownloadAndItsChildren(t *testing.T) {
 // block -> RED (a second writer is let in).
 func TestADownloadInFlightBlocksASecondWriter(t *testing.T) {
 	d := installFixture(t, "#!/bin/sh\nsleep 600\n")
-	lockPath := filepath.Join(d.Cfg.ModelsDir(), d.Cfg.NotesAutomaticDefault().File) + ".part.lock"
+	lockPath := filepath.Join(d.Cfg.ModelsDir(), d.Cfg.NotesAutomaticDefault().Files[0].Name) + ".part.lock"
 	if err := d.InstallNotesModel(""); err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +558,7 @@ func TestTheNotesDownloadMarginIsTwoGiB(t *testing.T) {
 	}
 	// An explicit id reports the disk, never a silent smaller download.
 	d := installFixture(t, "#!/bin/sh\nexit 0\n")
-	withFreeBytes(t, func(string) (int64, error) { return nine.Bytes + 1<<30, nil })
+	withFreeBytes(t, func(string) (int64, error) { return nine.TotalBytes() + 1<<30, nil })
 	if err := d.InstallNotesModel("qwen3.5-9b"); err == nil || !strings.Contains(err.Error(), "free disk space") {
 		t.Fatalf("explicit id, model+1GiB free: err = %v, want the disk refusal", err)
 	}
@@ -577,12 +577,12 @@ func TestTheNotesDownloadMarginIsTwoGiB(t *testing.T) {
 	}
 	// The exact boundary — model bytes + 2 GiB — is enough for the 9B.
 	d2 := installFixture(t, "#!/bin/sh\nexit 0\n")
-	withFreeBytes(t, func(string) (int64, error) { return nine.Bytes + notesDiskMargin, nil })
+	withFreeBytes(t, func(string) (int64, error) { return nine.TotalBytes() + notesDiskMargin, nil })
 	if err := d2.InstallNotesModel("qwen3.5-9b"); err != nil {
 		t.Fatalf("explicit id, model+2GiB free: %v, want the boundary to fit", err)
 	}
 	testutil.WaitFor(t, 5*time.Second, func() bool { return d2.notesInstalling() == 0 }, "the boundary download to end")
-	if file, _, _ := d2.notes.target(); filepath.Base(file) != nine.File {
+	if file, _, _ := d2.notes.target(); filepath.Base(file) != nine.Files[0].Name {
 		t.Fatalf("target = %q, want the 9B at the exact boundary", file)
 	}
 }
@@ -911,7 +911,7 @@ func TestEveryInstallFailureCodeHasASwiftSentence(t *testing.T) {
 // Mutation: internal/daemon/meetings.go runNotesInstall, delete the `removePartLock(...)` line -> RED.
 func TestTheLockFileGoesWhenTheDownloadEnds(t *testing.T) {
 	d := installFixture(t, "#!/bin/sh\nexit 0\n")
-	lockPath := filepath.Join(d.Cfg.ModelsDir(), d.Cfg.NotesAutomaticDefault().File) + ".part.lock"
+	lockPath := filepath.Join(d.Cfg.ModelsDir(), d.Cfg.NotesAutomaticDefault().Files[0].Name) + ".part.lock"
 	if err := d.InstallNotesModel(""); err != nil {
 		t.Fatal(err)
 	}

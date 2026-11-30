@@ -437,7 +437,7 @@ func TestDeleteStopsTheResidentEngineThenRemovesTheFile(t *testing.T) {
 	}
 	// With the 4B gone the row reports the automatic default (the 9B): the
 	// model a new install would fetch.
-	if n := find(listModels(t, srv.URL), "notes"); n.Installed || !n.Supported || n.Bytes != d.Cfg.NotesAutomaticDefault().Bytes {
+	if n := find(listModels(t, srv.URL), "notes"); n.Installed || !n.Supported || n.Bytes != d.Cfg.NotesAutomaticDefault().TotalBytes() {
 		t.Fatalf("list after the delete: %+v", n)
 	}
 }

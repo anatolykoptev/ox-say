@@ -468,13 +468,13 @@ func TestNotesModelPutWhileBusyIsConflict(t *testing.T) {
 // targets it, marked fallback "disk" — the journey F3 falsifies by removing
 // the fallback branch in InstallNotesModel.
 // Mutation: internal/daemon/meetings.go InstallNotesModel, delete the
-// `fb := notesDiskFallback(target)` block (return err at once) -> RED.
+// `fb := config.NotesDiskFallback(config.NotesCatalog, target)` block (return err at once) -> RED.
 func TestInstallFallsBackToThe4BWhenThe9BCannotFit(t *testing.T) {
 	d := installFixture(t, "#!/bin/sh\necho model > \"$5/$2\"\n")
 	var nineBytes int64
 	for i := range config.NotesCatalog {
 		if config.NotesCatalog[i].ID == "qwen3.5-9b" {
-			nineBytes = config.NotesCatalog[i].Bytes
+			nineBytes = config.NotesCatalog[i].TotalBytes()
 		}
 	}
 	// The 4B plus margin fits; the 9B does not.
