@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -367,5 +368,26 @@ func TestSummarySchemaFallsBackToThePartSummaries(t *testing.T) {
 		if got := run(NotesTuning{SummarySchema: true}, merge); got != want {
 			t.Fatalf("%s: summary = %q, want the fallback %q", name, got, want)
 		}
+	}
+}
+
+func TestMaxItemsCapsEveryMapArray(t *testing.T) {
+	if got, want := (Composer{}).mapSchema(), chunkSchema(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("zero MaxItems changed the schema:\n got %v\nwant %v", got, want)
+	}
+	props := (Composer{Tuning: NotesTuning{MaxItems: 8}}).mapSchema()["properties"].(map[string]any)
+	n := 0
+	for name, v := range props {
+		p := v.(map[string]any)
+		if p["type"] != "array" {
+			continue
+		}
+		n++
+		if p["maxItems"] != 8 {
+			t.Errorf("%s: maxItems = %v, want 8", name, p["maxItems"])
+		}
+	}
+	if n != 3 {
+		t.Fatalf("capped %d arrays, want 3 (points, action_items, numbers)", n)
 	}
 }

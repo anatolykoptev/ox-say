@@ -845,7 +845,7 @@ func (c Composer) chunk(ctx context.Context, l Labels, lang string, i, total int
 	req := Request{
 		System:    c.chunkSystem(l, lang),
 		User:      c.chunkUser(i, total, text),
-		Schema:    chunkSchema(),
+		Schema:    c.mapSchema(),
 		MaxTokens: maxAnswer,
 	}
 	var lastErr error

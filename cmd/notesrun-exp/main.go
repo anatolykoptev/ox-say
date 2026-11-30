@@ -179,9 +179,10 @@ func main() {
 	glean := flag.Int("glean", 0, "NotesTuning.GleanPasses: 1 sends one more call per chunk for what the answer missed")
 	handover := flag.Bool("handover-names", false, "NotesTuning.HandoverNames: name a speaker by the name they were given the floor with")
 	summarySchema := flag.Bool("summary-schema", false, "NotesTuning.SummarySchema: send the summary merge with a {\"summary\"} json_schema")
+	maxItems := flag.Int("max-items", 0, "NotesTuning.MaxItems: cap every array of the map step's json_schema at N items (0 = no cap)")
 	apiModel := flag.String("api-model", "", "the \"model\" field sent with every request (oMLX needs one; llama-server does not); -model is only the result label")
 	flag.Parse()
-	tuning := meeting.NotesTuning{ChunkChars: *chunkChars, OverlapTurns: *overlapTurns, GleanPasses: *glean, HandoverNames: *handover, SummarySchema: *summarySchema}
+	tuning := meeting.NotesTuning{ChunkChars: *chunkChars, OverlapTurns: *overlapTurns, GleanPasses: *glean, HandoverNames: *handover, SummarySchema: *summarySchema, MaxItems: *maxItems}
 	raw, err := os.ReadFile(*in)
 	must(err)
 	var m meetingIn

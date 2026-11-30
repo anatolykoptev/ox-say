@@ -25,6 +25,23 @@ type NotesTuning struct {
 	// SummarySchema sends the summary merge as a json_schema {"summary": string} call and reads the answer
 	// from the JSON.
 	SummarySchema bool
+	// MaxItems caps every array of the map step's json_schema (points, action_items, numbers) at N items, so a
+	// grammar-constrained answer cannot run away into an unbounded list; 0 sends no cap.
+	MaxItems int
+}
+
+// mapSchema is the map step's json_schema: chunkSchema, with MaxItems on every array when it is set.
+func (c Composer) mapSchema() map[string]any {
+	s := chunkSchema()
+	if c.Tuning.MaxItems <= 0 {
+		return s
+	}
+	for _, v := range s["properties"].(map[string]any) {
+		if p, ok := v.(map[string]any); ok && p["type"] == "array" {
+			p["maxItems"] = c.Tuning.MaxItems
+		}
+	}
+	return s
 }
 
 func (c Composer) chunkChars() int {
