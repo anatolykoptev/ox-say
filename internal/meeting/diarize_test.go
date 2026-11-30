@@ -128,7 +128,7 @@ func TestDecideBoundaries(t *testing.T) {
 }
 
 // A long meeting with a chair: the chair holds the biggest cluster and every other voice is a few minutes. The
-// speech seconds are ox-diar's output (Nemotron 3 fast128) on three public Kremlin meetings (kremlin.ru, CC BY 4.0),
+// speech seconds are ox-diar's output (Nemotron 3 fast128) on three public Russian-language meetings (CC BY 4.0),
 // 1 h each; clusters are numbered by descending speech. Checked against the official transcripts, none of these
 // clusters is spurious: each is a real speaker's speech, or the speech of several speakers who share one engine
 // slot (the engine holds at most 8, Timeline.slots, so 8 is the most this table can reach). With the old 8 % bar the
