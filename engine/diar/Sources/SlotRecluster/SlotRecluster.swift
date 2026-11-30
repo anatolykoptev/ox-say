@@ -9,8 +9,8 @@ import Foundation
 // several people on a meeting with more people than slots. This module takes the diarizer's timeline (who-speaks-when per
 // slot) and a way to embed time ranges of the recording, and splits each slot into the voices its segments fall into.
 //
-// The rules are eDIAR's: Kyu Han Kim et al., "eDIAR" (arXiv 2611.18529, code Apache-2.0, github.com/KyuDan1/eDIAR), which
-// puts WeSpeaker ResNet34-LM embeddings and spherical e-means on the same Nemotron head, with no retraining:
+// The rules are eDIAR's (arXiv 2611.18529; code Apache-2.0, github.com/KyuDan1/eDIAR), which puts WeSpeaker ResNet34-LM
+// embeddings and spherical e-means on the same Nemotron head, with no retraining:
 //  - only when the head is saturated (every slot in use) is any slot split: on a meeting that fits the slots the head's
 //    own labels are kept, so a meeting of the head's usual size is untouched by construction;
 //  - a slot is split by spherical k-means into k = 2, 3, ... clusters, as many as satisfy: pairwise cosine between the
