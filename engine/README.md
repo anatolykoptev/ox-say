@@ -144,16 +144,19 @@ site-packages, arm64-only and ad-hoc signed. The launcher `bin/omlx` is
 `exec "$here/python/bin/python3" -I -m omlx.cli "$@"`: `-I` ignores `PYTHON*` variables, the user site and the
 working directory, so the tree behaves the same whatever the daemon's environment holds.
 
-The pack is versioned apart from app releases. The workflow `notes-mlx-pack.yml` (dispatch only) publishes
-`notes-mlx-{macos15,macos26}.tar.gz`, the four git-dependency wheels, `gitwheels.lock` and `SHA256SUMS` as one
-release, tag `notes-mlx-omlx-<oMLX version>-r<N>`; a pack bump is a new tag. The build jobs hold a read-only token and
-no credentials; one `publish` job, after both packs pass `check.sh`, puts every asset on a draft release and makes it
-public only when the set is complete, then verifies the tag points at the built commit. A release or tag that exists
-is never overwritten (a tag with no release counts): the run fails before any build, and the next revision is
-dispatched. A failed run leaves only a draft, which the retry replaces. The variants differ only in the `mlx` and
-`mlx-metal` wheels, `macosx_15_0` or `macosx_26_0` (`requirements-macos15.lock`, `requirements-macos26.lock`).
-The macosx_26_0 wheels are built with a deployment target of 26.2 (`libmlx.dylib`, `libjaccl.dylib`, `core.so`), so
-dyld refuses them on 26.0 and 26.1: the daemon must offer `macos26` only from macOS 26.2, not from 26.0. The pins (oMLX, CPython, mlx, the git commits, uv) are in `pins.env` with their
+The pack is versioned apart from app releases. The workflow `notes-mlx-pack.yml` (dispatch only) publishes `notes-
+mlx-{macos15,macos26}.tar.gz`, the four git-dependency wheels, `gitwheels.lock` and `SHA256SUMS` as one release, tag
+`notes-mlx-omlx-<oMLX version>-r<N>`; a pack bump is a new tag. The build jobs hold a read-only token and no
+credentials; one `publish` job, after both packs pass `check.sh`, puts every asset on a draft release and makes it
+public only when the set is complete. A release or tag that exists is never overwritten (a tag with no release
+counts): the run fails before any build, and the next revision is dispatched. `publish.sh` reserves the tag at the
+built commit first, attaches a draft release to it, checks the draft's assets by release ID and publishes by ID;
+nothing runs after publication, and a published release or a tag is never deleted. A failed run deletes only its own
+draft and leaves the reserved tag, so the next revision is dispatched (dispatches are serialized by a concurrency
+group). The variants differ only in the `mlx` and `mlx-metal` wheels, `macosx_15_0` or `macosx_26_0` (`requirements-
+macos15.lock`, `requirements-macos26.lock`). The macosx_26_0 wheels are built with a deployment target of 26.2
+(`libmlx.dylib`, `libjaccl.dylib`, `core.so`), so dyld refuses them on 26.0 and 26.1: the daemon must offer `macos26`
+only from macOS 26.2, not from 26.0. The pins (oMLX, CPython, mlx, the git commits, uv) are in `pins.env` with their
 sources.
 
 ### Build recipe, and why

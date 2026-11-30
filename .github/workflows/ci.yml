@@ -353,7 +353,9 @@ jobs:
         run: |
           set -euo pipefail
           files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
-          if printf '%s\n' "$files" | grep -Eq '^(engine/mlx/|engine/pins\.env$|engine/lib-check\.sh$)'; then
+          # A here-string, not a pipe: with pipefail, grep -q exiting early would SIGPIPE the producer and turn a match
+          # into a failed condition.
+          if grep -Eq '^(engine/mlx/|engine/pins\.env$|engine/lib-check\.sh$)' <<< "$files"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
