@@ -67,6 +67,13 @@ const stateNotesUnavailable engine.State = "unavailable"
 // start was refused by the server check.
 const notesReasonEngineFailed = "notes_engine_failed"
 
+// notesReasonWaitingForMemory is the reason_code of /status notes while a notes chunk waits for the notes
+// server's memory (another app holds the Mac's RAM): the notes are paused, not failed.
+const notesReasonWaitingForMemory = "waiting_for_memory"
+
+// notesWaitingForMemory is the plain-words reason that goes with notesReasonWaitingForMemory.
+const notesWaitingForMemory = "Notes paused: another app is using the memory; retrying"
+
 // notesStatus is the /status "notes" value: whether meeting notes can run,
 // the model it runs on, and the model download's progress.
 type notesStatus struct {
@@ -681,6 +688,8 @@ func (d *Daemon) initMeetings() {
 		},
 		Before: func(ctx context.Context) error { return d.waitQuiet(ctx, func() {}) },
 		Log:    d.log,
+		// A notes chunk waiting for the notes server's memory shows in /status notes.
+		NotesMemoryWait: d.notesMemoryWait,
 		// The far side's voices (Task 20): ox-diar when this Mac can run it, one label and a reason when not.
 		Diarize:      d.diarizer,
 		DiarizeReady: d.diarReady,
@@ -704,6 +713,16 @@ func (d *Daemon) initMeetings() {
 			return func(s string) string { out, _ := glossary.Apply(s, pairs); return out }, ids
 		},
 	})
+}
+
+// notesMemoryWait is Deps.NotesMemoryWait: it counts the chunks waiting for the notes server's memory, which
+// notesStatus reports.
+func (d *Daemon) notesMemoryWait(waiting bool) {
+	if waiting {
+		d.notesMemWait.Add(1)
+	} else {
+		d.notesMemWait.Add(-1)
+	}
 }
 
 // notesJobTurn is Deps.NotesTurn: the turn for one whole notes job, counted in
@@ -1213,6 +1232,10 @@ func (d *Daemon) notesStatus() notesStatus {
 			out.Available, out.ReasonCode = false, config.NotesReasonPortBlocked
 			out.Reason = fmt.Sprintf("The notes port %d is taken by another program; set OX_SAY_NOTES_PORT to a free port.", d.Cfg.NotesPort)
 		}
+	}
+	if out.Available && d.notesMemWait.Load() > 0 {
+		// Informational like notes_engine_failed: the notes can run, a chunk is waiting for the server's memory.
+		out.ReasonCode, out.Reason = notesReasonWaitingForMemory, notesWaitingForMemory
 	}
 	return out
 }

@@ -1,0 +1,133 @@
+package meeting
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// ErrMemoryPressure: the notes server refused a request because the Mac is short of memory — another app holds
+// it. The refusal is transient (the server lowers its memory ceiling while the other app runs and raises it again
+// after), so the Composer waits and asks again instead of losing the chunk. errors.Is matches *MemoryPressureError.
+var ErrMemoryPressure = errors.New("meeting: the notes server is short of memory")
+
+// MemoryPressureError is a StatusError that is a memory refusal. Status keeps the code and the server's own
+// sentence (never the raw body). Prefill is set when the server turned this one prompt away (HTTP 400): a smaller
+// prompt may fit, so the Composer also halves the chunk. A 507 or 503 is the server's whole budget, not this
+// prompt's size: it only waits.
+type MemoryPressureError struct {
+	Status  *StatusError
+	Prefill bool
+}
+
+func (e *MemoryPressureError) Error() string {
+	if e.Status.Detail == "" {
+		return fmt.Sprintf("meeting: notes model is short of memory (%d)", e.Status.Code)
+	}
+	return fmt.Sprintf("meeting: notes model is short of memory (%d): %s", e.Status.Code, e.Status.Detail)
+}
+
+func (e *MemoryPressureError) Is(target error) bool { return target == ErrMemoryPressure }
+func (e *MemoryPressureError) Unwrap() error        { return e.Status }
+
+// memoryMarkers are the wordings oMLX v0.8.4 puts in a memory refusal's error fields (matched case-insensitively
+// in memoryText): "memory guard" (omlx/server.py:1169 and :1171), "dynamic memory ceiling"
+// (omlx/exceptions.py:533-536), "memory pressure" (omlx/server.py:1752-1758) and the omlx_code
+// "prefill_memory_exceeded" / "prefill_memory_aborted" (omlx/server.py:1203-1207). llama.cpp sends none of them.
+// The one place the wording lives.
+var memoryMarkers = []string{"memory guard", "dynamic memory ceiling", "memory pressure", "prefill_memory"}
+
+// classifyStatus turns a non-200 answer into the error Complete returns: a *MemoryPressureError for HTTP 507
+// (always, its only use in oMLX is the memory ceiling) and for 400 or 503 whose error fields carry a memory marker;
+// the plain *StatusError for everything else.
+func classifyStatus(code int, data []byte) error {
+	se := &StatusError{Code: code, Detail: errorDetail(data)}
+	switch code {
+	case http.StatusInsufficientStorage:
+		if se.Detail == "" {
+			se.Detail = clip(detailField(data))
+		}
+	case http.StatusBadRequest, http.StatusServiceUnavailable:
+		if !hasMemoryMarker(data) {
+			return se
+		}
+	default:
+		return se
+	}
+	return &MemoryPressureError{Status: se, Prefill: code == http.StatusBadRequest}
+}
+
+// memoryText is the text of the fields oMLX writes its refusal into: error.message, error.type, error.code,
+// error.omlx_code and the top-level detail of its non-API routes. The rest of the body is never read: it can echo
+// the prompt, and a meeting about memory must not look like a refusal.
+func memoryText(data []byte) string {
+	var b struct {
+		Error struct {
+			Message  any `json:"message"`
+			Type     any `json:"type"`
+			Code     any `json:"code"`
+			OmlxCode any `json:"omlx_code"`
+		} `json:"error"`
+		Detail any `json:"detail"`
+	}
+	if json.Unmarshal(data, &b) != nil {
+		return ""
+	}
+	var parts []string
+	for _, v := range []any{b.Error.Message, b.Error.Type, b.Error.Code, b.Error.OmlxCode, b.Detail} {
+		if s, ok := v.(string); ok {
+			parts = append(parts, s)
+		}
+	}
+	return strings.ToLower(strings.Join(parts, " "))
+}
+
+func hasMemoryMarker(data []byte) bool {
+	text := memoryText(data)
+	for _, m := range memoryMarkers {
+		if strings.Contains(text, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// detailField is the top-level "detail" string of a non-API oMLX answer, "" when absent.
+func detailField(data []byte) string {
+	var b struct {
+		Detail string `json:"detail"`
+	}
+	if json.Unmarshal(data, &b) != nil {
+		return ""
+	}
+	return strings.Join(strings.Fields(b.Detail), " ")
+}
+
+// How long a chunk waits for memory. The sleeps double from memoryBackoffFirst to memoryBackoffMax and stop
+// once memoryWaitCap has been spent on one chunk (its halves share it); the chunk is then lost as any failed one.
+const (
+	memoryBackoffFirst = 15 * time.Second
+	memoryBackoffMax   = 60 * time.Second
+	memoryWaitCap      = 5 * time.Minute
+)
+
+// memBudget is the wait one chunk and its halves may still spend.
+type memBudget struct{ waited, step time.Duration }
+
+// next is the next sleep, charged to the budget; ok is false once the cap is spent.
+func (b *memBudget) next() (d time.Duration, ok bool) {
+	if b.waited >= memoryWaitCap {
+		return 0, false
+	}
+	if b.step == 0 {
+		b.step = memoryBackoffFirst
+	} else {
+		b.step = min(b.step*2, memoryBackoffMax)
+	}
+	d = min(b.step, memoryWaitCap-b.waited)
+	b.waited += d
+	return d, true
+}

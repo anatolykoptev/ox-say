@@ -44,6 +44,7 @@ const (
 	waitNotesModel = "notes_model" // the notes model's engine reservation
 	waitSTTQueue   = "stt_queue"   // the recognizer's queue (ErrBusy)
 	waitSTTRetry   = "stt_retry"   // the backoff between recognizer retries
+	waitMemory     = "memory"      // a notes chunk's backoff while the server was short of memory
 )
 
 // stageLog writes one meeting's processing story (issue #526): a line when a
@@ -210,6 +211,10 @@ func errClass(err error) string {
 		return "no_notes"
 	case errors.Is(err, stt.ErrBusy):
 		return "stt_busy"
+	case errors.Is(err, ErrMemoryPressure):
+		return "memory_pressure"
+	case errors.Is(err, ErrUnenforcedSchema):
+		return "unenforced_schema"
 	}
 	var down *EngineDownError
 	if errors.As(err, &down) && down.Reason != "" {

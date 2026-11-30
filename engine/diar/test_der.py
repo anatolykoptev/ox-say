@@ -13,8 +13,8 @@ Usage: test_der.py --bin PATH --models DIR --case WAV,RTTM,URI,SPEAKERS,MAX_DER[
 --models names the dir holding the model set (`nemotron-3-diarization/`). MAX_CONF bounds the speaker
 confusion — the detailed DiarizationErrorRate's confusion/total, the share of scored speech put on the wrong
 speaker — and `-` skips it. SPEAKERS compares against the substantial clusters under the daemon's Decide rule,
-not the raw speaker list: a cluster is a person only at >= 45 s of speech and >= 8 % of all diarized speech
-(constants of internal/meeting/diarize.go's SubstantialSeconds/SubstantialShare).
+not the raw speaker list: a cluster is a person only at SubstantialSeconds of speech and SubstantialShare of all diarized
+speech (read from internal/meeting/diarize.go).
 
 The limits that separate the Nemotron engine (fast128, 1.5 s gap merge) from the pyannote one, each the Nemotron
 measurement on this scorer + 0.5 points of margin: ES2004a 9.7, IS1009b 2.6, EN2002a 8.6, ru_p0iI 5.6, ru_nr3h
@@ -27,14 +27,20 @@ split".
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import wave
 
-# internal/meeting/diarize.go: SubstantialSeconds, SubstantialShare (the daemon's Decide rule for "a real person").
-SUBSTANTIAL_SECONDS = 45.0
-SUBSTANTIAL_SHARE = 0.08
+def _decide_constant(name):
+    """The daemon's Decide rule for "a real person", read from internal/meeting/diarize.go: one source of truth."""
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "internal", "meeting", "diarize.go")).read()
+    return float(re.search(rf"^\s*{name}\s*=\s*([0-9.]+)", src, re.M).group(1))
+
+
+SUBSTANTIAL_SECONDS = _decide_constant("SubstantialSeconds")
+SUBSTANTIAL_SHARE = _decide_constant("SubstantialShare")
 
 
 def to_pcm(wav, pcm):
