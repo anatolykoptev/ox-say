@@ -109,11 +109,12 @@ jobs:
       - name: swiftpm resolve helper test
         run: bash scripts/test-swiftpm-resolve.sh
 
-      # engine/lib-check.sh (build guards) against fake lipo/otool, and the
-      # release-tag check on throwaway git repos; need bash, git and jq.
+      # engine/lib-check.sh (build guards) against fake lipo/otool, the MLX pack check's patch-manifest
+      # fixture, and the release-tag check on throwaway git repos; need bash, git and jq.
       - name: engine check and release tag tests
         run: |
           bash scripts/test-engine-checks.sh
+          bash scripts/test-mlx-pack-check.sh
           bash scripts/test-check-release-tag.sh
 
   # The dictation app is Swift and AppKit, so it needs a macOS runner — one

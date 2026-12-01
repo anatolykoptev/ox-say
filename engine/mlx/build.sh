@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the notes MLX pack: oMLX 0.8.4 in a python-build-standalone CPython, arm64-only, for one variant.
+# Build the notes MLX pack: oMLX 0.8.4 plus engine/mlx/patches, in a python-build-standalone CPython, arm64-only, for one variant.
 #   OX_MLX_WHEELS=<dir> engine/mlx/build.sh <work-dir> <out-dir> <macos15|macos26>
 #     -> <out-dir>/notes-mlx-<variant>.tar.gz
 #
@@ -11,7 +11,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-# shellcheck source=lib.sh
+# shellcheck source=lib.sh source-path=SCRIPTDIR
 . "$here/lib.sh"
 work=${1:?usage: OX_MLX_WHEELS=<wheels-dir> $0 <work-dir> <out-dir> <macos15|macos26>}
 out=${2:?usage: OX_MLX_WHEELS=<wheels-dir> $0 <work-dir> <out-dir> <macos15|macos26>}
@@ -62,6 +62,10 @@ if ! uv pip install --python "$py" --cache-dir "$work/uv-cache" --link-mode copy
     exit 1
 fi
 
+lib="$pack/python/lib/python3.11"
+mlx_load_patches || { echo "engine/mlx/build.sh: cannot list the patches" >&2; exit 1; }
+mlx_apply_patches "$lib/site-packages" "$work" "$variant" || { echo "engine/mlx/build.sh: applying the patches failed" >&2; exit 1; }
+
 # Console scripts uv wrote carry the build machine's interpreter path in their shebang, so they cannot run
 # from anywhere else; the launcher is the one entry point. direct_url.json records the build machine's
 # paths and nothing reads it at run time.
@@ -80,7 +84,6 @@ find "$pack/python/lib" -name direct_url.json -delete
 #   - xgrammar's .dSYM debug bundle, a Mach-O that cannot be signed (the codesign gate would fail on it).
 # Nothing imported at start-up lives in those places; check.sh imports the entry points to prove it. This is
 # deletion, never `strip`.
-lib="$pack/python/lib/python3.11"
 for d in idlelib tkinter turtledemo ensurepip lib2to3 test site-packages/pip site-packages/setuptools \
     site-packages/pkg_resources site-packages/_distutils_hack; do
     rm -rf "${lib:?}/$d"
@@ -133,6 +136,9 @@ chmod 0755 "$pack/bin/omlx"
 {
     echo "variant=$variant"
     grep -E '^(OMLX_|PBS_|MLX_)' "$here/../pins.env"
+    for ((i = 0; i < ${#MLX_PATCH_NAMES[@]}; i++)); do
+        printf 'patch=%s sha256=%s\n' "${MLX_PATCH_NAMES[$i]}" "${MLX_PATCH_SHAS[$i]}"
+    done
 } > "$pack/pack-info.txt"
 
 tarball="$out/notes-mlx-$variant.tar.gz"
