@@ -345,7 +345,7 @@ jobs:
 
       # The change set is the PR's own commits (base SHA of the event, not a moving branch name), computed by a
       # command that must succeed: a failed diff fails the job, it never reads as "nothing changed". The inputs are
-      # engine/mlx/ and what its scripts source or read outside it: engine/pins.env and engine/lib-check.sh.
+      # engine/mlx/ and what its scripts source or read outside it: engine/pins.env and engine/lib-check.sh, plus this workflow (the job's own steps).
       - name: Changed under engine/mlx?
         id: changed
         env:
@@ -356,7 +356,7 @@ jobs:
           files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
           # A here-string, not a pipe: with pipefail, grep -q exiting early would SIGPIPE the producer and turn a match
           # into a failed condition.
-          if grep -Eq '^(engine/mlx/|engine/pins\.env$|engine/lib-check\.sh$)' <<< "$files"; then
+          if grep -Eq '^(engine/mlx/|engine/pins\.env$|engine/lib-check\.sh$|\.github/workflows/ci\.yml$)' <<< "$files"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
