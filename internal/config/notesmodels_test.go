@@ -619,9 +619,6 @@ func TestNotesCatalogPins(t *testing.T) {
 	if unc.Kind != NotesKindUncensored || unc.MinMemoryGB != 32 || uncFile.Bytes != 20673612704 {
 		t.Fatalf("the uncensored row: %+v", unc)
 	}
-	if len(NotesMLXPacks) != 0 {
-		t.Fatalf("NotesMLXPacks has %d rows before the engine pack pin lands", len(NotesMLXPacks))
-	}
 }
 
 // Every catalog row names a known engine and at least one file. Rows without
@@ -717,5 +714,58 @@ func TestNotesCatalogMLXMemoryFloorUsesResidentBytes(t *testing.T) {
 	row.MinMemoryGB = 24
 	if problems := notesMLXRowProblems([]NotesModelEntry{row}); len(problems) != 0 {
 		t.Fatalf("24 GB floor problems = %v, want none", problems)
+	}
+}
+
+// pinsEnvValue reads one KEY=value line of engine/pins.env.
+func pinsEnvValue(t *testing.T, key string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "engine", "pins.env"))
+	if err != nil {
+		t.Fatalf("read pins.env: %v", err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if v, ok := strings.CutPrefix(line, key+"="); ok {
+			return strings.TrimSpace(v)
+		}
+	}
+	t.Fatalf("pins.env has no %s", key)
+	return ""
+}
+
+// The pack pin is a pointer into an immutable release: both variants, each
+// under the release tag of the pinned oMLX version, with a digest and a size
+// the installer can verify, under the size gate engine/mlx/check.sh enforces.
+func TestNotesMLXPacksPinInvariants(t *testing.T) {
+	const gate = 400 * 1024 * 1024
+	prefix := "https://github.com/anatolykoptev/ox-say/releases/download/notes-mlx-omlx-" +
+		pinsEnvValue(t, "OMLX_VERSION") + "-r"
+	wantFloor := map[string]int{"macos15": 15, "macos26": 26}
+	if len(NotesMLXPacks) != len(wantFloor) {
+		t.Fatalf("NotesMLXPacks has %d rows, want %d", len(NotesMLXPacks), len(wantFloor))
+	}
+	seen := map[string]bool{}
+	for _, p := range NotesMLXPacks {
+		floor, ok := wantFloor[p.Variant]
+		if !ok || seen[p.Variant] {
+			t.Errorf("variant %q is unknown or repeated", p.Variant)
+			continue
+		}
+		seen[p.Variant] = true
+		rest, ok := strings.CutPrefix(p.URL, prefix)
+		rev, file, found := strings.Cut(rest, "/")
+		if !ok || !found || rev == "" || strings.Trim(rev, "0123456789") != "" ||
+			file != "notes-mlx-"+p.Variant+".tar.gz" {
+			t.Errorf("%s: URL %q is not <repo release>/notes-mlx-omlx-<pinned oMLX>-r<N>/notes-mlx-%s.tar.gz", p.Variant, p.URL, p.Variant)
+		}
+		if len(p.SHA256) != 64 || strings.Trim(p.SHA256, "0123456789abcdef") != "" {
+			t.Errorf("%s: SHA256 %q is not 64 lowercase hex", p.Variant, p.SHA256)
+		}
+		if p.Bytes <= 0 || p.Bytes > gate {
+			t.Errorf("%s: Bytes = %d, want 1..%d", p.Variant, p.Bytes, gate)
+		}
+		if p.MinMacOS != floor {
+			t.Errorf("%s: MinMacOS = %d, want %d", p.Variant, p.MinMacOS, floor)
+		}
 	}
 }

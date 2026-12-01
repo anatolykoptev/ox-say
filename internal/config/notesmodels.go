@@ -109,8 +109,12 @@ var NotesCatalog = []NotesModelEntry{
 	},
 }
 
-// NotesMLXPack is one pinned oMLX engine build. The catalog is empty until
-// the engine pack is pinned; model rows must never rely on a floating pack.
+// NotesMLXPack is one pinned oMLX engine build: a release asset of this
+// repository, verified by size and sha256 before it is unpacked. Model rows
+// must never rely on a floating pack, so every row names an immutable release
+// tag. MinMacOS is the macOS major version; the one finer floor, macos26 from
+// 26.2 (its mlx wheels carry a 26.2 deployment target), is not expressible as
+// an int and is the installer's to enforce, as engine/mlx/check.sh does.
 type NotesMLXPack struct {
 	Variant  string
 	URL      string
@@ -119,9 +123,25 @@ type NotesMLXPack struct {
 	MinMacOS int
 }
 
-// NotesMLXPacks is deliberately empty while notes runs on the llama.cpp
-// backend alone.
-var NotesMLXPacks []NotesMLXPack
+// NotesMLXPacks pins the notes-mlx-omlx-0.8.4-r2 release (oMLX 0.8.4 with
+// engine/mlx/patches). A bump is a new release tag and a new pin here; the
+// values are the release's SHA256SUMS and asset sizes.
+var NotesMLXPacks = []NotesMLXPack{
+	{
+		Variant:  "macos15",
+		URL:      "https://github.com/anatolykoptev/ox-say/releases/download/notes-mlx-omlx-0.8.4-r2/notes-mlx-macos15.tar.gz",
+		Bytes:    372546663,
+		SHA256:   "76ac980bb43550ec1629fab6ca933d698a197914a7ccbae354eb862fd54def87",
+		MinMacOS: 15,
+	},
+	{
+		Variant:  "macos26",
+		URL:      "https://github.com/anatolykoptev/ox-say/releases/download/notes-mlx-omlx-0.8.4-r2/notes-mlx-macos26.tar.gz",
+		Bytes:    407072891,
+		SHA256:   "8464f3784e4216b1275bd86c1c815b98421c7acfdd6044061cc57b9bd14e4ecb",
+		MinMacOS: 26,
+	},
+}
 
 // TotalBytes is the model's download and disk size: the sum of its pinned
 // files, not a second number that can drift from them.
