@@ -52,10 +52,7 @@ newer() {
     awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, "."); for (i = 1; i <= 3; i++) { if ((x[i] + 0) > (y[i] + 0)) exit 0; if ((x[i] + 0) < (y[i] + 0)) exit 1 } exit 1 }'
 }
 
-patch_files=()
-while IFS= read -r p; do
-    patch_files+=("$p")
-done < <(mlx_patches)
+mlx_load_patches || { echo "engine/mlx/check.sh: cannot list the patches" >&2; exit 1; }
 patch_names=()
 patch_shas=()
 line_re='^patch=(.+) sha256=([0-9a-f]{64})$'
@@ -79,38 +76,28 @@ done < <(grep '^patch=' "$dir/pack-info.txt" || true)
 for ((i = 0; i < ${#patch_names[@]}; i++)); do
     name=${patch_names[$i]}
     want=${patch_shas[$i]}
-    p="$here/patches/$name"
+    p="$mlx_patches_dir/$name"
     if [ ! -f "$p" ]; then
-        bad "pack-info.txt names patch $name, but engine/mlx/patches does not carry it"
+        bad "pack-info.txt names patch $name, but $mlx_patches_dir does not carry it"
     elif got=$(shasum -a 256 "$p" | cut -d' ' -f1); then
         if [ "$got" != "$want" ]; then
-            bad "engine/mlx/patches/$name has sha256 $got; pack-info.txt records $want"
+            bad "$mlx_patches_dir/$name has sha256 $got; pack-info.txt records $want"
         fi
     else
-        bad "engine/mlx/patches/$name: could not hash it"
+        bad "$mlx_patches_dir/$name: could not hash it"
     fi
 done
 
-for p in "${patch_files[@]}"; do
-    name=$(basename "$p")
+for ((n = 0; n < ${#MLX_PATCH_FILES[@]}; n++)); do
+    name=$(basename "${MLX_PATCH_FILES[$n]}")
     lines=0
-    for recorded in "${patch_names[@]}"; do
-        [ "$recorded" = "$name" ] && lines=$((lines + 1))
+    for ((i = 0; i < ${#patch_names[@]}; i++)); do
+        [ "${patch_names[$i]}" = "$name" ] && lines=$((lines + 1))
     done
     if [ "$lines" = 0 ]; then
-        bad "engine/mlx/patches/$name has no patch= line in pack-info.txt"
+        bad "$mlx_patches_dir/$name has no patch= line in pack-info.txt"
     elif [ "$lines" != 1 ]; then
-        bad "engine/mlx/patches/$name has $lines patch= lines in pack-info.txt; exactly one is required"
-    fi
-done
-
-site_packages="$dir/python/lib/python3.11/site-packages"
-for ((i = ${#patch_files[@]} - 1; i >= 0; i--)); do
-    p=${patch_files[$i]}
-    name=$(basename "$p")
-    if ! out=$(patch -p1 -R --dry-run --batch -d "$site_packages" < "$p" 2>&1); then
-        [ -z "$out" ] || printf '%s\n' "$out" | tail -10 >&2
-        bad "patch $name is not what the shipped tree carries (reverse dry-run failed)"
+        bad "$mlx_patches_dir/$name has $lines patch= lines in pack-info.txt; exactly one is required"
     fi
 done
 
@@ -158,6 +145,20 @@ import xgrammar' 2>&1); then
     printf '%s\n' "$out" | tail -15 >&2
     bad "bin/omlx's interpreter cannot import mlx.core, omlx and xgrammar"
 fi
+
+# The patches, reversed for real and in the opposite order of the build, on the extraction (disposable, and last
+# because it rewrites sources the import check above runs): a stack is checked as a stack. -R with --force
+# --fuzz=0: the direction is the one asked for (without --force patch can quietly apply a hunk forward when it
+# looks already reversed, and then a pack of the original sources passes), and a hunk must match exactly.
+site_packages="$dir/python/lib/python3.11/site-packages"
+for ((i = ${#MLX_PATCH_FILES[@]} - 1; i >= 0; i--)); do
+    p=${MLX_PATCH_FILES[$i]}
+    name=$(basename "$p")
+    if ! out=$(patch -p1 -R --force --fuzz=0 --no-backup-if-mismatch -d "$site_packages" < "$p" 2>&1); then
+        [ -z "$out" ] || printf '%s\n' "$out" | tail -10 >&2
+        bad "patch $name is not what the shipped tree carries (reverse failed)"
+    fi
+done
 
 if [ "$fail" -ne 0 ]; then
     echo "engine/mlx/check.sh: $tarball FAILED" >&2

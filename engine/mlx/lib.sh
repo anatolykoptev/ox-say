@@ -6,19 +6,86 @@ mlx_here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$mlx_here/../pins.env"
 : "${OMLX_VERSION:?engine/pins.env has no OMLX_VERSION}" "${PBS_CPYTHON:?no PBS_CPYTHON}" "${MLX_VERSION:?no MLX_VERSION}"
 
+# The directory of the pack's patches: the one definition both stages read. OX_MLX_PATCHES_DIR overrides it
+# (scripts/test-mlx-pack-check.sh points it at a fixture).
+mlx_patches_dir=${OX_MLX_PATCHES_DIR:-$mlx_here/patches}
+
 # mlx_patches prints every patch of the pack in C-locale name order, one absolute path a line; zero patches is
-# zero output. build.sh applies them in this order and check.sh reverses them in the opposite one.
+# zero output. build.sh applies them in this order and check.sh reverses them in the opposite one. A missing
+# directory is an error, not zero patches.
 mlx_patches() {
     local p
     local files=()
-    [ -d "$mlx_here/patches" ] || return 0
-    for p in "$mlx_here"/patches/*.patch; do
+    [ -d "$mlx_patches_dir" ] || { echo "engine/mlx: patches directory $mlx_patches_dir does not exist" >&2; return 1; }
+    for p in "$mlx_patches_dir"/*.patch; do
         [ -e "$p" ] || continue
         files+=("$p")
     done
     if [ "${#files[@]}" -gt 0 ]; then
         printf '%s\n' "${files[@]}" | LC_ALL=C sort
     fi
+}
+
+# mlx_load_patches fills MLX_PATCH_FILES (empty for zero patches) from mlx_patches. The status is checked here,
+# once, because a `done < <(mlx_patches)` loop would hide an enumeration failure from both stages.
+mlx_load_patches() {
+    local list p
+    MLX_PATCH_FILES=()
+    list=$(mlx_patches) || return 1
+    if [ -n "$list" ]; then
+        while IFS= read -r p; do
+            MLX_PATCH_FILES+=("$p")
+        done <<< "$list"
+    fi
+    return 0
+}
+
+# mlx_apply_patches <site-packages> <log-dir> <tag>: apply MLX_PATCH_FILES (mlx_load_patches first) in order to
+# <site-packages>. Sets MLX_PATCH_NAMES and MLX_PATCH_SHAS, one entry per patch, for pack-info.txt. A failed
+# patch, a reject or backup file it leaves, or a hashing failure is an error (status 1). The __pycache__ entries
+# of every file a patch touches are deleted, so a cache the wheel shipped cannot outlive the source it was
+# built from (the pack's bytecode step is `compileall` without --force, which would keep an up-to-date one).
+mlx_apply_patches() {
+    local site=$1 logs=$2 tag=$3 i p name sha log before after leftovers touched f d stem
+    MLX_PATCH_NAMES=()
+    MLX_PATCH_SHAS=()
+    [ "${#MLX_PATCH_FILES[@]}" -gt 0 ] || return 0
+    before="$logs/patch-leftovers-before-$tag.txt"
+    after="$logs/patch-leftovers-after-$tag.txt"
+    find "$site" -type f \( -name '*.rej' -o -name '*.orig' \) -print | LC_ALL=C sort > "$before"
+    for ((i = 0; i < ${#MLX_PATCH_FILES[@]}; i++)); do
+        p=${MLX_PATCH_FILES[$i]}
+        name=$(basename "$p")
+        if ! sha=$(shasum -a 256 "$p" | cut -d' ' -f1); then
+            echo "engine/mlx: cannot hash patch $name" >&2
+            return 1
+        fi
+        MLX_PATCH_NAMES+=("$name")
+        MLX_PATCH_SHAS+=("$sha")
+        log="$logs/patch-$tag-$name.log"
+        if ! patch -p1 --forward --batch --no-backup-if-mismatch -d "$site" < "$p" > "$log" 2>&1; then
+            tail -20 "$log" >&2
+            echo "engine/mlx: patch $name failed" >&2
+            return 1
+        fi
+        find "$site" -type f \( -name '*.rej' -o -name '*.orig' \) -print | LC_ALL=C sort > "$after"
+        leftovers=$(comm -13 "$before" "$after")
+        if [ -n "$leftovers" ]; then
+            printf '%s\n' "$leftovers" >&2
+            echo "engine/mlx: patch $name left a reject or backup file" >&2
+            return 1
+        fi
+        # The files the patch touches: its `+++ b/<path>` lines, one path component stripped (-p1).
+        touched=$(awk '/^\+\+\+ / {print $2}' "$p") || return 1
+        while IFS= read -r f; do
+            case $f in '' | /dev/null) continue ;; esac
+            f=${f#*/}
+            d=$(dirname "$f")
+            stem=$(basename "$f")
+            stem=${stem%.py}
+            rm -f "$site/$d/__pycache__/$stem".*.pyc
+        done <<< "$touched"
+    done
 }
 
 # The oMLX wheel, the same for both variants: cp311, macosx_15_0 (the floor), universal2.
