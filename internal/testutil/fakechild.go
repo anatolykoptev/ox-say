@@ -212,6 +212,9 @@ import (
 // FakeChildMain runs the fake engine when the env marker is set, then exits.
 // Call it first in every test package's TestMain.
 func FakeChildMain() {
+	if os.Getenv("OXSAY_FAKE_MLX") == "1" && hasFlagArg(os.Args[1:], "--headless") {
+		os.Exit(runFakeMLX(os.Args[1:]))
+	}
 	if os.Getenv("OXSAY_FAKE_LLM") == "1" {
 		os.Exit(runFakeLLM(os.Args[1:]))
 	}

@@ -93,15 +93,6 @@ func (d *Daemon) notesBlock() (code, reason string) {
 	return d.Cfg.NotesBlock(d.notesResolve())
 }
 
-// notesModelPath is the -m for this spawn: resolved per start, so a model the
-// user switched to is the file the next child loads without a daemon restart.
-func notesModelPath(cfg *config.Config) string {
-	if res := cfg.ResolveNotes(readNotesChoice(cfg.Home), notesInstalled); res.Path != "" {
-		return res.Path
-	}
-	return cfg.NotesModel
-}
-
 // notesUnsupportedHostCode is whether a NotesBlock code names a host floor no
 // download can fix: memory, macOS version or engine architecture.
 func notesUnsupportedHostCode(code string) bool {
@@ -137,11 +128,8 @@ func (d *Daemon) notesExclusive() bool {
 	}
 	res := d.notesResolve()
 	size := int64(0)
-	switch {
-	case res.Entry != nil:
-		size = res.Entry.TotalBytes()
-	case res.Installed:
-		size, _ = fileSize(res.Path) // the user's own model: its real size
+	if res.Entry != nil || res.Installed { // the catalog pins the size; the user's own model is measured on disk
+		size = notesBackendFor(res).Weights(res)
 	}
 	return size > config.NotesExclusiveBytes
 }
