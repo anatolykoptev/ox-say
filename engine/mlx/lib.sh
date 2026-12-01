@@ -1,13 +1,29 @@
 # shellcheck shell=bash
-# Sourced by engine/mlx/{build,build-wheels,lock,check}.sh: the pins and the two helpers every stage shares.
+# Sourced by engine/mlx/{build,build-wheels,lock,check}.sh: the pins and the helpers the stages share.
 
 mlx_here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# shellcheck source=../pins.env
+# shellcheck source=../pins.env source-path=SCRIPTDIR
 . "$mlx_here/../pins.env"
 : "${OMLX_VERSION:?engine/pins.env has no OMLX_VERSION}" "${PBS_CPYTHON:?no PBS_CPYTHON}" "${MLX_VERSION:?no MLX_VERSION}"
 
+# mlx_patches prints every patch of the pack in C-locale name order, one absolute path a line; zero patches is
+# zero output. build.sh applies them in this order and check.sh reverses them in the opposite one.
+mlx_patches() {
+    local p
+    local files=()
+    [ -d "$mlx_here/patches" ] || return 0
+    for p in "$mlx_here"/patches/*.patch; do
+        [ -e "$p" ] || continue
+        files+=("$p")
+    done
+    if [ "${#files[@]}" -gt 0 ]; then
+        printf '%s\n' "${files[@]}" | LC_ALL=C sort
+    fi
+}
+
 # The oMLX wheel, the same for both variants: cp311, macosx_15_0 (the floor), universal2.
 OMLX_WHEEL_NAME="omlx-${OMLX_VERSION}-cp311-cp311-macosx_15_0_universal2.whl"
+# shellcheck disable=SC2034 # read by the stage scripts that source this file
 OMLX_WHEEL_URL="https://github.com/jundot/omlx/releases/download/v${OMLX_VERSION}/${OMLX_WHEEL_NAME}"
 
 # mlx_fetch <url> <sha256> <dest>: download, then compare the sha256 before the file is used. A wrong
