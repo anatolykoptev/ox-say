@@ -345,7 +345,7 @@ jobs:
 
       # The change set is the PR's own commits (base SHA of the event, not a moving branch name), computed by a
       # command that must succeed: a failed diff fails the job, it never reads as "nothing changed". The inputs are
-      # engine/mlx/ and what its scripts source or read outside it: engine/pins.env and engine/lib-check.sh.
+      # engine/mlx/ and what its scripts source or read outside it: engine/pins.env and engine/lib-check.sh, plus this workflow (the job's own steps).
       - name: Changed under engine/mlx?
         id: changed
         env:
@@ -356,7 +356,7 @@ jobs:
           files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
           # A here-string, not a pipe: with pipefail, grep -q exiting early would SIGPIPE the producer and turn a match
           # into a failed condition.
-          if grep -Eq '^(engine/mlx/|engine/pins\.env$|engine/lib-check\.sh$)' <<< "$files"; then
+          if grep -Eq '^(engine/mlx/|engine/pins\.env$|engine/lib-check\.sh$|\.github/workflows/ci\.yml$)' <<< "$files"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -369,6 +369,14 @@ jobs:
       - name: Build the git-dependency wheels
         if: steps.changed.outputs.run == 'true'
         run: engine/mlx/build-wheels.sh "$RUNNER_TEMP/wheels-work" "$RUNNER_TEMP/wheels"
+
+      # The wheels must be reproducible: gitwheels.lock is pinned in the repo, so a build that differs from the
+      # last one fails every later pack build. A second build in another directory must give the same lock.
+      - name: The wheels build reproducibly
+        if: steps.changed.outputs.run == 'true'
+        run: |
+          engine/mlx/build-wheels.sh "$RUNNER_TEMP/wheels-work2" "$RUNNER_TEMP/wheels2" > /dev/null
+          diff "$RUNNER_TEMP/wheels/gitwheels.lock" "$RUNNER_TEMP/wheels2/gitwheels.lock"
 
       - name: Build the macos15 pack
         if: steps.changed.outputs.run == 'true'
