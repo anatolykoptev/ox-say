@@ -474,6 +474,14 @@ type Request struct {
 // ErrNoNotes: the model failed on every chunk.
 var ErrNoNotes = errors.New("meeting: the notes model failed on every part of the transcript")
 
+// The map-step array caps are the largest count seen in stock output on 12 real meetings x 1.15, rounded up;
+// the eval had 0 cap hits in 80 calls.
+const (
+	maxChunkPoints      = 45
+	maxChunkActionItems = 12
+	maxChunkNumbers     = 63
+)
+
 // chunkSchema is the answer shape of a map step (a chunkAnswer); llama-server
 // turns it into a grammar, so the reply is always parseable JSON of this
 // shape. A point has one status, so it cannot be both a decision and an open
@@ -486,13 +494,13 @@ func chunkSchema() map[string]any {
 		"type": "object",
 		"properties": map[string]any{
 			"summary": str,
-			"points": map[string]any{"type": "array", "items": map[string]any{
+			"points": map[string]any{"type": "array", "maxItems": maxChunkPoints, "items": map[string]any{
 				"type":                 "object",
 				"properties":           map[string]any{"text": str, "status": enum(statusDecided, statusOpen), "quote": quoteStr},
 				"required":             []string{"text", "status", "quote"},
 				"additionalProperties": false,
 			}},
-			"action_items": map[string]any{"type": "array", "items": map[string]any{
+			"action_items": map[string]any{"type": "array", "maxItems": maxChunkActionItems, "items": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"what": str, "owner": str, "requested_by": str,
@@ -501,7 +509,7 @@ func chunkSchema() map[string]any {
 				"required":             []string{"what", "owner", "requested_by", "owner_evidence", "quote", "when"},
 				"additionalProperties": false,
 			}},
-			"numbers": map[string]any{"type": "array", "items": str},
+			"numbers": map[string]any{"type": "array", "maxItems": maxChunkNumbers, "items": str},
 		},
 		"required":             []string{"summary", "points", "action_items", "numbers"},
 		"additionalProperties": false,
