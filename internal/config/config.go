@@ -222,6 +222,12 @@ type Config struct {
 	// macOS or when it cannot be read. A Config literal may leave it 0, meaning
 	// the host value is read when the notes gate asks for it.
 	HostMacOSMajor int
+	// HostMacOSMinor is the minor version read by load (26.2 → 2); 0 when unread, which only ever selects the
+	// older notes engine pack.
+	HostMacOSMinor int
+	// NotesMLXPackDir is where the MLX notes engine pack is unpacked; its interpreter is the MLX notes server's
+	// binary. The pack is downloaded with the first MLX notes model.
+	NotesMLXPackDir string
 
 	// AssumedMemoryBytes is OX_SAY_ASSUME_MEMORY_GB: a test and diagnostic knob that makes OneLargeEngine decide as if the
 	// Mac had this much memory. 0 (unset) means the real HostMemoryBytes decides. It feeds that decision ONLY: the
@@ -358,6 +364,7 @@ func load(getenv func(string) string, overrides map[string]string) (*Config, err
 		VoiceEN:        get("OX_SAY_VOICE_EN"),
 		HostArch:       runtime.GOARCH,
 		HostMacOSMajor: hostMacOSMajor(),
+		HostMacOSMinor: hostMacOSMinor(),
 	}
 	if c.Seed, err = seedVar(get("OX_SAY_SEED")); err != nil {
 		return nil, err
@@ -578,6 +585,7 @@ func loadVoxCPM2(c *Config, get func(string) string, engineDir string) error {
 // no other listener.
 func loadNotes(c *Config, get func(string) string, engineDir string) error {
 	c.NotesPackagedBin = filepath.Join(engineDir, "ox-llm")
+	c.NotesMLXPackDir = filepath.Join(c.Home, "engine-packs", "notes-mlx")
 	if c.NotesBin = get("OX_SAY_NOTES_BIN"); c.NotesBin == "" {
 		c.NotesBin = c.NotesPackagedBin
 	}
@@ -673,7 +681,12 @@ func (c *Config) NotesBlock(res NotesResolution) (code, reason string) {
 	if c.NotesPortBlocked {
 		return NotesReasonPortBlocked, fmt.Sprintf("The notes port %d is taken by another ox-say listener; set OX_SAY_NOTES_PORT to a free port.", c.NotesPort)
 	}
-	if !isRegularFile(c.NotesBin) {
+	if engineName == NotesEngineMLX {
+		// The MLX server runs from its own pack, which comes with the first MLX model: ox-llm plays no part.
+		if !isRegularFile(c.NotesMLXPython()) {
+			return NotesReasonEngineMissing, "The notes engine for this Mac is not installed yet; it downloads with the notes model."
+		}
+	} else if !isRegularFile(c.NotesBin) {
 		return NotesReasonEngineMissing, "This ox-say install has no notes engine. Update ox-say."
 	}
 	if !res.Installed {

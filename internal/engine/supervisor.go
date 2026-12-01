@@ -45,7 +45,7 @@ var ErrShutdown = errors.New("engine: supervisor shut down")
 
 // Config controls the supervisor.
 type Config struct {
-	Bin      string // child binary; reapOrphan matches an orphan's exe to it
+	Bin      string // child binary (BinFunc overrides it per spawn); reapOrphan matches an orphan's exe to the one recorded at spawn, else to it
 	Model    string // talker GGUF
 	Codec    string // tokenizer GGUF
 	Port     int    // loopback port the child binds
@@ -69,6 +69,26 @@ type Config struct {
 	// Env is added to the child's environment (KEY=VALUE, after the daemon's own, so it wins); nil keeps the
 	// daemon's environment as it is.
 	Env []string
+	// BinFunc, when non-nil, names the child binary of each spawn (an empty answer keeps Bin). The notes engine
+	// resolves its backend at every start, and a backend's binary is not the daemon's static Bin: the MLX server is
+	// the pack's own interpreter.
+	BinFunc func() string
+	// EnvFunc is the per-spawn pre-start step: it returns what is added to the environment after Env, evaluated at
+	// every spawn — after Prepare, so a value derived from what Prepare wrote (a per-spawn key) is the new one, never a
+	// leftover of the previous child. An error aborts the start before the child is launched: a credential that
+	// cannot be had must not become a child that runs without it.
+	EnvFunc func() ([]string, error)
+	// OnExit runs once after each observed child exit, whatever ended it (idle stop, Stop, a crash, a failed
+	// start), BEFORE the exit is published: nothing waiting on the exit — Stop, a replacement start — proceeds until
+	// it returned. The notes engine removes the MLX server's runtime directory here.
+	OnExit func()
+	// ReapBins names, besides Bin, the executables this supervisor may have launched (BinFunc's possible answers). A
+	// pidfile's recorded executable is trusted only when it is one of them; the reaper never kills a process on the
+	// pidfile's say-so alone.
+	ReapBins func() []string
+	// RequireOwnPort makes the start check, before Verify and Replay send anything, that the process listening on Port
+	// is the child just spawned: a local process that won the bind race answers /health like the child would.
+	RequireOwnPort bool
 
 	StartupTimeout time.Duration // covers first-start Metal shader compile (~60s)
 	IdleStop       time.Duration // 0 = never stop for idleness
@@ -869,6 +889,11 @@ func (s *Supervisor) run() {
 	if err == nil {
 		err = s.waitHealthy(ctx, c)
 	}
+	if err == nil && s.cfg.RequireOwnPort {
+		if err = s.checkPortOwner(c); err != nil {
+			err = &verifyFailure{err}
+		}
+	}
 	if err == nil && s.cfg.Verify != nil {
 		// Its own budget: after a slow model load the startup context has
 		// little left, and a hung Verify must not hold the whole startup.
@@ -899,6 +924,20 @@ func (s *Supervisor) run() {
 	// finishStart re-validates ownership under s.mu: a child that died or a
 	// Shutdown that landed mid-start turns the attempt into a failed start.
 	s.finishStart(c, err)
+}
+
+// checkPortOwner refuses a start whose port is held by a process other than the child: whatever answered /health is
+// then not the child, and the keyed requests that follow must not reach it. Fails closed: an unreadable socket table
+// is not a pass.
+func (s *Supervisor) checkPortOwner(c *child) error {
+	pids, err := listenerPIDs(s.cfg.Port)
+	if err != nil {
+		return fmt.Errorf("cannot tell who listens on port %d: %w", s.cfg.Port, err)
+	}
+	if !slices.Contains(pids, c.cmd.Process.Pid) {
+		return fmt.Errorf("port %d is held by another process, not the engine just started", s.cfg.Port)
+	}
+	return nil
 }
 
 func (s *Supervisor) isDead() bool {
@@ -936,21 +975,26 @@ func IsVerifyRefusal(err error) bool {
 
 // spawn starts the child and installs the waiter goroutine.
 func (s *Supervisor) spawn() (*child, error) {
+	args := s.childArgs()
+	bin := s.binPath()
+	env, err := s.childEnv()
+	if err != nil {
+		return nil, fmt.Errorf("engine: not starting: %w", err)
+	}
 	logf, err := s.openEngineLog()
 	if err != nil {
 		return nil, err
 	}
-	args := s.childArgs()
-	cmd := exec.Command(s.cfg.Bin, args...)
-	if len(s.cfg.Env) > 0 {
-		cmd.Env = append(os.Environ(), s.cfg.Env...)
+	cmd := exec.Command(bin, args...)
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
 	}
 	cmd.Stdout = logf
 	cmd.Stderr = logf
 	cmd.ExtraFiles = s.cfg.ExtraFiles
 	if err := cmd.Start(); err != nil {
 		_ = logf.Close()
-		return nil, fmt.Errorf("engine: spawn %s: %w", s.cfg.Bin, err)
+		return nil, fmt.Errorf("engine: spawn %s: %w", bin, err)
 	}
 	c := &child{
 		cmd:     cmd,
@@ -963,7 +1007,7 @@ func (s *Supervisor) spawn() (*child, error) {
 	// once is then removed by the waiter's onExit, instead of the write
 	// recreating a stale file after that removal (with a bare pid, since the
 	// start time of a reaped pid cannot be read).
-	s.writePidFile(c.cmd.Process.Pid)
+	s.writePidFile(c.cmd.Process.Pid, bin)
 	// The waiter runs before registration so c.done is always closed, even
 	// when the shutdown check below refuses to adopt this child.
 	s.bg.Add(1) // from run(), which is itself counted
@@ -985,6 +1029,28 @@ func (s *Supervisor) spawn() (*child, error) {
 	return c, nil
 }
 
+// binPath is the binary this spawn execs: BinFunc's answer, else the static Bin.
+func (s *Supervisor) binPath() string {
+	if s.cfg.BinFunc != nil {
+		if bin := s.cfg.BinFunc(); bin != "" {
+			return bin
+		}
+	}
+	return s.cfg.Bin
+}
+
+// childEnv is the environment this spawn adds to the daemon's: Env, then EnvFunc.
+func (s *Supervisor) childEnv() ([]string, error) {
+	if s.cfg.EnvFunc == nil {
+		return s.cfg.Env, nil
+	}
+	extra, err := s.cfg.EnvFunc()
+	if err != nil {
+		return nil, err
+	}
+	return append(append([]string(nil), s.cfg.Env...), extra...), nil
+}
+
 // childArgs is the spawned argv: Config.Args when set, else the tts-server
 // flags.
 func (s *Supervisor) childArgs() []string {
@@ -1004,6 +1070,11 @@ func (s *Supervisor) childArgs() []string {
 func (s *Supervisor) waiter(c *child) {
 	c.waitErr = c.cmd.Wait()
 	_ = c.logf.Close()
+	// Cleanup of what the child left runs before its exit is published: Stop, finishStart and a replacement spawn all
+	// wait on c.done or on s.child, and a replacement's files must not be removed by the old child's cleanup.
+	if s.cfg.OnExit != nil {
+		s.cfg.OnExit()
+	}
 	close(c.done)
 	s.onExit(c)
 }
@@ -1261,7 +1332,7 @@ func (s *Supervisor) openEngineLog() (*os.File, error) {
 // wrote a bare "<pid>", which a v0.1.6 reader must not misparse: its
 // strconv.Atoi on the whole content fails on the two-field line, so an old
 // binary ignores a new-format file instead of reading a wrong pid.
-func (s *Supervisor) writePidFile(pid int) {
+func (s *Supervisor) writePidFile(pid int, bin string) {
 	if s.cfg.PidPath == "" {
 		return
 	}
@@ -1277,6 +1348,12 @@ func (s *Supervisor) writePidFile(pid int) {
 	content := strconv.Itoa(pid)
 	if token, err := processStartTime(pid); err == nil {
 		content += " " + token
+		// The executable the child was spawned from rides after the token, as the rest of the line (a path may hold
+		// spaces). A launcher that execs into an interpreter is then reaped by what actually runs, whatever Bin or
+		// BinFunc answer after a restart.
+		if abs, aerr := filepath.Abs(bin); aerr == nil {
+			content += " " + abs
+		}
 	} else {
 		s.log.Warn("engine: cannot read child start time; pidfile carries a bare pid",
 			slog.Int("pid", pid), slog.Any("error", err))
@@ -1304,6 +1381,15 @@ func parsePidFile(data []byte) (pid int, token string, ok bool) {
 	return pid, token, true
 }
 
+// pidFileExe is the executable path the pidfile records after the start token ("" for an older file).
+func pidFileExe(data []byte) string {
+	parts := strings.SplitN(strings.TrimSpace(string(data)), " ", 3)
+	if len(parts) < 3 {
+		return ""
+	}
+	return strings.TrimSpace(parts[2])
+}
+
 // removePidFile removes the pidfile only if it still names pid, matching on
 // the pid field alone whether or not a start token follows it.
 func (s *Supervisor) removePidFile(pid int) {
@@ -1321,9 +1407,76 @@ func (s *Supervisor) removePidFile(pid int) {
 	}
 }
 
-// reapOrphan kills a leftover engine from a previous daemon run: the pidfile
-// names a live process whose executable is still the configured binary and,
-// for pidfiles carrying a start token, whose start time still matches it.
+// orphanStartTime reads a process's start token; a variable so a test can simulate a recycled pid.
+var orphanStartTime = processStartTime
+
+// reapExes are the executables this supervisor may have launched: the configured Bin and BinFunc's possible answers,
+// absolute and with symlinks resolved.
+func (s *Supervisor) reapExes() []string {
+	paths := []string{s.cfg.Bin}
+	if s.cfg.ReapBins != nil {
+		paths = append(paths, s.cfg.ReapBins()...)
+	}
+	var out []string
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			continue
+		}
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			abs = resolved
+		}
+		out = append(out, abs)
+	}
+	return out
+}
+
+// orphanIs reports whether pid is still the orphan the pidfile described: alive, running the expected executable and,
+// for a pidfile that carries a start token, the same process instance. It is asked before EVERY signal, so a pid the
+// system recycled between the pidfile read, the SIGTERM and the escalation is never signalled.
+func (s *Supervisor) orphanIs(pid int, token, want string) bool {
+	if !processAlive(pid) {
+		return false
+	}
+	exe, err := processExe(pid)
+	if err != nil {
+		s.log.Warn("engine: cannot verify orphan exe; leaving pid running", slog.Int("pid", pid), slog.Any("error", err))
+		return false
+	}
+	// /proc reports a replaced binary as "<path> (deleted)".
+	exe = strings.TrimSuffix(exe, " (deleted)")
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	// Only an exact exec-path match counts: a reused pid that merely shares the binary's name must never be killed.
+	if exe != want {
+		return false
+	}
+	// A new-format pidfile also records the spawned child's start-time token: the pid must still belong to that same
+	// process instance, or it is a recycled pid on a same-binary process (a hand-started engine, a second home
+	// sharing the binary) and must be left running. A bare pid — a v0.1.6-and-earlier pidfile — has no token and keeps
+	// the exe-only rule, so an upgrade still reaps the previous version's orphan.
+	if token != "" {
+		start, err := orphanStartTime(pid)
+		if err != nil {
+			s.log.Warn("engine: cannot verify orphan start time; leaving pid running", slog.Int("pid", pid), slog.Any("error", err))
+			return false
+		}
+		if start != token {
+			s.log.Info("engine: pidfile start token does not match the live process; leaving pid running", slog.Int("pid", pid))
+			return false
+		}
+	}
+	return true
+}
+
+// reapOrphan kills a leftover engine from a previous daemon run: the pidfile names a live process whose executable is
+// one this supervisor could have launched and, for pidfiles carrying a start token, whose start time still matches it.
+// A recorded executable outside that set — a stale or altered pidfile — is never trusted; a pidfile without one is the
+// old format and is matched against the static Bin alone. The identity is re-checked before each signal.
 func (s *Supervisor) reapOrphan() {
 	if s.cfg.PidPath == "" {
 		return
@@ -1340,44 +1493,29 @@ func (s *Supervisor) reapOrphan() {
 		_ = os.Remove(s.cfg.PidPath)
 		return
 	}
-	exe, err := processExe(pid)
-	if err != nil {
-		s.log.Warn("engine: cannot verify orphan exe; leaving pid running",
-			slog.Int("pid", pid), slog.Any("error", err))
-		return
-	}
-	// /proc reports a replaced binary as "<path> (deleted)".
-	exe = strings.TrimSuffix(exe, " (deleted)")
-	want, _ := filepath.Abs(s.cfg.Bin)
-	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = resolved
-	}
-	if resolved, err := filepath.EvalSymlinks(want); err == nil {
-		want = resolved
-	}
-	// Only an exact exec-path match counts: a reused pid that merely shares
-	// the binary's name must never be killed.
-	if exe != want {
-		return
-	}
-	// A new-format pidfile also records the spawned child's start-time
-	// token: the pid must still belong to that same process instance, or it
-	// is a recycled pid on a same-binary process (a hand-started engine, a
-	// second home sharing the binary) and must be left running. A bare pid
-	// — a v0.1.6-and-earlier pidfile — has no token and keeps the exe-only
-	// rule, so an upgrade still reaps the previous version's orphan.
-	if token != "" {
-		start, err := processStartTime(pid)
-		if err != nil {
-			s.log.Warn("engine: cannot verify orphan start time; leaving pid running",
-				slog.Int("pid", pid), slog.Any("error", err))
+	var want string
+	if recorded := pidFileExe(data); recorded != "" {
+		if token == "" {
+			return // an executable record always comes with its start token
+		}
+		abs, _ := filepath.Abs(recorded)
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			abs = resolved
+		}
+		if !slices.Contains(s.reapExes(), abs) {
+			s.log.Warn("engine: the pidfile names an executable this engine does not launch; leaving pid running", slog.Int("pid", pid))
 			return
 		}
-		if start != token {
-			s.log.Info("engine: pidfile start token does not match the live process; leaving pid running",
-				slog.Int("pid", pid))
-			return
+		want = abs
+	} else {
+		abs, _ := filepath.Abs(s.cfg.Bin)
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			abs = resolved
 		}
+		want = abs
+	}
+	if !s.orphanIs(pid, token, want) {
+		return
 	}
 	s.log.Info("killing orphaned engine", slog.Int("pid", pid))
 	_ = syscall.Kill(pid, syscall.SIGTERM)
@@ -1385,7 +1523,7 @@ func (s *Supervisor) reapOrphan() {
 	for time.Now().Before(deadline) && processAlive(pid) {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if processAlive(pid) {
+	if processAlive(pid) && s.orphanIs(pid, token, want) {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 	}
 	_ = os.Remove(s.cfg.PidPath)

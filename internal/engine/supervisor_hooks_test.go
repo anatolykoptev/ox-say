@@ -272,11 +272,11 @@ func TestRemovePidFileNeverDeletesNewerPidfile(t *testing.T) {
 	sup := newTestSupervisor(t, dir, nil)
 	oldPid, newPid := os.Getpid(), 1
 	for i := 0; i < 2000; i++ {
-		sup.writePidFile(oldPid)
+		sup.writePidFile(oldPid, os.Args[0])
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() { defer wg.Done(); sup.removePidFile(oldPid) }()
-		go func() { defer wg.Done(); sup.writePidFile(newPid) }()
+		go func() { defer wg.Done(); sup.writePidFile(newPid, os.Args[0]) }()
 		wg.Wait()
 		if got := readPidfile(sup.cfg.PidPath); got != newPid {
 			t.Fatalf("iteration %d: pidfile names %d, want %d: the old child's cleanup deleted the new child's pidfile", i, got, newPid)

@@ -100,6 +100,10 @@ type notesPlan struct {
 	fitMiB int
 	fit    string
 	why    string
+	// res and engine are the resolution the plan was made for and the backend decided for it, set by finishPlan: the
+	// spawn's other hooks (argv, binary, environment, readiness) read them from the plan instead of classifying again.
+	res    config.NotesResolution
+	engine string
 }
 
 // notesSpawn is what the last spawn was planned for: the resolution's model
@@ -112,6 +116,17 @@ type notesSpawn struct {
 	resPath string
 	model   string
 	want    int
+	// res is the resolution at the spawn and engine the backend decided for it, once: the record the stale-child
+	// check compares with the current resolution (an MLX argv carries no -m to parse), and the backend of the child
+	// that is up — never classified again from the filesystem.
+	res    config.NotesResolution
+	engine string
+}
+
+// matches reports whether the child spawned for sp still serves the resolution now: the same model path, catalog id
+// and engine. The context ask is the caller's to compare (it is a setting, not a resolution).
+func (sp notesSpawn) matches(res config.NotesResolution) bool {
+	return sp.resPath == res.Path && sp.res.ID == res.ID && sp.engine == config.NotesEngineOf(res)
 }
 
 // notesFit is the daemon's record of the fit decisions: the OOM floor, the
@@ -160,12 +175,18 @@ func notesWeightBytes(res config.NotesResolution) int64 {
 	return 0
 }
 
-// notesSpawnPlan decides the argv the next spawn gets. Called inside the
-// supervisor's Args func, so it re-reads the resolution and the budget at
-// every start and records the decision /status reports — every return path
-// goes through finishPlan, so the label never outlives its spawn.
+// notesSpawnPlan decides the next spawn: the resolution picks the backend and
+// the backend plans. Called inside the supervisor's Args func, so it re-reads
+// the resolution at every start.
 func (d *Daemon) notesSpawnPlan() notesPlan {
 	res := d.notesResolve()
+	return notesBackendFor(res).Plan(d, res)
+}
+
+// llamaSpawnPlan decides the llama.cpp argv the next spawn gets, re-reading
+// the budget at every start and recording the decision /status reports — every
+// return path goes through finishPlan, so the label never outlives its spawn.
+func (d *Daemon) llamaSpawnPlan(res config.NotesResolution) notesPlan {
 	p := notesPlan{model: res.Path}
 	if p.model == "" {
 		p.model = d.Cfg.NotesModel
@@ -173,7 +194,7 @@ func (d *Daemon) notesSpawnPlan() notesPlan {
 	p.want = d.notesCtxWantFor(pickModelPath(res, d.Cfg))
 	p.ctx = p.want
 	if !d.Cfg.UnifiedMemory() || !res.Installed {
-		return d.finishPlan(res, p) // CPU decode decides nothing; a missing model fails as before
+		return d.finishPlan(llamaBackend{}, res, p) // CPU decode decides nothing; a missing model fails as before
 	}
 	esc := d.fitEscalation(res)
 	limit, used := notesGPUWired(notesBinPath(d.Cfg))
@@ -209,7 +230,7 @@ func (d *Daemon) notesSpawnPlan() notesPlan {
 	// its KV would not fit beside the weights, step down by whole 4096
 	// blocks to the largest that does — never below the notes context.
 	p.ctx = d.notesCtxFitted(p, room, known)
-	return d.finishPlan(res, p)
+	return d.finishPlan(llamaBackend{}, res, p)
 }
 
 // planCompactFallback swaps an automatic choice onto the installed compact
@@ -256,6 +277,9 @@ func (d *Daemon) notesCtxWant(res config.NotesResolution) int {
 // that file's own context length, floored back to the notes context when a
 // short model cannot even hold that.
 func (d *Daemon) notesCtxWantFor(path string) int {
+	if st, err := os.Stat(path); err == nil && st.IsDir() {
+		return meeting.NotesContextTokens() // a model directory is served by MLX, which takes no context argument
+	}
 	want := meeting.NotesContextTokens()
 	if d.llmEndpointOn() && d.Meet != nil && d.Meet.Store != nil {
 		want = d.Meet.Store.Settings().LLMEndpointCtxTokens()
@@ -438,7 +462,7 @@ func (d *Daemon) makeNotesRoom(ctx context.Context) {
 		return // already spawned: later chunks of the same job
 	}
 	res := d.notesResolve()
-	w := notesWeightBytes(res)
+	w := notesBackendFor(res).Weights(res)
 	if !res.Installed || w <= 0 {
 		return
 	}
@@ -474,13 +498,35 @@ func (d *Daemon) makeNotesRoom(ctx context.Context) {
 		slog.String("room_before", notesGiB(max(before, 0))), slog.String("room_after", notesGiB(max(notesRoomBytes(limitAfter, usedAfter), 0))))
 }
 
-// finishPlan records the spawn and the /status label of plan p.
-func (d *Daemon) finishPlan(res config.NotesResolution, p notesPlan) notesPlan {
+// finishPlan records the spawn and the /status label of plan p, and says out loud when the spawn runs a substitute
+// engine: no engine change is silent.
+func (d *Daemon) finishPlan(b notesBackend, res config.NotesResolution, p notesPlan) notesPlan {
+	p.res, p.engine = res, b.Name()
 	d.fit.mu.Lock()
-	d.fit.spawn = notesSpawn{set: true, resPath: res.Path, model: p.model, want: p.want}
+	d.fit.spawn = notesSpawn{set: true, resPath: res.Path, model: p.model, want: p.want, res: res, engine: p.engine}
 	d.fit.offload = nil
 	d.fit.mu.Unlock()
+	if res.Fallback == config.NotesFallbackLegacyEngine {
+		d.notesEngineFallbacks.Add(1)
+		d.log.Warn("notes_engine_fallback",
+			slog.String("fallback", res.Fallback), slog.String("cause", res.FallbackCause),
+			slog.String("model", res.ID), slog.String("engine", p.engine))
+	}
 	return d.recordPlan(p)
+}
+
+// notesSpawnRecord is the last spawn's record.
+func (d *Daemon) notesSpawnRecord() notesSpawn {
+	d.fit.mu.Lock()
+	defer d.fit.mu.Unlock()
+	return d.fit.spawn
+}
+
+// fitDescribes reports whether the recorded fit label and offload belong to the given engine: they are llama.cpp's,
+// and a label an earlier llama.cpp start left behind must not describe an MLX one.
+func (d *Daemon) fitDescribes(engineName string) bool {
+	sp := d.notesSpawnRecord()
+	return !sp.set || sp.engine == engineName
 }
 
 // compactInstalled is the compact catalog model's path when it is installed

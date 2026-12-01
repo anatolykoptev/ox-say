@@ -28,11 +28,19 @@ import (
 // /v1/meetings/notes-model: {"id":"<catalog id>"} or {"path":"/abs/x.gguf"}.
 const notesChoiceFile = "notes-model.json"
 
-// notesInstalled is the resolver's "is the file there": a regular file, like
-// the model check every other gate makes.
+// notesInstalled is the resolver's "is the model there": a regular file, like the model check every other gate
+// makes, or a model directory that holds its config.json. The directory's completeness against the catalog manifest is
+// the installer's check, not this one.
 func notesInstalled(path string) bool {
 	st, err := os.Stat(path)
-	return err == nil && st.Mode().IsRegular()
+	if err != nil {
+		return false
+	}
+	if st.IsDir() {
+		cf, err := os.Stat(filepath.Join(path, "config.json"))
+		return err == nil && cf.Mode().IsRegular()
+	}
+	return st.Mode().IsRegular()
 }
 
 // readNotesChoice loads the saved choice. Absent, unreadable, malformed JSON,
@@ -93,15 +101,6 @@ func (d *Daemon) notesBlock() (code, reason string) {
 	return d.Cfg.NotesBlock(d.notesResolve())
 }
 
-// notesModelPath is the -m for this spawn: resolved per start, so a model the
-// user switched to is the file the next child loads without a daemon restart.
-func notesModelPath(cfg *config.Config) string {
-	if res := cfg.ResolveNotes(readNotesChoice(cfg.Home), notesInstalled); res.Path != "" {
-		return res.Path
-	}
-	return cfg.NotesModel
-}
-
 // notesUnsupportedHostCode is whether a NotesBlock code names a host floor no
 // download can fix: memory, macOS version or engine architecture.
 func notesUnsupportedHostCode(code string) bool {
@@ -137,11 +136,8 @@ func (d *Daemon) notesExclusive() bool {
 	}
 	res := d.notesResolve()
 	size := int64(0)
-	switch {
-	case res.Entry != nil:
-		size = res.Entry.TotalBytes()
-	case res.Installed:
-		size, _ = fileSize(res.Path) // the user's own model: its real size
+	if res.Entry != nil || res.Installed { // the catalog pins the size; the user's own model is measured on disk
+		size = notesBackendFor(res).Weights(res)
 	}
 	return size > config.NotesExclusiveBytes
 }
@@ -176,7 +172,7 @@ func (d *Daemon) notesModelChoices() []notesModelChoice {
 	out := make([]notesModelChoice, 0, len(config.NotesCatalog))
 	for i := range config.NotesCatalog {
 		e := &config.NotesCatalog[i]
-		_, installed := fileSize(e.Path(d.Cfg.ModelsDir()))
+		installed := notesInstalled(e.Path(d.Cfg.ModelsDir())) // the resolver's predicate: a file, or a model folder
 		out = append(out, notesModelChoice{
 			ID: e.ID, Name: e.Name, Kind: e.Kind, Bytes: e.TotalBytes(),
 			Installed: installed,
@@ -215,6 +211,8 @@ func notesModelPathError(path string) string {
 		return "There is no file at the model path."
 	case err != nil:
 		return "The model path cannot be read."
+	case st.IsDir():
+		return "" // an MLX model folder: the backend's verdict (notesMLXDirVerdict) is its one gate, read once
 	case !st.Mode().IsRegular():
 		return "The model path is a folder or a device, not a model file."
 	case !strings.EqualFold(filepath.Ext(path), ".gguf"):

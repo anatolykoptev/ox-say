@@ -419,7 +419,8 @@ func (d *Daemon) llmEndpointTurn(ctx context.Context) (func(), error) {
 func (d *Daemon) llmEnsureReady(ctx context.Context) (string, error) {
 	mark := notesLogMark(d.Cfg.EngineLogDir)
 	base, err := d.LLMSup.EnsureReady(ctx)
-	for err != nil && ctx.Err() == nil && d.notesStartOOMed(mark) && d.notesEscalate() {
+	backend, _ := d.spawnedBackend()
+	for err != nil && ctx.Err() == nil && backend.OnStartFailure(d, mark) {
 		mark = notesLogMark(d.Cfg.EngineLogDir)
 		base, err = d.LLMSup.EnsureReady(ctx)
 	}
@@ -539,6 +540,7 @@ func (d *Daemon) llmMaxDuration() time.Duration {
 // arrives. The upstream request rides r.Context() bounded by the maximum
 // duration, so a client disconnect or the cap cancels it.
 func (d *Daemon) llmProxy(w http.ResponseWriter, r *http.Request, base string, body []byte) {
+	body = d.llmServedModel(body)
 	uctx, cancel := context.WithTimeout(r.Context(), d.llmMaxDuration())
 	defer cancel()
 	req, err := http.NewRequestWithContext(uctx, http.MethodPost, base+llmEndpointPath, bytes.NewReader(body))
@@ -586,6 +588,29 @@ func (d *Daemon) llmProxy(w http.ResponseWriter, r *http.Request, base string, b
 	w.WriteHeader(resp.StatusCode)
 	upErr, downErr := streamLLM(w, resp.Body)
 	d.logLLMStream(r, uctx, upErr, downErr)
+}
+
+// llmServedModel rewrites the request's model to the id the running child knows its model by. Clients name the
+// model by the catalog id /v1/models lists; the MLX server serves it under its directory's name, and llama-server
+// takes no model at all (its backend names none: the body is passed on untouched). Only the model field changes —
+// every other field is forwarded as the client wrote it. A body that is not a JSON object goes through as is: the
+// child answers it with its own error.
+func (d *Daemon) llmServedModel(body []byte) []byte {
+	backend, res := d.spawnedBackend()
+	name := backend.Model(res)
+	if name == "" {
+		return body
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil || fields == nil {
+		return body
+	}
+	fields["model"], _ = json.Marshal(name)
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 // logLLMStream records how a proxied stream ended when it did not end at the
