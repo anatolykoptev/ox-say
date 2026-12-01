@@ -112,15 +112,18 @@ var NotesCatalog = []NotesModelEntry{
 // NotesMLXPack is one pinned oMLX engine build: a release asset of this
 // repository, verified by size and sha256 before it is unpacked. Model rows
 // must never rely on a floating pack, so every row names an immutable release
-// tag. MinMacOS is the macOS major version; the one finer floor, macos26 from
-// 26.2 (its mlx wheels carry a 26.2 deployment target), is not expressible as
-// an int and is the installer's to enforce, as engine/mlx/check.sh does.
+// tag. MinMacOS and MinMinor are the macOS version floor: macos26 runs from
+// 26.2 (its mlx wheels carry a 26.2 deployment target), so 26.0 and 26.1 get
+// macos15. NotesMLXPackFor derives the choice from these two fields alone.
 type NotesMLXPack struct {
 	Variant  string
 	URL      string
 	Bytes    int64
 	SHA256   string
 	MinMacOS int
+	// MinMinor is the minor floor within MinMacOS (26.2 → MinMacOS 26, MinMinor 2): the one place the pack's
+	// deployment target is written. NotesMLXPackFor picks from it; no second constant names 26.2.
+	MinMinor int
 }
 
 // NotesMLXPacks pins the notes-mlx-omlx-0.8.4-r2 release (oMLX 0.8.4 with
@@ -140,7 +143,26 @@ var NotesMLXPacks = []NotesMLXPack{
 		Bytes:    407072891,
 		SHA256:   "8464f3784e4216b1275bd86c1c815b98421c7acfdd6044061cc57b9bd14e4ecb",
 		MinMacOS: 26,
+		MinMinor: 2, // the macosx_26_0 mlx wheels carry minos 26.2 (libmlx.dylib, mlx/core.so)
 	},
+}
+
+// NotesMLXPackFor is the pack variant this host runs: of the packs whose OS
+// floor the host meets, the one with the highest floor (macos26 over macos15
+// from macOS 26.2; macos15 below that). nil when no pack fits — macOS older
+// than every floor, or a host whose version could not be read.
+func NotesMLXPackFor(h NotesHost) *NotesMLXPack {
+	var best *NotesMLXPack
+	for i := range NotesMLXPacks {
+		p := &NotesMLXPacks[i]
+		if h.MacOSMajor == 0 || h.MacOSMajor < p.MinMacOS || (h.MacOSMajor == p.MinMacOS && h.MacOSMinor < p.MinMinor) {
+			continue
+		}
+		if best == nil || p.MinMacOS > best.MinMacOS || (p.MinMacOS == best.MinMacOS && p.MinMinor > best.MinMinor) {
+			best = p
+		}
+	}
+	return best
 }
 
 // TotalBytes is the model's download and disk size: the sum of its pinned
@@ -217,6 +239,8 @@ type NotesHost struct {
 	HostMem    uint64
 	Arch       string
 	MacOSMajor int
+	// MacOSMinor is the minor version (26.2 → 2), 0 when unread. Only a pack's finer OS floor reads it.
+	MacOSMinor int
 	Transition bool
 }
 
@@ -628,6 +652,11 @@ func (r NotesResolution) MissingText() string {
 	return "The notes model file the notes engine is configured to use is not there."
 }
 
+// NotesMLXPython is the interpreter the MLX notes server runs on, inside the pack.
+func (c *Config) NotesMLXPython() string {
+	return filepath.Join(c.NotesMLXPackDir, "python", "bin", "python3")
+}
+
 // ModelsDir is <home>/models, where ox-say's downloads live.
 func (c *Config) ModelsDir() string { return filepath.Join(c.Home, "models") }
 
@@ -649,38 +678,43 @@ func (c *Config) NotesEnvPath() string {
 // hostMacOSMajor is the running macOS's major version, 0 off macOS or when
 // the system version cannot be read. It is a variable so tests can pin the
 // host without needing a Darwin build.
-var hostMacOSMajor = sync.OnceValue(readHostMacOSMajor)
+var hostMacOSMajor = sync.OnceValue(func() int { major, _ := readHostMacOSVersion(); return major })
 
-func readHostMacOSMajor() int {
+// hostMacOSMinor is the running macOS's minor version (26.2 → 2), 0 when unread.
+var hostMacOSMinor = sync.OnceValue(func() int { _, minor := readHostMacOSVersion(); return minor })
+
+func readHostMacOSVersion() (major, minor int) {
 	if runtime.GOOS != "darwin" {
-		return 0
+		return 0, 0
 	}
 	raw, err := os.ReadFile("/System/Library/CoreServices/SystemVersion.plist")
 	if err != nil {
-		return 0
+		return 0, 0
 	}
 	const key = "<key>ProductVersion</key>"
 	text := string(raw)
 	i := strings.Index(text, key)
 	if i < 0 {
-		return 0
+		return 0, 0
 	}
 	rest := text[i+len(key):]
 	start := strings.Index(rest, "<string>")
 	if start < 0 {
-		return 0
+		return 0, 0
 	}
 	rest = rest[start+len("<string>"):]
 	end := strings.Index(rest, "</string>")
 	if end < 0 {
-		return 0
+		return 0, 0
 	}
-	major, _, _ := strings.Cut(rest[:end], ".")
-	n, err := strconv.Atoi(major)
+	majorText, tail, _ := strings.Cut(rest[:end], ".")
+	n, err := strconv.Atoi(majorText)
 	if err != nil {
-		return 0
+		return 0, 0
 	}
-	return n
+	minorText, _, _ := strings.Cut(tail, ".")
+	m, _ := strconv.Atoi(minorText) // "15" alone (no minor) reads as 15.0
+	return n, m
 }
 
 // NotesHost is the host view notes resolution uses: the memory load already
@@ -691,14 +725,15 @@ func (c *Config) NotesHost() NotesHost {
 	if arch == "" {
 		arch = runtime.GOARCH
 	}
-	macOS := c.HostMacOSMajor
+	macOS, minor := c.HostMacOSMajor, c.HostMacOSMinor
 	if macOS == 0 {
-		macOS = hostMacOSMajor()
+		macOS, minor = hostMacOSMajor(), hostMacOSMinor()
 	}
 	return NotesHost{
 		HostMem:    c.HostMemoryBytes,
 		Arch:       arch,
 		MacOSMajor: macOS,
+		MacOSMinor: minor,
 		Transition: isRegularFile(c.NotesPackagedBin),
 	}
 }

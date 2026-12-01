@@ -411,11 +411,15 @@ func TestNotesBlockMissingTextSumsTheManifest(t *testing.T) {
 	if got := res.MissingText(); !strings.Contains(got, "about 2.4 GB") {
 		t.Fatalf("MissingText = %q, want the summed 2.4 GB", got)
 	}
-	bin := filepath.Join(t.TempDir(), "ox-llm")
-	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
+	// An MLX resolution runs from the pack (never ox-llm), so the pack is what must be there.
+	c := &Config{NotesMLXPackDir: filepath.Join(t.TempDir(), "pack")}
+	if err := os.MkdirAll(filepath.Dir(c.NotesMLXPython()), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	code, msg := (&Config{NotesBin: bin}).NotesBlock(res)
+	if err := os.WriteFile(c.NotesMLXPython(), []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, msg := c.NotesBlock(res)
 	if code != NotesReasonModelMissing || !strings.Contains(msg, "about 2.4 GB") {
 		t.Fatalf("NotesBlock = %q, %q; want model_missing with the summed 2.4 GB", code, msg)
 	}
