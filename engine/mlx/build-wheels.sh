@@ -59,12 +59,26 @@ if [ "$(printf '%s\n' "$found" | sort)" != "$(printf '%s\n' "$want" | sort)" ]; 
 fi
 
 rm -f "$out"/*.whl "$out/gitwheels.lock"
+rm -rf "${work:?}/src"
+mkdir -p "$work/src"
 while read -r name spec; do
+    # The wheel must come out byte-identical on every run, or gitwheels.lock (and the pack's hashed lock against
+    # it) changes with each build. A wheel records the mtime of every file it holds, and a fresh clone stamps them
+    # with the clone time. So: a clone of the full history without blobs (setuptools-scm needs the tags), the commit checked out, and the build
+    # told that the time is the commit's own committer time, which wheel and setuptools read from SOURCE_DATE_EPOCH.
+    url=${spec%@*} commit=${spec##*@}
+    git clone --quiet --filter=blob:none "$url" "$work/src/$name" > "$work/wheel-$name.log" 2>&1 \
+        && git -C "$work/src/$name" -c advice.detachedHead=false checkout --quiet "$commit" >> "$work/wheel-$name.log" 2>&1 \
+        || { tail -20 "$work/wheel-$name.log" >&2; echo "engine/mlx/build-wheels.sh: fetching $name from $spec failed" >&2; exit 1; }
+    [ "$(git -C "$work/src/$name" rev-parse HEAD)" = "$commit" ] || { echo "engine/mlx/build-wheels.sh: $name checked out a commit other than $commit" >&2; exit 1; }
+    epoch=$(git -C "$work/src/$name" log -1 --format=%ct "$commit")
+    # A zip entry cannot be older than 1980-01-01.
+    [ "$epoch" -ge 315532800 ] || { echo "engine/mlx/build-wheels.sh: $name commit time $epoch is before 1980" >&2; exit 1; }
     # setuptools-scm gives mlx-lm a local version (0.32.3.dev8+g0d4d3d0): GitHub rewrites a `+` in an asset
     # name and the wheel filename then stops parsing. no-local-version keeps the public part; the commit is
     # in pins.env and in the release notes of the pack tag.
     envname=SETUPTOOLS_SCM_OVERRIDES_FOR_$(printf '%s' "$name" | tr 'a-z-' 'A-Z_')
-    if ! env "$envname"='{local_scheme="no-local-version"}' "$bpy" -m pip wheel --no-build-isolation --no-deps --no-cache-dir --quiet -w "$out" "git+$spec" > "$work/wheel-$name.log" 2>&1; then
+    if ! env SOURCE_DATE_EPOCH="$epoch" "$envname"='{local_scheme="no-local-version"}' "$bpy" -m pip wheel --no-build-isolation --no-deps --no-cache-dir --quiet -w "$out" "$work/src/$name" > "$work/wheel-$name.log" 2>&1; then
         tail -20 "$work/wheel-$name.log" >&2
         echo "engine/mlx/build-wheels.sh: building $name from $spec failed" >&2
         exit 1
