@@ -45,7 +45,7 @@ var ErrShutdown = errors.New("engine: supervisor shut down")
 
 // Config controls the supervisor.
 type Config struct {
-	Bin      string // child binary; reapOrphan matches an orphan's exe to it
+	Bin      string // child binary (BinFunc overrides it per spawn); reapOrphan matches an orphan's exe to the one recorded at spawn, else to it
 	Model    string // talker GGUF
 	Codec    string // tokenizer GGUF
 	Port     int    // loopback port the child binds
@@ -69,6 +69,16 @@ type Config struct {
 	// Env is added to the child's environment (KEY=VALUE, after the daemon's own, so it wins); nil keeps the
 	// daemon's environment as it is.
 	Env []string
+	// BinFunc, when non-nil, names the child binary of each spawn (an empty answer keeps Bin). The notes engine
+	// resolves its backend at every start, and a backend's binary is not the daemon's static Bin: the MLX server is
+	// the pack's own interpreter.
+	BinFunc func() string
+	// EnvFunc is added to the environment after Env, evaluated at every spawn — after Prepare, so a value derived from
+	// what Prepare wrote (a per-spawn key) is the new one, never a leftover of the previous child.
+	EnvFunc func() []string
+	// OnExit runs once after each observed child exit, whatever ended it (idle stop, Stop, a crash, a failed
+	// start). The notes engine removes the MLX server's runtime directory here.
+	OnExit func()
 
 	StartupTimeout time.Duration // covers first-start Metal shader compile (~60s)
 	IdleStop       time.Duration // 0 = never stop for idleness
@@ -941,16 +951,17 @@ func (s *Supervisor) spawn() (*child, error) {
 		return nil, err
 	}
 	args := s.childArgs()
-	cmd := exec.Command(s.cfg.Bin, args...)
-	if len(s.cfg.Env) > 0 {
-		cmd.Env = append(os.Environ(), s.cfg.Env...)
+	bin := s.binPath()
+	cmd := exec.Command(bin, args...)
+	if env := s.childEnv(); len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
 	}
 	cmd.Stdout = logf
 	cmd.Stderr = logf
 	cmd.ExtraFiles = s.cfg.ExtraFiles
 	if err := cmd.Start(); err != nil {
 		_ = logf.Close()
-		return nil, fmt.Errorf("engine: spawn %s: %w", s.cfg.Bin, err)
+		return nil, fmt.Errorf("engine: spawn %s: %w", bin, err)
 	}
 	c := &child{
 		cmd:     cmd,
@@ -963,7 +974,7 @@ func (s *Supervisor) spawn() (*child, error) {
 	// once is then removed by the waiter's onExit, instead of the write
 	// recreating a stale file after that removal (with a bare pid, since the
 	// start time of a reaped pid cannot be read).
-	s.writePidFile(c.cmd.Process.Pid)
+	s.writePidFile(c.cmd.Process.Pid, bin)
 	// The waiter runs before registration so c.done is always closed, even
 	// when the shutdown check below refuses to adopt this child.
 	s.bg.Add(1) // from run(), which is itself counted
@@ -983,6 +994,24 @@ func (s *Supervisor) spawn() (*child, error) {
 	s.mu.Unlock()
 	s.log.Info("engine spawned", slog.Int("pid", c.cmd.Process.Pid))
 	return c, nil
+}
+
+// binPath is the binary this spawn execs: BinFunc's answer, else the static Bin.
+func (s *Supervisor) binPath() string {
+	if s.cfg.BinFunc != nil {
+		if bin := s.cfg.BinFunc(); bin != "" {
+			return bin
+		}
+	}
+	return s.cfg.Bin
+}
+
+// childEnv is the environment this spawn adds to the daemon's: Env, then EnvFunc.
+func (s *Supervisor) childEnv() []string {
+	if s.cfg.EnvFunc == nil {
+		return s.cfg.Env
+	}
+	return append(append([]string(nil), s.cfg.Env...), s.cfg.EnvFunc()...)
 }
 
 // childArgs is the spawned argv: Config.Args when set, else the tts-server
@@ -1049,6 +1078,9 @@ func (s *Supervisor) onExit(c *child) {
 	// cleanup below still applies (it only removes a file naming this pid).
 	s.mu.Unlock()
 	s.removePidFile(c.cmd.Process.Pid)
+	if s.cfg.OnExit != nil {
+		s.cfg.OnExit()
+	}
 	if crashErr != nil {
 		s.log.Warn("engine crashed", slog.Any("error", crashErr),
 			slog.Duration("retry_in", retryIn))
@@ -1261,7 +1293,7 @@ func (s *Supervisor) openEngineLog() (*os.File, error) {
 // wrote a bare "<pid>", which a v0.1.6 reader must not misparse: its
 // strconv.Atoi on the whole content fails on the two-field line, so an old
 // binary ignores a new-format file instead of reading a wrong pid.
-func (s *Supervisor) writePidFile(pid int) {
+func (s *Supervisor) writePidFile(pid int, bin string) {
 	if s.cfg.PidPath == "" {
 		return
 	}
@@ -1277,6 +1309,12 @@ func (s *Supervisor) writePidFile(pid int) {
 	content := strconv.Itoa(pid)
 	if token, err := processStartTime(pid); err == nil {
 		content += " " + token
+		// The executable the child was spawned from rides after the token, as the rest of the line (a path may hold
+		// spaces). A launcher that execs into an interpreter is then reaped by what actually runs, whatever Bin or
+		// BinFunc answer after a restart.
+		if abs, aerr := filepath.Abs(bin); aerr == nil {
+			content += " " + abs
+		}
 	} else {
 		s.log.Warn("engine: cannot read child start time; pidfile carries a bare pid",
 			slog.Int("pid", pid), slog.Any("error", err))
@@ -1302,6 +1340,15 @@ func parsePidFile(data []byte) (pid int, token string, ok bool) {
 		token = fields[1]
 	}
 	return pid, token, true
+}
+
+// pidFileExe is the executable path the pidfile records after the start token ("" for an older file).
+func pidFileExe(data []byte) string {
+	parts := strings.SplitN(strings.TrimSpace(string(data)), " ", 3)
+	if len(parts) < 3 {
+		return ""
+	}
+	return strings.TrimSpace(parts[2])
 }
 
 // removePidFile removes the pidfile only if it still names pid, matching on
@@ -1348,7 +1395,12 @@ func (s *Supervisor) reapOrphan() {
 	}
 	// /proc reports a replaced binary as "<path> (deleted)".
 	exe = strings.TrimSuffix(exe, " (deleted)")
-	want, _ := filepath.Abs(s.cfg.Bin)
+	// What the child was spawned from, as recorded then; an older pidfile has none and falls back to the binary the
+	// configuration names now.
+	want := pidFileExe(data)
+	if want == "" {
+		want, _ = filepath.Abs(s.binPath())
+	}
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
 	}
