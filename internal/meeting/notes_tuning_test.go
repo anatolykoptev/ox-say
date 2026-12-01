@@ -371,23 +371,18 @@ func TestSummarySchemaFallsBackToThePartSummaries(t *testing.T) {
 	}
 }
 
-func TestMaxItemsCapsEveryMapArray(t *testing.T) {
+func TestMaxItemsCapsTheNamedMapArrays(t *testing.T) {
 	if got, want := (Composer{}).mapSchema(), chunkSchema(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("zero MaxItems changed the schema:\n got %v\nwant %v", got, want)
+		t.Fatalf("no MaxItems changed the schema:\n got %v\nwant %v", got, want)
 	}
-	props := (Composer{Tuning: NotesTuning{MaxItems: 8}}).mapSchema()["properties"].(map[string]any)
-	n := 0
-	for name, v := range props {
-		p := v.(map[string]any)
-		if p["type"] != "array" {
-			continue
+	caps := map[string]int{"points": 45, "action_items": 12}
+	props := (Composer{Tuning: NotesTuning{MaxItems: caps}}).mapSchema()["properties"].(map[string]any)
+	for _, name := range []string{"points", "action_items", "numbers"} {
+		got := props[name].(map[string]any)["maxItems"]
+		if want, ok := caps[name]; ok && got != want {
+			t.Errorf("%s: maxItems = %v, want %d", name, got, want)
+		} else if !ok && got != nil {
+			t.Errorf("%s: maxItems = %v, want none", name, got)
 		}
-		n++
-		if p["maxItems"] != 8 {
-			t.Errorf("%s: maxItems = %v, want 8", name, p["maxItems"])
-		}
-	}
-	if n != 3 {
-		t.Fatalf("capped %d arrays, want 3 (points, action_items, numbers)", n)
 	}
 }
