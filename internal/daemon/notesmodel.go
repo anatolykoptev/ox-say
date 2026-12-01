@@ -212,7 +212,7 @@ func notesModelPathError(path string) string {
 	case err != nil:
 		return "The model path cannot be read."
 	case st.IsDir():
-		return notesMLXDirError(path) // an MLX model folder: the backend's own gate, not the GGUF one
+		return "" // an MLX model folder: the backend's verdict (notesMLXDirVerdict) is its one gate, read once
 	case !st.Mode().IsRegular():
 		return "The model path is a folder or a device, not a model file."
 	case !strings.EqualFold(filepath.Ext(path), ".gguf"):

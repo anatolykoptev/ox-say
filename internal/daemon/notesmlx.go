@@ -202,21 +202,13 @@ func (mlxBackend) Progress(context.Context, *Daemon, string) (moving, known bool
 	return false, false
 }
 
-// Weights is the catalog manifest's sum, or — for the user's own directory — the sum of the files under it.
+// Weights is the catalog manifest's sum, or — for the user's own directory — the size of the weight files admission
+// accepts (mlxWeightFiles): the same enumeration, so the memory gate sees what the load will read.
 func (mlxBackend) Weights(res config.NotesResolution) int64 {
 	if res.Entry != nil {
 		return res.Entry.TotalBytes()
 	}
-	var total int64
-	_ = filepath.WalkDir(res.Path, func(_ string, e os.DirEntry, err error) error {
-		if err != nil || !e.Type().IsRegular() {
-			return nil
-		}
-		if info, err := e.Info(); err == nil {
-			total += info.Size()
-		}
-		return nil
-	})
+	_, total := mlxWeightFiles(res.Path)
 	return total
 }
 
@@ -337,11 +329,23 @@ const mlxConfigMaxBytes = 1 << 20
 // directory got before MLX folders were admitted.
 const mlxFolderRefusal = "The model path is a folder or a device, not a model file."
 
+// mlxMetaBeforeOpen is a test seam: called with the path right before a metadata file is opened.
+var mlxMetaBeforeOpen func(path string)
+
 // readMLXMeta reads a small metadata file of an MLX folder: a regular file (or a link to one — Hugging Face snapshot
-// folders link their files), at most mlxConfigMaxBytes. A FIFO or device is refused without being opened, so a hostile
-// folder cannot block the daemon; a larger file is refused, not read whole.
+// folders link their files), at most mlxConfigMaxBytes. The file is opened without blocking and the OPENED file is
+// checked, so a FIFO or device swapped in after any earlier look cannot block the daemon, and nothing larger than the
+// bound is read.
 func readMLXMeta(path string) ([]byte, error) {
-	st, err := os.Stat(path) // follows a link: what the daemon would open
+	if mlxMetaBeforeOpen != nil {
+		mlxMetaBeforeOpen(path)
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
@@ -351,11 +355,6 @@ func readMLXMeta(path string) ([]byte, error) {
 	if st.Size() > mlxConfigMaxBytes {
 		return nil, errors.New("too large")
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, mlxConfigMaxBytes+1))
 	if err != nil || len(data) > mlxConfigMaxBytes {
 		return nil, errors.New("too large")
@@ -363,10 +362,38 @@ func readMLXMeta(path string) ([]byte, error) {
 	return data, nil
 }
 
+// mlxWeightFile is one weights file of a user's MLX folder.
+type mlxWeightFile struct {
+	Name string
+	Size int64
+}
+
+// mlxWeightFiles is the one enumeration of a folder's weights: the non-empty regular *.safetensors files, links to
+// regular files followed (Hugging Face snapshots link their shards). Admission counts them and the memory gate sizes
+// them from this same list.
+func mlxWeightFiles(dir string) ([]mlxWeightFile, int64) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, 0
+	}
+	var files []mlxWeightFile
+	var total int64
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".safetensors") {
+			continue
+		}
+		if st, err := os.Stat(filepath.Join(dir, e.Name())); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
+			files = append(files, mlxWeightFile{e.Name(), st.Size()})
+			total += st.Size()
+		}
+	}
+	return files, total
+}
+
 // mlxFolder is what the admission gate learned about a user's MLX folder, parsed once.
 type mlxFolder struct {
 	ModelType string
-	Weights   int // regular *.safetensors files
+	Bytes     int64 // the weight files' size, from mlxWeightFiles
 }
 
 // inspectMLXFolder reads the folder's config.json and weights: a model_type the notes engine serves, at least one
@@ -388,43 +415,34 @@ func inspectMLXFolder(path string) (mlxFolder, string) {
 	if !config.NotesMLXModelTypeAllowed(cfg.ModelType) {
 		return out, "The notes engine does not serve this kind of model; the folder's config.json names a model_type it cannot run."
 	}
-	entries, err := os.ReadDir(path)
-	if err != nil {
-		return out, "The model folder cannot be read."
-	}
-	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".safetensors") {
-			continue
-		}
-		if st, err := os.Stat(filepath.Join(path, e.Name())); err == nil && st.Mode().IsRegular() {
-			out.Weights++
-		}
-	}
-	if out.Weights == 0 {
+	files, total := mlxWeightFiles(path)
+	if len(files) == 0 {
 		return out, "The model folder has no .safetensors weights."
 	}
-	if idx, err := readMLXMeta(filepath.Join(path, "model.safetensors.index.json")); err == nil {
+	out.Bytes = total
+	idx, err := readMLXMeta(filepath.Join(path, "model.safetensors.index.json"))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		// A single-file model has no index.
+	case err != nil:
+		return out, "The model folder's weights index cannot be read."
+	default:
 		var index struct {
 			WeightMap map[string]string `json:"weight_map"`
 		}
-		if json.Unmarshal(idx, &index) == nil {
-			for _, shard := range index.WeightMap {
-				if shard != filepath.Base(shard) || shard == "." || shard == ".." {
-					return out, "The model folder's weights index names a file outside the folder."
-				}
-				if st, err := os.Stat(filepath.Join(path, shard)); err != nil || !st.Mode().IsRegular() {
-					return out, "The model folder is missing weight files its index lists."
-				}
+		if json.Unmarshal(idx, &index) != nil {
+			return out, "The model folder's weights index is not valid."
+		}
+		for _, shard := range index.WeightMap {
+			if shard != filepath.Base(shard) || shard == "." || shard == ".." {
+				return out, "The model folder's weights index names a file outside the folder."
+			}
+			if st, err := os.Stat(filepath.Join(path, shard)); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+				return out, "The model folder is missing weight files its index lists."
 			}
 		}
 	}
 	return out, ""
-}
-
-// notesMLXDirError is the static gate of a user's own MLX model folder (inspectMLXFolder's sentence; "" accepts).
-func notesMLXDirError(path string) string {
-	_, why := inspectMLXFolder(path)
-	return why
 }
 
 // notesMLXDirVerdict is the own-model check for an MLX folder, run before the PUT saves the choice and stops the
@@ -447,7 +465,7 @@ func (d *Daemon) notesMLXDirVerdict(path string) notesModelTrial {
 	if code, reason := d.Cfg.NotesBlock(res); notesUnsupportedHostCode(code) || code == config.NotesReasonEngineMissing {
 		return refuse(reason)
 	}
-	out.Bytes = mlxBackend{}.Weights(res)
+	out.Bytes = folder.Bytes
 	ram := d.Cfg.HostMemoryBytes
 	switch {
 	case ram == 0:

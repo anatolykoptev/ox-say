@@ -309,8 +309,8 @@ func TestNotesBackendMLXWeightsAreTheManifestSum(t *testing.T) {
 	custom := config.NotesResolution{Source: config.NotesSourceEnv, ID: config.NotesCustomID, Path: dir, Installed: true}
 	if b := notesBackendFor(custom); b.Name() != config.NotesEngineMLX {
 		t.Fatalf("a custom directory runs on %q, want mlx", b.Name())
-	} else if got := b.Weights(custom); got != 3200 {
-		t.Fatalf("custom directory weights = %d, want 3200 (the files' sum, not the directory inode)", got)
+	} else if got := b.Weights(custom); got != 3000 {
+		t.Fatalf("custom directory weights = %d, want 3000 (the weight files' sum, not the directory inode)", got)
 	}
 	row := mlxTestRows()[0]
 	cat := config.NotesResolution{Source: config.NotesSourceSaved, ID: row.ID, Entry: &row, Path: dir, Installed: true}
@@ -867,7 +867,7 @@ func TestNotesMLXFolderMetadataIsReadBounded(t *testing.T) {
 	}
 	for name, folder := range map[string]string{"a FIFO": fifo, "a 2 MiB file": huge} {
 		got := make(chan string, 1)
-		go func() { got <- notesMLXDirError(folder) }()
+		go func() { _, why := inspectMLXFolder(folder); got <- why }()
 		select {
 		case why := <-got:
 			if why == "" {
@@ -902,5 +902,108 @@ func TestNotesModelChoicesReportAnInstalledMLXFolder(t *testing.T) {
 	}
 	if !found || !got.Installed {
 		t.Fatalf("choice found=%v, resolved installed=%v", found, got.Installed)
+	}
+}
+
+// ---- second re-review ----
+
+// The memory gate sizes the weight files admission accepts, links followed (Hugging Face snapshots link their shards);
+// one helper enumerates them for both. A zero-byte weights file is no weight, and an index that is present but
+// unusable refuses the folder instead of skipping shard validation.
+// Mutation: mlxBackend.Weights, WalkDir regular entries again -> the linked-shard row RED; weights counted without
+// the size check -> the empty-file row RED; the index error swallowed -> the index rows RED.
+func TestNotesMLXFolderAdmissionSizesAndChecksTheFilesItAccepts(t *testing.T) {
+	root := t.TempDir()
+	blobs := filepath.Join(root, "blobs")
+	if err := os.MkdirAll(blobs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	snap := filepath.Join(root, "snapshot")
+	mlxModelDir(t, snap, "qwen3_5")
+	if err := os.Remove(filepath.Join(snap, "model.safetensors")); err != nil {
+		t.Fatal(err)
+	}
+	blob := filepath.Join(blobs, "abc123")
+	if err := os.WriteFile(blob, make([]byte, 3000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(blob, filepath.Join(snap, "model.safetensors")); err != nil { // as a snapshot links its shards
+		t.Fatal(err)
+	}
+	if got := (mlxBackend{}).Weights(config.NotesResolution{Path: snap}); got != 3000 {
+		t.Fatalf("weights of a snapshot with a linked shard = %d, want the shard's real 3000 bytes", got)
+	}
+	if folder, why := inspectMLXFolder(snap); why != "" || folder.Bytes != 3000 {
+		t.Fatalf("admission of the same folder: bytes %d, refusal %q; it must count the same weights", folder.Bytes, why)
+	}
+	empty := filepath.Join(root, "empty")
+	mlxModelDir(t, empty, "qwen3_5")
+	if err := os.Truncate(filepath.Join(empty, "model.safetensors"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, why := inspectMLXFolder(empty); why == "" {
+		t.Fatal("a zero-byte .safetensors was admitted as the model's weights")
+	}
+	for name, index := range map[string]string{
+		"an unparseable index": `{not json`,
+		"an oversized index":   `{"weight_map":{}}` + strings.Repeat(" ", 2<<20),
+	} {
+		f := filepath.Join(root, strings.ReplaceAll(name, " ", "-"))
+		mlxModelDir(t, f, "qwen3_5")
+		if err := os.WriteFile(filepath.Join(f, "model.safetensors.index.json"), []byte(index), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, why := inspectMLXFolder(f); why == "" {
+			t.Fatalf("%s: the folder was admitted with its shard validation skipped", name)
+		}
+	}
+}
+
+// The metadata file is opened without blocking and the OPENED file is checked: a regular file swapped for a FIFO
+// between the caller's look and the open cannot block the daemon.
+// Mutation: readMLXMeta, plain os.Open (blocking) -> RED (the read blocks).
+func TestNotesMLXMetadataSwappedForAFIFOBeforeOpenDoesNotBlock(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`{"model_type":"qwen3_5"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mlxMetaBeforeOpen = func(p string) {
+		if p == path {
+			_ = os.Remove(p)
+			_ = syscall.Mkfifo(p, 0o600) // the swap, after whatever look came before
+		}
+	}
+	t.Cleanup(func() { mlxMetaBeforeOpen = nil })
+	done := make(chan error, 1)
+	go func() { _, err := readMLXMeta(path); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a FIFO was read as metadata")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("opening a FIFO swapped in before the open blocked the daemon")
+	}
+}
+
+// One request reads the folder's config.json once: the PUT's gate and its verdict share one inspection.
+// Mutation: notesModelPathError, inspect the folder again for a directory -> RED (two reads).
+func TestNotesMLXFolderPutInspectsTheFolderOnce(t *testing.T) {
+	_, mux, dir := startMLXFake(t, true)
+	folder := filepath.Join(dir, "own", "once")
+	mlxModelDir(t, folder, "qwen3_5")
+	var reads atomic.Int32
+	mlxMetaBeforeOpen = func(p string) {
+		if p == filepath.Join(folder, "config.json") {
+			reads.Add(1)
+		}
+	}
+	t.Cleanup(func() { mlxMetaBeforeOpen = nil })
+	if rec := call(t, mux, http.MethodPut, "/v1/meetings/notes-model", `{"path":`+strconv.Quote(folder)+`}`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT -> %d %s", rec.Code, rec.Body)
+	}
+	if n := reads.Load(); n != 1 {
+		t.Fatalf("config.json was read %d times for one request, want 1", n)
 	}
 }
