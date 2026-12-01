@@ -225,12 +225,12 @@ no model is loaded and no kernel runs, so CI needs no GPU. `ci.yml` builds the `
 a pull request that touches `engine/mlx/`, `engine/pins.env` or `engine/lib-check.sh` (what the scripts source),
 judged from the PR's base SHA by a diff that must succeed; the real-model run is the notes smoke gate on a physical Mac.
 
-### Measured sizes (oMLX 0.8.4, mlx 0.32.5, CPython 3.11.18; compressed = the published release `notes-mlx-omlx-0.8.4-r1`, built by CI with the patch; unpacked = a local macOS 26 arm64 build)
+### Measured sizes (oMLX 0.8.4, mlx 0.32.5, CPython 3.11.18; compressed = the published release `notes-mlx-omlx-0.8.4-r2`, built by CI with the patch; unpacked = a local macOS 26 arm64 build)
 
 | variant | compressed | unpacked |
 |---|---|---|
-| macos15 | 355 MiB (372550276 bytes) | 1180 MiB |
-| macos26 | 388 MiB (407072757 bytes) | 1249 MiB |
+| macos15 | 355 MiB (372546663 bytes) | 1180 MiB |
+| macos26 | 388 MiB (407072891 bytes) | 1249 MiB |
 
 The unpacked tree is larger than a first estimate because oMLX's declared dependencies include the audio and
 document stack (`mlx-vlm` pulls pyarrow, pandas, opencv and datasets; `mlx-audio` pulls scipy; `markitdown` pulls

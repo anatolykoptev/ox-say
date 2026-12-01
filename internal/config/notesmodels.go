@@ -123,22 +123,22 @@ type NotesMLXPack struct {
 	MinMacOS int
 }
 
-// NotesMLXPacks pins the notes-mlx-omlx-0.8.4-r1 release (oMLX 0.8.4 with
+// NotesMLXPacks pins the notes-mlx-omlx-0.8.4-r2 release (oMLX 0.8.4 with
 // engine/mlx/patches). A bump is a new release tag and a new pin here; the
 // values are the release's SHA256SUMS and asset sizes.
 var NotesMLXPacks = []NotesMLXPack{
 	{
 		Variant:  "macos15",
-		URL:      "https://github.com/anatolykoptev/ox-say/releases/download/notes-mlx-omlx-0.8.4-r1/notes-mlx-macos15.tar.gz",
-		Bytes:    372550276,
-		SHA256:   "7841fbb87d0c5466592f55f81fb7f0ad68bbe5e91891a7c3ae1cb1fd9156628a",
+		URL:      "https://github.com/anatolykoptev/ox-say/releases/download/notes-mlx-omlx-0.8.4-r2/notes-mlx-macos15.tar.gz",
+		Bytes:    372546663,
+		SHA256:   "76ac980bb43550ec1629fab6ca933d698a197914a7ccbae354eb862fd54def87",
 		MinMacOS: 15,
 	},
 	{
 		Variant:  "macos26",
-		URL:      "https://github.com/anatolykoptev/ox-say/releases/download/notes-mlx-omlx-0.8.4-r1/notes-mlx-macos26.tar.gz",
-		Bytes:    407072757,
-		SHA256:   "b9ffbfad7c63927ed25d8a55c5c9c6b745b6dc6873fd4cdbe9cb943f6fe43863",
+		URL:      "https://github.com/anatolykoptev/ox-say/releases/download/notes-mlx-omlx-0.8.4-r2/notes-mlx-macos26.tar.gz",
+		Bytes:    407072891,
+		SHA256:   "8464f3784e4216b1275bd86c1c815b98421c7acfdd6044061cc57b9bd14e4ecb",
 		MinMacOS: 26,
 	},
 }
