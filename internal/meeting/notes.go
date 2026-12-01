@@ -637,6 +637,9 @@ type Composer struct {
 	RetryDelay time.Duration
 	// Tuning switches experimental variants of the pipeline; the zero value is the shipped one.
 	Tuning NotesTuning
+	// GleanDedupReport, when set, receives the harness-visible record of one chunk's experimental GleanDedup
+	// step. Production leaves it nil.
+	GleanDedupReport func(GleanDedupRecord)
 	// overlap is the context-only text a chunk's prompt carries, set per chunk by Compose.
 	overlap string
 }
@@ -868,7 +871,7 @@ func (c Composer) chunk(ctx context.Context, l Labels, lang string, i, total int
 			if err = json.Unmarshal([]byte(raw), &out); err == nil {
 				if !out.empty() {
 					if c.Tuning.GleanPasses > 0 {
-						out = c.glean(ctx, req, raw, out)
+						out = c.glean(ctx, req, raw, out, i)
 					}
 					return out.notes(text, l), nil
 				}

@@ -268,6 +268,227 @@ func TestGleanWithNothingMissingChangesNothing(t *testing.T) {
 	}
 }
 
+// The model-judged dedup keeps exactly the B indices it returned; out-of-range indices are ignored.
+// Mutation: internal/meeting/notes_tuning.go glean, remove the GleanDedup filtering before withMore -> RED.
+func TestGleanDedupKeepsExactlyTheListedItems(t *testing.T) {
+	first := chunkAnswer{Summary: "keep me", Points: []Point{{Text: "Budget is open", Status: statusOpen}},
+		ActionItems: []modelAction{{What: "Send the deck", OwnerEvidence: evUnstated}}, Numbers: []string{"10 seats"}}
+	glean := chunkAnswer{Summary: "ignored", Points: []Point{
+		{Text: "Financial approval remains unresolved", Status: statusOpen},
+		{Text: "New point", Status: statusOpen},
+	}, ActionItems: []modelAction{
+		{What: "Email the revised presentation", OwnerEvidence: evUnstated},
+		{What: "Book a room", OwnerEvidence: evUnstated},
+	}, Numbers: []string{"Ten seats are needed", "12 seats"}}
+	rawFirst, _ := json.Marshal(first)
+	rawGlean, _ := json.Marshal(glean)
+	f := &tuneChat{fn: func(i int, r Request) (string, error) {
+		switch i {
+		case 0:
+			return string(rawFirst), nil
+		case 1:
+			return string(rawGlean), nil
+		case 2:
+			return `{"keep":[2,4,6,0,99]}`, nil
+		}
+		return "", fmt.Errorf("unexpected request %d", i)
+	}}
+	var records []GleanDedupRecord
+	comp := Composer{Chat: f, Tuning: NotesTuning{GleanPasses: 1, GleanDedup: true},
+		GleanDedupReport: func(r GleanDedupRecord) { records = append(records, r) }}
+	n, err := comp.Compose(context.Background(), turnsTranscript(5), Labels{}, "en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.reqs) != 3 {
+		t.Fatalf("requests = %d, want the chunk, glean and dedup calls", len(f.reqs))
+	}
+	d := f.reqs[2]
+	if d.Assistant != "" || d.Then != "" {
+		t.Fatal("the dedup call is its own system+user exchange, not a continuation of the glean exchange")
+	}
+	if d.System == "" || d.System == f.reqs[0].System || len(d.System) > 200 {
+		t.Fatalf("dedup system prompt = %q, want one short instruction of its own", d.System)
+	}
+	keepSchema := d.Schema["properties"].(map[string]any)["keep"].(map[string]any)
+	if d.Schema["type"] != "object" || !reflect.DeepEqual(d.Schema["required"], []string{"keep"}) ||
+		d.Schema["additionalProperties"] != false || keepSchema["type"] != "array" || keepSchema["maxItems"] != 6 ||
+		keepSchema["uniqueItems"] != true || keepSchema["items"].(map[string]any)["type"] != "integer" {
+		t.Fatalf("dedup schema = %+v", d.Schema)
+	}
+	for _, want := range []string{
+		"A1 [point] Budget is open",
+		"A2 [action_item] Send the deck",
+		"A3 [number] 10 seats",
+		"B1 [point] Financial approval remains unresolved",
+		"B2 [point] New point",
+		"B3 [action_item] Email the revised presentation",
+		"B4 [action_item] Book a room",
+		"B5 [number] Ten seats are needed",
+		"B6 [number] 12 seats",
+		"Which B items state a fact, number, decision, task or name that NO A item already states",
+		"reworded or less detailed restatement of an A item is NOT new",
+		"a different number, name, date or reason IS new",
+		"When unsure, keep it.",
+	} {
+		if !strings.Contains(d.User, want) {
+			t.Errorf("dedup user prompt lacks %q:\n%s", want, d.User)
+		}
+	}
+	if got := strings.Join(n.OpenQuestions, "|"); got != "Budget is open|New point" {
+		t.Fatalf("points = %q, want only the listed glean point kept", got)
+	}
+	var whats []string
+	for _, a := range n.ActionItems {
+		whats = append(whats, a.What)
+	}
+	if strings.Join(whats, "|") != "Send the deck|Book a room" {
+		t.Fatalf("tasks = %q, want only the listed glean task kept", whats)
+	}
+	if strings.Join(n.Numbers, "|") != "10 seats|12 seats" {
+		t.Fatalf("numbers = %q, want only the listed glean number kept", n.Numbers)
+	}
+	wantItems := []GleanDedupItem{
+		{Kind: "point", Text: "Financial approval remains unresolved"},
+		{Kind: "point", Text: "New point"},
+		{Kind: "action_item", Text: "Email the revised presentation"},
+		{Kind: "action_item", Text: "Book a room"},
+		{Kind: "number", Text: "Ten seats are needed"},
+		{Kind: "number", Text: "12 seats"},
+	}
+	if len(records) != 1 || records[0].Chunk != 0 || !reflect.DeepEqual(records[0].Items, wantItems) ||
+		!reflect.DeepEqual(records[0].Kept, []int{2, 4, 6}) || records[0].Fallback {
+		t.Fatalf("dedup records = %+v", records)
+	}
+}
+
+// A dedup call that fails in any way keeps every glean item, exactly as the glean step did before dedup existed.
+func TestGleanDedupFailureKeepsEveryGleanItem(t *testing.T) {
+	first := chunkAnswer{Summary: "keep me", Points: []Point{{Text: "First point", Status: statusOpen}}}
+	glean := chunkAnswer{Summary: "ignored", Points: []Point{{Text: "Glean point", Status: statusOpen}},
+		ActionItems: []modelAction{{What: "Glean task", OwnerEvidence: evUnstated}}, Numbers: []string{"Glean number"}}
+	rawFirst, _ := json.Marshal(first)
+	rawGlean, _ := json.Marshal(glean)
+	for name, reply := range map[string]struct {
+		raw string
+		err error
+	}{
+		"error":             {err: errors.New("boom")},
+		"garbled":           {raw: "not json"},
+		"missing keep":      {raw: `{"items":[1]}`},
+		"wrong keep type":   {raw: `{"keep":"all"}`},
+		"duplicate indices": {raw: `{"keep":[1,1]}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &tuneChat{fn: func(i int, r Request) (string, error) {
+				switch i {
+				case 0:
+					return string(rawFirst), nil
+				case 1:
+					return string(rawGlean), nil
+				case 2:
+					return reply.raw, reply.err
+				}
+				return "", fmt.Errorf("unexpected request %d", i)
+			}}
+			var records []GleanDedupRecord
+			comp := Composer{Chat: f, Tuning: NotesTuning{GleanPasses: 1, GleanDedup: true},
+				GleanDedupReport: func(r GleanDedupRecord) { records = append(records, r) }}
+			n, err := comp.Compose(context.Background(), turnsTranscript(5), Labels{}, "en")
+			if err != nil {
+				t.Fatalf("a dedup failure must never fail the run: %v", err)
+			}
+			if got := strings.Join(n.OpenQuestions, "|"); got != "First point|Glean point" {
+				t.Fatalf("points = %q, want every glean item kept", got)
+			}
+			if len(n.ActionItems) != 1 || n.ActionItems[0].What != "Glean task" || strings.Join(n.Numbers, "|") != "Glean number" {
+				t.Fatalf("notes = %+v, want the glean task and number kept", n)
+			}
+			if len(f.reqs) != 3 {
+				t.Fatalf("requests = %d: a failed dedup is not retried", len(f.reqs))
+			}
+			if len(records) != 1 || !records[0].Fallback || !reflect.DeepEqual(records[0].Kept, []int{1, 2, 3}) {
+				t.Fatalf("dedup records = %+v, want a fallback record keeping all three items", records)
+			}
+		})
+	}
+}
+
+// A glean answer with no items has nothing to judge, so the experiment sends no dedup call.
+func TestGleanDedupSkipsTheCallWhenGleanHasNoItems(t *testing.T) {
+	f := &tuneChat{fn: func(i int, r Request) (string, error) {
+		if i == 0 {
+			return openPointsAnswer("A"), nil
+		}
+		return `{"summary":"","points":[],"action_items":[],"numbers":[]}`, nil
+	}}
+	var records []GleanDedupRecord
+	comp := Composer{Chat: f, Tuning: NotesTuning{GleanPasses: 1, GleanDedup: true},
+		GleanDedupReport: func(r GleanDedupRecord) { records = append(records, r) }}
+	n, err := comp.Compose(context.Background(), turnsTranscript(5), Labels{}, "en")
+	if err != nil || strings.Join(n.OpenQuestions, "|") != "A" {
+		t.Fatalf("notes = %+v err %v", n, err)
+	}
+	if len(f.reqs) != 2 {
+		t.Fatalf("requests = %d, want no dedup call for an empty glean answer", len(f.reqs))
+	}
+	if len(records) != 1 || len(records[0].Items) != 0 || len(records[0].Kept) != 0 || records[0].Fallback {
+		t.Fatalf("dedup records = %+v, want one empty non-fallback record", records)
+	}
+}
+
+// On the wire the dedup call is a strict json_schema request with thinking off and the map call's temperature.
+func TestGleanDedupWireCallUsesTheSchemaAndMapCallSettings(t *testing.T) {
+	first := chunkAnswer{Summary: "S", Points: []Point{{Text: "A", Status: statusOpen}}}
+	glean := chunkAnswer{Summary: "", Points: []Point{{Text: "B", Status: statusOpen}, {Text: "C", Status: statusOpen}}}
+	rawFirst, _ := json.Marshal(first)
+	rawGlean, _ := json.Marshal(glean)
+	rs := newRecordingServer(t, func(kind string, n int, _ []byte) (string, int) {
+		switch kind {
+		case "chunk":
+			return string(rawFirst), 0
+		case "glean":
+			return string(rawGlean), 0
+		case "mergeschema": // kindOf sends every keep-only schema here; this run has no summary-merge call.
+			return `{"keep":[2]}`, 0
+		}
+		return "", 500
+	})
+	c := Composer{Chat: HTTPChat{BaseURL: rs.URL, Client: rs.Client()}, Tuning: NotesTuning{GleanPasses: 1, GleanDedup: true}}
+	if _, err := c.Compose(context.Background(), turnsTranscript(5), Labels{}, "en"); err != nil {
+		t.Fatal(err)
+	}
+	if len(rs.bodies) != 3 {
+		t.Fatalf("bodies = %d, want the chunk, glean and dedup calls", len(rs.bodies))
+	}
+	var b struct {
+		Messages    []chatMessage  `json:"messages"`
+		Temperature float64        `json:"temperature"`
+		Args        map[string]any `json:"chat_template_kwargs"`
+		RF          struct {
+			Type string `json:"type"`
+			JS   struct {
+				Strict bool           `json:"strict"`
+				Schema map[string]any `json:"schema"`
+			} `json:"json_schema"`
+		} `json:"response_format"`
+	}
+	if err := json.Unmarshal([]byte(rs.bodies[2]), &b); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Messages) != 2 || b.Messages[0].Role != "system" || b.Messages[1].Role != "user" {
+		t.Fatalf("dedup messages = %+v, want one system+user exchange", b.Messages)
+	}
+	if b.Temperature != 0.3 || b.Args["enable_thinking"] != false {
+		t.Fatalf("temperature = %v thinking args = %v, want the map call's 0.3 and thinking off", b.Temperature, b.Args)
+	}
+	props := b.RF.JS.Schema["properties"].(map[string]any)
+	keep := props["keep"].(map[string]any)
+	if b.RF.Type != jsonSchemaFormat || !b.RF.JS.Strict || len(props) != 1 || keep["maxItems"] != float64(2) || keep["uniqueItems"] != true {
+		t.Fatalf("response_format = %+v", b.RF)
+	}
+}
+
 // HandoverNames adds the naming line to the map prompt, and only then.
 func TestHandoverNamesAddsOnePromptLine(t *testing.T) {
 	var sys [2]string

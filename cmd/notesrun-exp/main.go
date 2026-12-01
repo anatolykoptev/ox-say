@@ -1,6 +1,6 @@
 // notesrun-exp drives ox-say's real meeting.Composer over HTTPChat against an OpenAI-compatible server
 // (llama-server, oMLX), records every call and writes the result JSON layout of the 2026-11 notes eval
-// (results/<label>/<mid>.json; added fields only: reasoning_*, warning, tuning). It is the eval's notesrun
+// (results/<label>/<mid>.json; added fields only: reasoning_*, warning, tuning, glean_dedup). It is the eval's notesrun
 // (source: reports/ox-say/notes-model-eval-2026-11/notesrun-main-omlx.go) with the NotesTuning options as flags.
 // With no tuning flag the requests are the shipped pipeline's, byte for byte.
 //
@@ -178,12 +178,13 @@ func main() {
 	chunkChars := flag.Int("chunk-chars", 0, "NotesTuning.ChunkChars: target chunk size in characters (0 = shipped)")
 	overlapTurns := flag.Int("overlap-turns", 0, "NotesTuning.OverlapTurns: last N turns of the previous chunk sent as context only")
 	glean := flag.Int("glean", 0, "NotesTuning.GleanPasses: 1 sends one more call per chunk for what the answer missed")
+	gleanDedup := flag.Bool("glean-dedup", false, "NotesTuning.GleanDedup: ask the model which glean items are new and drop the rest (needs -glean)")
 	handover := flag.Bool("handover-names", false, "NotesTuning.HandoverNames: name a speaker by the name they were given the floor with")
 	summarySchema := flag.Bool("summary-schema", false, "NotesTuning.SummarySchema: send the summary merge with a {\"summary\"} json_schema")
 	maxItems := flag.String("max-items", "", "NotesTuning.MaxItems: per-field caps of the map step's json_schema arrays, e.g. points=45,action_items=12,numbers=63")
 	apiModel := flag.String("api-model", "", "the \"model\" field sent with every request (oMLX needs one; llama-server does not); -model is only the result label")
 	flag.Parse()
-	tuning := meeting.NotesTuning{ChunkChars: *chunkChars, OverlapTurns: *overlapTurns, GleanPasses: *glean, HandoverNames: *handover, SummarySchema: *summarySchema, MaxItems: parseCaps(*maxItems)}
+	tuning := meeting.NotesTuning{ChunkChars: *chunkChars, OverlapTurns: *overlapTurns, GleanPasses: *glean, GleanDedup: *gleanDedup, HandoverNames: *handover, SummarySchema: *summarySchema, MaxItems: parseCaps(*maxItems)}
 	raw, err := os.ReadFile(*in)
 	must(err)
 	var m meetingIn
@@ -218,7 +219,10 @@ func main() {
 		},
 		Client: &http.Client{Transport: rec},
 	}
-	comp := meeting.Composer{Chat: chat, Tuning: tuning}
+	gleanDedupRecords := []meeting.GleanDedupRecord{}
+	comp := meeting.Composer{Chat: chat, Tuning: tuning, GleanDedupReport: func(r meeting.GleanDedupRecord) {
+		gleanDedupRecords = append(gleanDedupRecords, r)
+	}}
 	t0 := time.Now()
 	notes, cerr := comp.Compose(context.Background(), text, labels, m.Lang)
 	wall := time.Since(t0).Seconds()
@@ -235,6 +239,9 @@ func main() {
 	res := map[string]any{
 		"calls": rec.calls, "chunks": chunks, "meeting": m.ID, "model": *model, "notes": notes, "notes_md": md,
 		"prompt_chars": utf8.RuneCountInString(text), "wall_s": wall, "tuning": tuning,
+	}
+	if tuning.GleanDedup {
+		res["glean_dedup"] = gleanDedupRecords
 	}
 	if cerr != nil {
 		res["error"] = cerr.Error()
