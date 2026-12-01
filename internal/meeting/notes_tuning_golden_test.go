@@ -166,9 +166,9 @@ func TestChunkSchemaCapsTheMapArraysOnTheWire(t *testing.T) {
 		name string
 		want int
 	}{
-		{"points", 45},
-		{"action_items", 12},
-		{"numbers", 63},
+		{"points", maxChunkPoints},
+		{"action_items", maxChunkActionItems},
+		{"numbers", maxChunkNumbers},
 	} {
 		prop, ok := wire.ResponseFormat.JSONSchema.Schema.Properties[tc.name]
 		if !ok {
