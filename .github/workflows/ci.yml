@@ -370,6 +370,14 @@ jobs:
         if: steps.changed.outputs.run == 'true'
         run: engine/mlx/build-wheels.sh "$RUNNER_TEMP/wheels-work" "$RUNNER_TEMP/wheels"
 
+      # The wheels must be reproducible: gitwheels.lock is pinned in the repo, so a build that differs from the
+      # last one fails every later pack build. A second build in another directory must give the same lock.
+      - name: The wheels build reproducibly
+        if: steps.changed.outputs.run == 'true'
+        run: |
+          engine/mlx/build-wheels.sh "$RUNNER_TEMP/wheels-work2" "$RUNNER_TEMP/wheels2" > /dev/null
+          diff "$RUNNER_TEMP/wheels/gitwheels.lock" "$RUNNER_TEMP/wheels2/gitwheels.lock"
+
       - name: Build the macos15 pack
         if: steps.changed.outputs.run == 'true'
         env:
