@@ -577,6 +577,16 @@ func TestInstallDiskFallbackUsesTheTargetEngineAndHostGate(t *testing.T) {
 				c.HostMemoryBytes = 64 << 30
 				c.HostArch = tc.arch
 				c.HostMacOSMajor = 15
+				// An MLX install is refused until the engine pack is there (the pack fetch is the installer's task):
+				// this table is about the fallback row, so the pack is placed.
+				c.NotesMLXPackDir = filepath.Join(t.TempDir(), "pack")
+				py := c.NotesMLXPython()
+				if err := os.MkdirAll(filepath.Dir(py), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(py, []byte("x"), 0o755); err != nil {
+					t.Fatal(err)
+				}
 			})
 			room := int64(1<<30) + notesDiskMargin
 			withFreeBytes(t, func(string) (int64, error) { return room, nil })

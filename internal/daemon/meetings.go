@@ -276,11 +276,6 @@ func notesPrepareKey(cfg *config.Config) error {
 		_ = os.Remove(keyPath)
 		return fmt.Errorf("notes: %w; not starting the server", err)
 	}
-	// The MLX server keeps its runtime files (a prompt cache can hold meeting text) under its base path: nothing of an
-	// earlier run is left for the next child. It is removed whatever the engine, and a missing directory is no error.
-	if err := clearNotesMLXBase(cfg); err != nil {
-		return fmt.Errorf("notes: cannot clear the MLX runtime directory: %w; not starting the server", err)
-	}
 	return nil
 }
 
@@ -527,16 +522,20 @@ type notesSlot struct {
 
 func (s notesSlot) decoded() int { return max(s.Decoded, s.NextToken.Decoded) }
 
-// notesProgressing asks the notes server that just timed out whether its
-// decode is moving. The engine's own signal decides when it has one; an engine
-// with none (known=false) is judged by its child's CPU time — an unknown signal
-// is never read as "engine down".
+// notesProgressing asks the notes server that just timed out whether it is
+// alive and working. The engine's own signal decides when it has one; an engine
+// with none (known=false) is judged by its child's CPU time and a one-token
+// probe — an unknown signal is never read as "engine down".
 func (d *Daemon) notesProgressing(ctx context.Context, base string) bool {
-	backend, _ := d.spawnedBackend()
+	backend, spawned := d.spawnedBackend()
 	if moving, known := backend.Progress(ctx, d, base); known {
 		return moving
 	}
-	return d.notesCPUTimeProgressing(ctx)
+	// The engine has no signal of its own. A CPU time that advanced is positive evidence of a decode still running; a
+	// flat sample is not evidence of a stall (the request may have ended on its cancel and left a healthy idle child),
+	// so it is settled by whether the child still answers a one-token request. Only a child that neither works nor
+	// answers is down.
+	return d.notesCPUTimeProgressing(ctx) || d.notesAnswers(ctx, base, backend.Model(spawned))
 }
 
 // notesSlotsProgressing is the llama.cpp backend's progress signal: /slots is
@@ -928,12 +927,6 @@ func removePartLock(path string) {
 	_ = f.Close()
 }
 
-// notesPackMissing reports whether a NotesBlock verdict only asks for the MLX engine pack. The pack is fetched with
-// the first MLX model, so that verdict must not refuse the model that brings it; a missing ox-llm still does.
-func notesPackMissing(code string, res config.NotesResolution) bool {
-	return code == config.NotesReasonEngineMissing && config.NotesEngineOf(res) == config.NotesEngineMLX
-}
-
 // InstallNotesModel downloads a notes model by running the installed
 // fetch-models.sh --notes <file> <sha256> <url>: the one place that knows the
 // download protocol; the catalog entry supplies the pinned URL and SHA-256.
@@ -968,19 +961,18 @@ func (d *Daemon) InstallNotesModel(id string) error {
 		}
 		// Installed suppresses only the model-missing verdict: the entry's
 		// floor, the port and the engine still gate the download.
-		tres := config.NotesResolution{Entry: target, Installed: true}
-		if code, reason := d.Cfg.NotesBlock(tres); code != "" && !notesPackMissing(code, tres) {
+		if code, reason := d.Cfg.NotesBlock(config.NotesResolution{Entry: target, Installed: true}); code != "" {
 			return fmt.Errorf("%w: %s", ErrNotesInstall, reason)
 		}
 	case envPath != "":
-		if code, reason := d.Cfg.NotesBlock(res); notesUnsupportedHostCode(code) || (code == config.NotesReasonEngineMissing && !notesPackMissing(code, res)) {
+		if code, reason := d.Cfg.NotesBlock(res); notesUnsupportedHostCode(code) || code == config.NotesReasonEngineMissing {
 			return fmt.Errorf("%w: %s", ErrNotesInstall, reason)
 		}
 		if target = config.NotesEntryForPath(config.NotesCatalog, envPath); target == nil {
 			return fmt.Errorf("%w: OX_SAY_NOTES_MODEL names a different file; place the model there yourself", ErrNotesInstall)
 		}
 	default:
-		if code, reason := d.Cfg.NotesBlock(res); notesUnsupportedHostCode(code) || (code == config.NotesReasonEngineMissing && !notesPackMissing(code, res)) {
+		if code, reason := d.Cfg.NotesBlock(res); notesUnsupportedHostCode(code) || code == config.NotesReasonEngineMissing {
 			return fmt.Errorf("%w: %s", ErrNotesInstall, reason)
 		}
 		if res.Installed {

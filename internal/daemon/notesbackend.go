@@ -24,8 +24,12 @@ type notesBackend interface {
 	// Plan decides one spawn: llamacpp fits the model to the GPU budget, mlx has no fit and a fixed context.
 	Plan(d *Daemon, res config.NotesResolution) notesPlan
 	Args(cfg *config.Config, port int, p notesPlan) []string
-	// Env is added to the child's environment at every spawn, after Prepare wrote the key.
-	Env(cfg *config.Config, key string) []string
+	// Env is the per-spawn pre-start step: what the child's environment gains, after Prepare wrote the key. It may
+	// read credentials and prepare the child's runtime directory, and its error aborts the start: a backend whose
+	// credential cannot be had must not launch a child without it.
+	Env(cfg *config.Config) ([]string, error)
+	// Cleanup runs after every observed exit of the child, before a replacement may start.
+	Cleanup(cfg *config.Config, logger *slog.Logger)
 	// Ready runs once /health is up and the keyless request was refused: the step that makes the server serve the
 	// resolved model.
 	Ready(ctx context.Context, base string, key func() (string, error), res config.NotesResolution) error
@@ -42,6 +46,15 @@ type notesBackend interface {
 	Model(res config.NotesResolution) string
 }
 
+// notesBackendByName is the backend a spawn record names. The classification of a resolution (notesBackendFor) is
+// made once, with the spawn plan; everything after reads the recorded name instead of classifying again.
+func notesBackendByName(name string) notesBackend {
+	if name == config.NotesEngineMLX {
+		return mlxBackend{}
+	}
+	return llamaBackend{}
+}
+
 // notesBackendFor is the backend a resolution runs on. A custom GGUF, a catalog GGUF row and an unresolved model are
 // llama.cpp; a catalog MLX row and a model directory are MLX.
 func notesBackendFor(res config.NotesResolution) notesBackend {
@@ -51,30 +64,32 @@ func notesBackendFor(res config.NotesResolution) notesBackend {
 	return llamaBackend{}
 }
 
-// notesSpawnRes is the resolution the spawn in progress runs, decided once by Args and read by the other per-spawn
-// hooks (BinFunc, EnvFunc, Verify), so one start never mixes two backends when the choice or the files change
-// between the hooks.
+// notesSpawnRes is the spawn in progress: the resolution and the backend decided for it once, by Args, and read by
+// the other per-spawn hooks (BinFunc, EnvFunc, Verify, OnExit, ReapBins), so one start never mixes two backends when
+// the choice or the files change between the hooks.
 type notesSpawnRes struct {
-	mu  sync.Mutex
-	res config.NotesResolution
-	set bool
+	mu     sync.Mutex
+	res    config.NotesResolution
+	engine string
+	set    bool
 }
 
-func (s *notesSpawnRes) put(res config.NotesResolution) {
+func (s *notesSpawnRes) put(res config.NotesResolution, engine string) {
 	s.mu.Lock()
-	s.res, s.set = res, true
+	s.res, s.engine, s.set = res, engine, true
 	s.mu.Unlock()
 }
 
-// get is the spawn's resolution; before any spawn it resolves now.
-func (s *notesSpawnRes) get(cfg *config.Config) config.NotesResolution {
+// get is the spawn's resolution and backend; before any spawn it resolves and classifies now.
+func (s *notesSpawnRes) get(cfg *config.Config) (config.NotesResolution, notesBackend) {
 	s.mu.Lock()
-	res, set := s.res, s.set
+	res, engine, set := s.res, s.engine, s.set
 	s.mu.Unlock()
 	if set {
-		return res
+		return res, notesBackendByName(engine)
 	}
-	return notesResolveFor(cfg)
+	res = notesResolveFor(cfg)
+	return res, notesBackendFor(res)
 }
 
 // notesResolveFor is the notes resolution from the config alone — the supervisor's hooks have no daemon.
@@ -91,8 +106,14 @@ func notesEngineConfig(cfg *config.Config, logger *slog.Logger, plan func() note
 	return engine.Config{
 		Name: "notes",
 		// Bin is the llama.cpp binary, the answer before any spawn is decided; BinFunc names the real one per spawn.
-		Bin:            notesBinPath(cfg),
-		BinFunc:        func() string { return notesBackendFor(cur.get(cfg)).Bin(cfg) },
+		Bin: notesBinPath(cfg),
+		BinFunc: func() string {
+			_, b := cur.get(cfg)
+			return b.Bin(cfg)
+		},
+		// Both engines' interpreters are executables this supervisor may have launched: the reaper trusts a pidfile's
+		// recorded executable only when it is one of them.
+		ReapBins:       func() []string { return []string{llamaBackend{}.Bin(cfg), mlxBackend{}.Bin(cfg)} },
 		Port:           cfg.NotesPort,
 		StartupTimeout: notesStartupTimeout,
 		// The MLX server loads its model in Verify (a few GB off the disk), not in the one loopback request the
@@ -103,15 +124,19 @@ func notesEngineConfig(cfg *config.Config, logger *slog.Logger, plan func() note
 		LogDir:        cfg.EngineLogDir,
 		PidPath:       filepath.Join(cfg.RunDir(), "notes.pid"),
 		Logger:        logger,
+		// Whatever answers /health must be the child just started before the key is sent anywhere.
+		RequireOwnPort: true,
 		Args: func(port int) []string {
 			var p notesPlan
 			if plan != nil {
 				p = plan()
 			}
-			if p.res.ID == "" && p.res.Path == "" {
-				// No plan (or one that carries no resolution): the plain resolution.
+			b := notesBackendByName(p.engine)
+			if p.engine == "" {
+				// No plan (or one that carries no backend): classify the plain resolution, once.
 				res := notesResolveFor(cfg)
-				p.res = res
+				b = notesBackendFor(res)
+				p.res, p.engine = res, b.Name()
 				if p.model == "" {
 					p.model = res.Path
 					if p.model == "" {
@@ -119,28 +144,28 @@ func notesEngineConfig(cfg *config.Config, logger *slog.Logger, plan func() note
 					}
 				}
 			}
-			cur.put(p.res)
-			return notesBackendFor(p.res).Args(cfg, port, p)
+			cur.put(p.res, p.engine)
+			return b.Args(cfg, port, p)
 		},
 		// The static part of the environment is the llama.cpp child's (the Metal setting follows the same memory model
-		// as its -ngl); EnvFunc adds what a backend decides per spawn.
+		// as its -ngl); EnvFunc adds what a backend decides per spawn, and refuses the start when it cannot.
 		Env: notesServerEnv(cfg),
-		EnvFunc: func() []string {
-			key, err := readNotesKeyFile(cfg)
-			if err != nil && logger != nil {
-				logger.Warn("notes: the server key is unreadable at spawn; the child gets none and the auth check will refuse it", slog.Any("error", err))
-			}
-			return notesBackendFor(cur.get(cfg)).Env(cfg, key)
+		EnvFunc: func() ([]string, error) {
+			_, b := cur.get(cfg)
+			return b.Env(cfg)
 		},
 		Prepare: func() error { return notesPrepare(cfg) },
 		Verify: func(ctx context.Context, base string) error {
 			if err := notesVerifyAuth(ctx, base); err != nil {
 				return err
 			}
-			res := cur.get(cfg)
-			return notesBackendFor(res).Ready(ctx, base, func() (string, error) { return readNotesKeyFile(cfg) }, res)
+			res, b := cur.get(cfg)
+			return b.Ready(ctx, base, func() (string, error) { return readNotesKeyFile(cfg) }, res)
 		},
-		OnExit: func() { removeNotesMLXBase(cfg, logger) },
+		OnExit: func() {
+			_, b := cur.get(cfg)
+			b.Cleanup(cfg, logger)
+		},
 	}
 }
 
@@ -159,7 +184,10 @@ func (llamaBackend) Args(cfg *config.Config, port int, p notesPlan) []string {
 
 // Env adds nothing per spawn: the llama.cpp child reads its key from --api-key-file, and its one variable is the
 // config's static Env (notesServerEnv).
-func (llamaBackend) Env(*config.Config, string) []string { return nil }
+func (llamaBackend) Env(*config.Config) ([]string, error) { return nil, nil }
+
+// Cleanup: llama-server leaves nothing under the run dir that outlives it.
+func (llamaBackend) Cleanup(*config.Config, *slog.Logger) {}
 
 // Ready needs nothing: llama-server loads its model before /health answers.
 func (llamaBackend) Ready(context.Context, string, func() (string, error), config.NotesResolution) error {

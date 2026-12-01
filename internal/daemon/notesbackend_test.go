@@ -9,11 +9,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -88,8 +90,7 @@ func saveNotesChoice(t *testing.T, home, id string) {
 }
 
 // startMLXFake is a meeting daemon whose notes engine resolves to the MLX row mlx-a and runs the fake oMLX child.
-// withModels puts both rows' model on disk under the models dir (as regular files: the directory install check is
-// the install task's, and a present model is all the fake's load route asks for).
+// withModels puts both rows' model directories on disk under the models dir, each with its config.json.
 func startMLXFake(t *testing.T, withModels bool, edits ...func(*config.Config)) (*Daemon, http.Handler, string) {
 	t.Helper()
 	withMLXCatalog(t)
@@ -114,13 +115,25 @@ func startMLXFake(t *testing.T, withModels bool, edits ...func(*config.Config)) 
 			t.Fatal(err)
 		}
 		for _, name := range []string{"mlx-a-dir", "mlx-b-dir"} {
-			if err := os.WriteFile(filepath.Join(d.Cfg.ModelsDir(), name), []byte("x"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			mlxModelDir(t, filepath.Join(d.Cfg.ModelsDir(), name), "qwen3_5")
 		}
 	}
 	saveNotesChoice(t, d.Cfg.Home, "mlx-a")
 	return d, mux, dir
+}
+
+// mlxModelDir makes a model directory with a config.json of the given model_type and one weights file.
+func mlxModelDir(t *testing.T, dir, modelType string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"model_type":"`+modelType+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "model.safetensors"), make([]byte, 64), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func mlxStamps(t *testing.T, dir, kind string) []string {
@@ -175,8 +188,9 @@ func TestNotesBackendMLXKeyIsInTheEnvNeverTheArgv(t *testing.T) {
 	if got, want := ec.BinFunc(), filepath.Join(dir, "pack", "python", "bin", "python3"); got != want {
 		t.Fatalf("the MLX child's binary = %q, want the pack interpreter %q", got, want)
 	}
-	if !slices.Contains(ec.EnvFunc(), "OMLX_API_KEY="+first) {
-		t.Fatalf("the env lacks the spawn's key")
+	env, err := ec.EnvFunc()
+	if err != nil || !slices.Contains(env, "OMLX_API_KEY="+first) {
+		t.Fatalf("the env lacks the spawn's key (err %v)", err)
 	}
 	if err := ec.Prepare(); err != nil {
 		t.Fatal(err)
@@ -185,8 +199,8 @@ func TestNotesBackendMLXKeyIsInTheEnvNeverTheArgv(t *testing.T) {
 	if second == first {
 		t.Fatal("Prepare did not rotate the key")
 	}
-	if env := ec.EnvFunc(); !slices.Contains(env, "OMLX_API_KEY="+second) || slices.Contains(env, "OMLX_API_KEY="+first) {
-		t.Fatalf("the env after the second Prepare must carry the NEW key")
+	if env, err := ec.EnvFunc(); err != nil || !slices.Contains(env, "OMLX_API_KEY="+second) || slices.Contains(env, "OMLX_API_KEY="+first) {
+		t.Fatalf("the env after the second Prepare must carry the NEW key (err %v)", err)
 	}
 }
 
@@ -478,5 +492,290 @@ func TestNotesBackendLlamaArgvAndEnvAreUnchanged(t *testing.T) {
 		if args := got.Args(cfg, 1234, tc.plan); !slices.Equal(args, tc.want) {
 			t.Errorf("%s: argv\n got %v\nwant %v", name, args, tc.want)
 		}
+	}
+}
+
+// ---- review round 1 ----
+
+// A credential that cannot be had aborts the MLX start: the key file vanishes between Prepare and the spawn, and no
+// child is launched without OMLX_API_KEY.
+// Mutation: mlxBackend.Env, carry on with an empty key -> RED (a child starts open and only the auth check stops it).
+func TestNotesMLXWithoutItsKeyIsNotSpawned(t *testing.T) {
+	d, _, dir := startMLXFake(t, true)
+	cfg := notesEngineConfig(d.Cfg, d.log, d.notesSpawnPlan)
+	inheritBoundNotesPort(t, &cfg, d.Cfg)
+	cfg.Prepare = func() error { // the key is lost between Prepare and the spawn
+		if err := notesPrepareKey(d.Cfg); err != nil {
+			return err
+		}
+		return os.Remove(filepath.Join(d.Cfg.RunDir(), notesKeyFile))
+	}
+	sup, err := engine.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.LLMSup.Shutdown()
+	d.LLMSup = sup
+	t.Cleanup(sup.Shutdown)
+	_, err = sup.EnsureReady(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "key") {
+		t.Fatalf("EnsureReady = %v; want the start refused because the key is unreadable", err)
+	}
+	if got := mlxStamps(t, dir, "spawn"); len(got) != 0 {
+		t.Fatalf("an MLX child was launched without its key: %v", got)
+	}
+}
+
+// The backend is decided once per spawn: a custom path that turns from a file into a directory between the hooks
+// does not give one start llama.cpp's argv and Python's binary.
+// Mutation: notesEngineConfig, classify the resolution again in BinFunc/EnvFunc -> RED.
+func TestNotesBackendIsDecidedOncePerSpawn(t *testing.T) {
+	dir := t.TempDir()
+	mlxPack(t, dir)
+	cfg := testCfg(t, dir)
+	mlxHost(t, dir)(cfg)
+	cfg.NotesPort = testutil.FreePort(t)
+	model := filepath.Join(dir, "own-model")
+	if err := os.WriteFile(model, []byte("GGUFxxxx"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.NotesModel, cfg.NotesModelEnv = model, true
+	ec := notesEngineConfig(cfg, nil, nil)
+	if err := ec.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	args := ec.Args(cfg.NotesPort)
+	if !slices.Contains(args, "-m") {
+		t.Fatalf("a regular file runs on llama.cpp; argv %v", args)
+	}
+	// The path turns into a directory between Args and the other hooks.
+	if err := os.Remove(model); err != nil {
+		t.Fatal(err)
+	}
+	mlxModelDir(t, model, "qwen3_5")
+	if got, want := ec.BinFunc(), notesBinPath(cfg); got != want {
+		t.Fatalf("BinFunc = %q after the path changed, want the spawn's own llama.cpp binary %q", got, want)
+	}
+	if env, err := ec.EnvFunc(); err != nil || len(env) != 0 {
+		t.Fatalf("EnvFunc = %v, %v; a llama.cpp spawn adds nothing", env, err)
+	}
+}
+
+// The stale check compares the engine the resident child was spawned with: a file that became a directory makes the
+// same path a different engine, even though both sides now classify as MLX.
+// Mutation: notesSpawn.matches, compare sp.res's classification instead of the recorded engine -> RED.
+func TestNotesSpawnRecordKeepsTheEngineItWasSpawnedWith(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "own-model")
+	mlxModelDir(t, p, "qwen3_5") // today the path is a directory
+	res := config.NotesResolution{ID: config.NotesCustomID, Path: p}
+	sp := notesSpawn{set: true, resPath: p, res: res, engine: config.NotesEngineLlamaCpp} // it was a file at the spawn
+	if sp.matches(res) {
+		t.Fatal("a child spawned on llama.cpp for this path still matches after the path became an MLX directory")
+	}
+	sp.engine = config.NotesEngineMLX
+	if !sp.matches(res) {
+		t.Fatal("an unchanged resolution must match its own spawn record")
+	}
+}
+
+// The run-directory cleanup follows no link: a run dir (or an omlx entry) that is a symlink never leads the removal
+// into its target, and a llama.cpp start is not blocked by it.
+// Mutation: clearNotesMLXBase, os.RemoveAll(base) again -> RED (the victim's files are gone).
+func TestNotesMLXCleanupFollowsNoSymlink(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{Home: filepath.Join(dir, "home")}
+	victim := filepath.Join(dir, "victim")
+	if err := os.MkdirAll(filepath.Join(victim, "omlx"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(victim, "omlx", "keep.txt")
+	if err := os.WriteFile(keep, []byte("not ours"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cfg.Home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 1. The run dir is a link to somebody else's directory.
+	if err := os.Symlink(victim, cfg.RunDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearNotesMLXBase(cfg); err == nil {
+		t.Fatal("a symlinked run directory was accepted for cleanup")
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("the cleanup followed the run-dir link and deleted the target's files: %v", err)
+	}
+	// A llama.cpp start is untouched by it: the key half of Prepare no longer clears anything.
+	if err := notesPrepareKey(cfg); err != nil {
+		t.Fatalf("an MLX cleanup problem blocked the llama.cpp start: %v", err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("Prepare deleted the target's files: %v", err)
+	}
+	// 2. The run dir is real, but omlx inside it is a link: only the link goes.
+	if err := os.Remove(cfg.RunDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cfg.RunDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(victim, "omlx"), filepath.Join(cfg.RunDir(), "omlx")); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearNotesMLXBase(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("removing a linked omlx entry deleted its target's files: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.RunDir(), "omlx")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the omlx link itself was not removed")
+	}
+}
+
+// A stop followed at once by a start must not lose the new child's runtime directory to the old child's cleanup.
+// Mutation: engine waiter, run OnExit after the exit is published -> RED (engine TestOnExitFinishesBeforeAReplacement...).
+func TestNotesMLXRestartKeepsTheNewChildsRuntimeDir(t *testing.T) {
+	d, _, _ := startMLXFake(t, true)
+	if _, err := d.LLMSup.EnsureReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.LLMSup.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.LLMSup.EnsureReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond) // a late cleanup of the first child would have landed by now
+	if _, err := os.Stat(filepath.Join(d.Cfg.RunDir(), "omlx", "cache", "kv.bin")); err != nil {
+		t.Fatalf("the replacement child's runtime files are gone: %v", err)
+	}
+}
+
+// The authenticated readiness requests never follow a redirect: the key stays with the address the daemon chose.
+// Mutation: mlxHTTP, follow redirects (default client) -> RED (the second server gets the bearer).
+func TestMLXReadinessDoesNotFollowRedirects(t *testing.T) {
+	var leaked atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			leaked.Add(1)
+		}
+	}))
+	defer other.Close()
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/steal", http.StatusTemporaryRedirect)
+	}))
+	defer first.Close()
+	if err := mlxLoadModel(context.Background(), first.URL, "a-disposable-bearer", "m"); err == nil {
+		t.Fatal("a redirected load was treated as loaded")
+	}
+	if leaked.Load() != 0 {
+		t.Fatal("the bearer key followed a redirect to another server")
+	}
+}
+
+// An unknown progress signal is judged by CPU time AND by whether the child still answers: a request that ended on its
+// cancel leaves a healthy idle child, which must not be recycled as wedged.
+// Mutation: notesProgressing, drop the answers probe (CPU alone) -> the "ended on cancel" row goes RED.
+func TestNotesProgressUnknownSignalSparesAHealthyIdleChild(t *testing.T) {
+	t.Setenv("OXSAY_FAKE_MLX_HANG_MS", "250")
+	t.Setenv("OXSAY_FAKE_MLX_HANG_AFTER", "1") // the readiness probe answers
+	t.Setenv("OXSAY_FAKE_MLX_HANG_COUNT", "1") // only the notes call is slow; the probe after it is not
+	d, _, _ := startMLXFake(t, true)
+	shortNotesCallTimeout(t)
+	keep, keepAlive := notesProgressProbe, notesAliveProbe
+	notesProgressProbe, notesAliveProbe = 400*time.Millisecond, 2*time.Second
+	t.Cleanup(func() { notesProgressProbe, notesAliveProbe = keep, keepAlive })
+	_, err := (llmChat{d: d}).Complete(context.Background(), meeting.Request{System: "s", User: "u"})
+	var slow *meeting.AnswerTimeoutError
+	if !errors.As(err, &slow) {
+		t.Fatalf("err = %v (%T); a request that ended after its caller gave up left an idle healthy child: split the chunk, do not recycle", err, err)
+	}
+	if st := d.LLMSup.Status().State; st != engine.StateReady {
+		t.Fatalf("the healthy idle child was stopped (state %s)", st)
+	}
+}
+
+// A custom MLX directory is served from where it is: its parent is the scan root and its name the served id — also
+// outside the models dir — and the directory counts as installed once it holds its config.json.
+// Mutation: mlxBackend.Args, --model-dir cfg.ModelsDir() again -> RED.
+func TestNotesMLXCustomDirectoryIsServedFromItsOwnParent(t *testing.T) {
+	dir := t.TempDir()
+	mlxPack(t, dir)
+	cfg := testCfg(t, dir)
+	mlxHost(t, dir)(cfg)
+	cfg.NotesPort = testutil.FreePort(t)
+	own := filepath.Join(dir, "elsewhere", "my-model")
+	if notesInstalled(own) {
+		t.Fatal("a missing directory is not installed")
+	}
+	if err := os.MkdirAll(own, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if notesInstalled(own) {
+		t.Fatal("a directory with no config.json is not an installed model")
+	}
+	mlxModelDir(t, own, "qwen3_5")
+	if !notesInstalled(own) {
+		t.Fatal("a model directory with its config.json must count as installed")
+	}
+	cfg.NotesModel, cfg.NotesModelEnv = own, true
+	ec := notesEngineConfig(cfg, nil, nil)
+	args := ec.Args(cfg.NotesPort)
+	if got, want := notesFlagValue(args, "--model-dir"), filepath.Dir(own); got != want {
+		t.Fatalf("--model-dir = %q, want the selected directory's parent %q", got, want)
+	}
+	if got := (mlxBackend{}).Model(config.NotesResolution{Path: own}); got != "my-model" {
+		t.Fatalf("served id = %q, want my-model", got)
+	}
+}
+
+// PUT {"path"} and the validate route take an MLX folder through the backend's own gate: config.json with a
+// model_type the catalog serves; a GGUF goes the llama path as before.
+// Mutation: notesModelPathError, drop the directory case -> RED.
+func TestNotesModelPathAcceptsAnMLXFolderByItsModelType(t *testing.T) {
+	_, mux, dir := startMLXFake(t, true)
+	good := filepath.Join(dir, "own", "good")
+	mlxModelDir(t, good, "qwen3_5")
+	bare := filepath.Join(dir, "own", "bare") // no config.json
+	if err := os.MkdirAll(bare, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	noType := filepath.Join(dir, "own", "notype")
+	mlxModelDir(t, noType, "")
+	for _, tc := range []struct {
+		name, path string
+		want       int
+	}{
+		{"a model folder", good, http.StatusOK},
+		{"a folder with no config.json", bare, http.StatusBadRequest},
+		{"a config.json with no model_type", noType, http.StatusBadRequest},
+	} {
+		body := `{"path":` + strconv.Quote(tc.path) + `}`
+		if rec := call(t, mux, http.MethodPost, "/v1/meetings/notes-model/validate", body); rec.Code != http.StatusOK {
+			t.Fatalf("%s: validate -> %d", tc.name, rec.Code)
+		} else if ok := strings.Contains(rec.Body.String(), `"ok":true`); ok != (tc.want == http.StatusOK) {
+			t.Fatalf("%s: validate answered %s", tc.name, rec.Body)
+		}
+		if rec := call(t, mux, http.MethodPut, "/v1/meetings/notes-model", body); rec.Code != tc.want {
+			t.Fatalf("%s: PUT -> %d %s, want %d", tc.name, rec.Code, rec.Body, tc.want)
+		}
+	}
+	// The catalog names a family: a folder of another one is refused.
+	old := config.NotesCatalog
+	config.NotesCatalog = append([]config.NotesModelEntry{{ID: "fam", Engine: config.NotesEngineMLX, ModelType: "llama"}}, old...)
+	t.Cleanup(func() { config.NotesCatalog = old })
+	if rec := call(t, mux, http.MethodPut, "/v1/meetings/notes-model", `{"path":`+strconv.Quote(good)+`}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("a folder whose model_type is outside the catalog's family: PUT -> %d, want 400", rec.Code)
+	}
+}
+
+// An MLX model whose pack is not installed stays refused at install until the installer can fetch the pack too.
+// Mutation: InstallNotesModel, let engine_missing pass for an MLX target -> RED.
+func TestInstallRefusesAnMLXModelWhilePackIsMissing(t *testing.T) {
+	d, _, _ := startMLXFake(t, false, func(c *config.Config) { c.NotesMLXPackDir = filepath.Join(c.Home, "no-pack") })
+	err := d.InstallNotesModel("mlx-a")
+	if err == nil || !errors.Is(err, ErrNotesInstall) || !strings.Contains(err.Error(), "not installed") {
+		t.Fatalf("InstallNotesModel(mlx-a) = %v, want a refusal that names the missing engine", err)
 	}
 }

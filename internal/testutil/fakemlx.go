@@ -22,6 +22,8 @@ package testutil
 //	OXSAY_FAKE_MLX_HANG_MS        sleep this long before answering a completion
 //	OXSAY_FAKE_MLX_HANG_AFTER=n    the first n completions of a child answer at once (the readiness probe), the
 //	                              hang starts with the next one
+//	OXSAY_FAKE_MLX_HANG_COUNT=n   with HANG_AFTER: only the next n completions hang, the ones after answer at once (a
+//	                              request that ends shortly after its caller gave up, then a healthy idle child)
 //	OXSAY_FAKE_MLX_BURN=1         spend the hang on the CPU (a slow decode) instead of sleeping (a wedge)
 //	OXSAY_FAKE_MLX_REQLOG         append-only file: "load <id>" per load request and "chat body=<raw request body>"
 //	                              per completion
@@ -104,6 +106,7 @@ func runFakeMLX(args []string) int {
 	}
 	hang := envMS("OXSAY_FAKE_MLX_HANG_MS")
 	hangAfter, _ := strconv.Atoi(os.Getenv("OXSAY_FAKE_MLX_HANG_AFTER"))
+	hangCount, _ := strconv.Atoi(os.Getenv("OXSAY_FAKE_MLX_HANG_COUNT"))
 	var served atomic.Int64
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
@@ -150,7 +153,7 @@ func runFakeMLX(args []string) int {
 			} `json:"chat_template_kwargs"`
 		}
 		_ = json.Unmarshal(body, &parsed)
-		if n := int(served.Add(1)); hang > 0 && n > hangAfter {
+		if n := int(served.Add(1)); hang > 0 && n > hangAfter && (hangCount == 0 || n <= hangAfter+hangCount) {
 			if os.Getenv("OXSAY_FAKE_MLX_BURN") == "1" {
 				for until := time.Now().Add(hang); time.Now().Before(until); {
 				}

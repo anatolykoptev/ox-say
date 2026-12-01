@@ -47,6 +47,9 @@ type NotesModelEntry struct {
 	MinMemoryGB   int    // the smallest Mac this model is offered on
 	MinMacOS      int    // the oldest macOS major version this row runs on; 0 = no row-specific floor
 	Arch          string // the one host architecture this row serves; "" = the legacy llama.cpp rule
+	// ModelType is the model family an MLX row declares: the model_type of its config.json. A user's own model
+	// directory must match one of the declared families (NotesMLXModelTypeAllowed).
+	ModelType string
 }
 
 const (
@@ -145,6 +148,27 @@ var NotesMLXPacks = []NotesMLXPack{
 		MinMacOS: 26,
 		MinMinor: 2, // the macosx_26_0 mlx wheels carry minos 26.2 (libmlx.dylib, mlx/core.so)
 	},
+}
+
+// NotesMLXModelTypeAllowed reports whether a user's own MLX directory with this config.json model_type is a family
+// the notes engine serves. The catalog's MLX rows declare the families; before any row does there is no family to
+// match against and any non-empty model_type passes (the load itself is the next check).
+func NotesMLXModelTypeAllowed(modelType string) bool {
+	if modelType == "" {
+		return false
+	}
+	declared := false
+	for i := range NotesCatalog {
+		e := &NotesCatalog[i]
+		if e.Engine != NotesEngineMLX || e.ModelType == "" {
+			continue
+		}
+		declared = true
+		if e.ModelType == modelType {
+			return true
+		}
+	}
+	return !declared
 }
 
 // NotesMLXPackFor is the pack variant this host runs: of the packs whose OS

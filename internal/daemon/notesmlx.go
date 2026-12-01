@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/anatolykoptev/ox-say/internal/config"
@@ -47,30 +49,48 @@ func (mlxBackend) Bin(cfg *config.Config) string {
 // Plan has no fit: the model is loaded whole by the server, and the context the notes ask for is fixed.
 func (mlxBackend) Plan(d *Daemon, res config.NotesResolution) notesPlan {
 	ctx := meeting.NotesContextTokens()
-	return d.finishPlan(res, notesPlan{model: res.Path, ctx: ctx, want: ctx})
+	return d.finishPlan(mlxBackend{}, res, notesPlan{model: res.Path, ctx: ctx, want: ctx})
 }
 
 // Args is `python -I -m omlx.cli serve` — isolated mode, so nothing of the user's site-packages or environment
 // reaches the server's imports. --no-cache turns the SSD KV cache off (S0-e): it would write transcript-derived
 // state to disk; the base path's removal stays as the second guard. The memory-guard mode is not set here (S0-h).
-func (mlxBackend) Args(cfg *config.Config, port int, _ notesPlan) []string {
+func (mlxBackend) Args(cfg *config.Config, port int, p notesPlan) []string {
 	return []string{
 		"-I", "-m", "omlx.cli", "serve",
 		"--headless", "--host", voxLoopbackHost, "--port", strconv.Itoa(port),
-		"--model-dir", cfg.ModelsDir(), "--base-path", notesMLXBasePath(cfg),
+		"--model-dir", notesMLXModelRoot(cfg, p.res), "--base-path", notesMLXBasePath(cfg),
 		"--log-level", "warning",
 		"--no-cache",
 	}
 }
 
-// Env: the server's bearer key (a server started without one runs open, which the start's auth check refuses),
-// offline mode and headless mode.
-func (mlxBackend) Env(_ *config.Config, key string) []string {
-	env := []string{"HF_HUB_OFFLINE=1", "OMLX_HEADLESS=1"}
-	if key != "" {
-		env = append(env, "OMLX_API_KEY="+key)
+// Env is the MLX start's pre-start step. The server's bearer key reaches it through the environment (a server started
+// without one runs open): a key that cannot be read aborts the start, no child is launched without it. The runtime
+// directory of an earlier run is removed first — a failure there aborts the start too, the files may hold meeting
+// text. Offline and headless mode come with it.
+func (mlxBackend) Env(cfg *config.Config) ([]string, error) {
+	key, err := readNotesKeyFile(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("notes: the MLX server is not started without its key: %w", err)
 	}
-	return env
+	if err := clearNotesMLXBase(cfg); err != nil {
+		return nil, fmt.Errorf("notes: cannot clear the MLX runtime directory: %w", err)
+	}
+	return []string{"HF_HUB_OFFLINE=1", "OMLX_HEADLESS=1", "OMLX_API_KEY=" + key}, nil
+}
+
+// Cleanup removes the runtime directory after the child's exit.
+func (mlxBackend) Cleanup(cfg *config.Config, logger *slog.Logger) { removeNotesMLXBase(cfg, logger) }
+
+// notesMLXModelRoot is the directory oMLX scans for models: the parent of the selected model directory, so a
+// directory outside the models dir is visible and a same-named one inside it cannot be loaded instead. The served id
+// (Model) is that directory's name.
+func notesMLXModelRoot(cfg *config.Config, res config.NotesResolution) string {
+	if res.Path == "" {
+		return cfg.ModelsDir()
+	}
+	return filepath.Dir(filepath.Clean(res.Path))
 }
 
 // Model is the id oMLX knows a model by: its directory's name under --model-dir.
@@ -103,6 +123,10 @@ func (b mlxBackend) Ready(ctx context.Context, base string, key func() (string, 
 	return mlxCheckThinkingOff(ctx, base, k, id)
 }
 
+// mlxHTTP is the authenticated requests' client: it never follows a redirect, so the key goes to the address the daemon
+// chose and nowhere a response points to.
+var mlxHTTP = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
 // mlxDo sends one authenticated request to the MLX server and returns the status and a bounded body.
 func mlxDo(ctx context.Context, method, endpoint, key string, body []byte) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
@@ -113,7 +137,7 @@ func mlxDo(ctx context.Context, method, endpoint, key string, body []byte) (int,
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := mlxHTTP.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -203,14 +227,38 @@ func (mlxBackend) OnStartFailure(*Daemon, int64) bool { return false }
 // notesMLXBasePath is the oMLX base path: settings, logs and the prompt cache the server writes.
 func notesMLXBasePath(cfg *config.Config) string { return filepath.Join(cfg.RunDir(), notesMLXBaseDir) }
 
-// clearNotesMLXBase removes the oMLX base path. A relative path is never touched (an unset home would make it
-// relative to the working directory).
+// clearNotesMLXBase removes the oMLX base path: the literal `omlx` entry of the run directory, through a handle on that
+// directory, never following a link. The run directory itself must be a real directory of this user — one swapped for
+// a symlink would make the removal land elsewhere. A missing run directory is nothing to clear.
 func clearNotesMLXBase(cfg *config.Config) error {
-	base := notesMLXBasePath(cfg)
-	if !filepath.IsAbs(base) {
+	run := cfg.RunDir()
+	if !filepath.IsAbs(run) {
 		return nil
 	}
-	return os.RemoveAll(base)
+	st, err := os.Lstat(run)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case !st.IsDir():
+		return errors.New("the run directory is not a plain directory")
+	}
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != os.Getuid() {
+		return errors.New("the run directory belongs to another user")
+	}
+	root, err := os.OpenRoot(run)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if opened, err := root.Stat("."); err != nil || !os.SameFile(st, opened) {
+		return errors.New("the run directory changed while it was opened")
+	}
+	if err := root.RemoveAll(notesMLXBaseDir); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // removeNotesMLXBase is clearNotesMLXBase after an observed child exit: a failure is logged, never silent — the
@@ -221,13 +269,14 @@ func removeNotesMLXBase(cfg *config.Config, logger *slog.Logger) {
 	}
 }
 
-// spawnedBackend is the backend and resolution of the child the daemon last planned; llama.cpp before any plan.
+// spawnedBackend is the backend and resolution of the child the daemon last planned, as the spawn decided them;
+// llama.cpp before any plan.
 func (d *Daemon) spawnedBackend() (notesBackend, config.NotesResolution) {
 	sp := d.notesSpawnRecord()
 	if !sp.set {
 		return llamaBackend{}, config.NotesResolution{}
 	}
-	return notesBackendFor(sp.res), sp.res
+	return notesBackendByName(sp.engine), sp.res
 }
 
 // notesCPUTimeProgressing is the engine-agnostic progress signal: the notes child's CPU time, read twice
@@ -254,4 +303,80 @@ func (d *Daemon) notesCPUTimeProgressing(ctx context.Context) bool {
 	}
 	after, err := notesProcessCPUTime(pid)
 	return err == nil && after > before
+}
+
+// notesAnswers reports whether the notes child answers a one-token completion within notesAliveProbe: a healthy child
+// that finished the timed-out request does, a wedged one (its decode slot never frees) does not.
+func (d *Daemon) notesAnswers(ctx context.Context, base, model string) bool {
+	key, err := d.notesKey()
+	if err != nil {
+		return false
+	}
+	body := map[string]any{
+		"max_tokens": 1, "temperature": 0,
+		"messages":             []map[string]string{{"role": "user", "content": "ok"}},
+		"chat_template_kwargs": map[string]any{"enable_thinking": false},
+	}
+	if model != "" {
+		body["model"] = model
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return false
+	}
+	pctx, cancel := context.WithTimeout(ctx, notesAliveProbe)
+	defer cancel()
+	status, _, err := mlxDo(pctx, http.MethodPost, base+"/v1/chat/completions", key, raw)
+	return err == nil && status == http.StatusOK
+}
+
+// notesMLXDirError is the static gate of a user's own MLX model folder: it holds a config.json that names a model_type
+// the notes engine serves. The sentence is the 400's reason; "" accepts. A folder with no readable config.json is not
+// a model at all and keeps the folder sentence every directory got before.
+func notesMLXDirError(path string) string {
+	raw, err := os.ReadFile(filepath.Join(path, "config.json"))
+	if err != nil {
+		return "The model path is a folder or a device, not a model file."
+	}
+	var cfg struct {
+		ModelType string `json:"model_type"`
+	}
+	if json.Unmarshal(raw, &cfg) != nil || cfg.ModelType == "" {
+		return "The model folder's config.json names no model_type."
+	}
+	if !config.NotesMLXModelTypeAllowed(cfg.ModelType) {
+		return "The notes engine does not serve this kind of model; the folder's config.json names a model_type it cannot run."
+	}
+	return ""
+}
+
+// notesMLXDirVerdict is the own-model check for an MLX folder: the static gate, then the same memory limit a GGUF
+// gets. There is no trial child — the manifest and the load are the install and the start's checks, and a start that
+// cannot load the model refuses with its reason.
+func (d *Daemon) notesMLXDirVerdict(path string) notesModelTrial {
+	var out notesModelTrial
+	if why := notesMLXDirError(path); why != "" {
+		out.Reason, out.status = why, http.StatusBadRequest
+		return out
+	}
+	var cfg struct {
+		ModelType string `json:"model_type"`
+	}
+	if raw, err := os.ReadFile(filepath.Join(path, "config.json")); err == nil {
+		_ = json.Unmarshal(raw, &cfg)
+	}
+	out.Architecture = cfg.ModelType
+	out.Bytes = mlxBackend{}.Weights(config.NotesResolution{Path: path})
+	ram := d.Cfg.HostMemoryBytes
+	switch {
+	case ram == 0:
+		out.Reason, out.status = "This Mac's memory size could not be read; the model cannot be checked.", http.StatusBadRequest
+	case out.Bytes > int64(ram*notesOwnRAMShare/10):
+		out.Reason = fmt.Sprintf("The model folder is %.1f GB; a notes model must fit in %d%% of this Mac's %d GB of memory.",
+			float64(out.Bytes)/1e9, notesOwnRAMShare*10, ram>>30)
+		out.status = http.StatusBadRequest
+	default:
+		out.OK = true
+	}
+	return out
 }

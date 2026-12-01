@@ -28,11 +28,19 @@ import (
 // /v1/meetings/notes-model: {"id":"<catalog id>"} or {"path":"/abs/x.gguf"}.
 const notesChoiceFile = "notes-model.json"
 
-// notesInstalled is the resolver's "is the file there": a regular file, like
-// the model check every other gate makes.
+// notesInstalled is the resolver's "is the model there": a regular file, like the model check every other gate
+// makes, or a model directory that holds its config.json. The directory's completeness against the catalog manifest is
+// the installer's check, not this one.
 func notesInstalled(path string) bool {
 	st, err := os.Stat(path)
-	return err == nil && st.Mode().IsRegular()
+	if err != nil {
+		return false
+	}
+	if st.IsDir() {
+		cf, err := os.Stat(filepath.Join(path, "config.json"))
+		return err == nil && cf.Mode().IsRegular()
+	}
+	return st.Mode().IsRegular()
 }
 
 // readNotesChoice loads the saved choice. Absent, unreadable, malformed JSON,
@@ -203,6 +211,8 @@ func notesModelPathError(path string) string {
 		return "There is no file at the model path."
 	case err != nil:
 		return "The model path cannot be read."
+	case st.IsDir():
+		return notesMLXDirError(path) // an MLX model folder: the backend's own gate, not the GGUF one
 	case !st.Mode().IsRegular():
 		return "The model path is a folder or a device, not a model file."
 	case !strings.EqualFold(filepath.Ext(path), ".gguf"):
