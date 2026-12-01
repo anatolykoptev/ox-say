@@ -330,53 +330,132 @@ func (d *Daemon) notesAnswers(ctx context.Context, base, model string) bool {
 	return err == nil && status == http.StatusOK
 }
 
-// notesMLXDirError is the static gate of a user's own MLX model folder: it holds a config.json that names a model_type
-// the notes engine serves. The sentence is the 400's reason; "" accepts. A folder with no readable config.json is not
-// a model at all and keeps the folder sentence every directory got before.
-func notesMLXDirError(path string) string {
-	raw, err := os.ReadFile(filepath.Join(path, "config.json"))
+// mlxConfigMaxBytes bounds the metadata files read from a user's folder: a config.json or weights index is kilobytes.
+const mlxConfigMaxBytes = 1 << 20
+
+// mlxFolderRefusal is the sentence for a folder that is not a model at all (no readable config.json): the one every
+// directory got before MLX folders were admitted.
+const mlxFolderRefusal = "The model path is a folder or a device, not a model file."
+
+// readMLXMeta reads a small metadata file of an MLX folder: a regular file (or a link to one — Hugging Face snapshot
+// folders link their files), at most mlxConfigMaxBytes. A FIFO or device is refused without being opened, so a hostile
+// folder cannot block the daemon; a larger file is refused, not read whole.
+func readMLXMeta(path string) ([]byte, error) {
+	st, err := os.Stat(path) // follows a link: what the daemon would open
 	if err != nil {
-		return "The model path is a folder or a device, not a model file."
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	if st.Size() > mlxConfigMaxBytes {
+		return nil, errors.New("too large")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, mlxConfigMaxBytes+1))
+	if err != nil || len(data) > mlxConfigMaxBytes {
+		return nil, errors.New("too large")
+	}
+	return data, nil
+}
+
+// mlxFolder is what the admission gate learned about a user's MLX folder, parsed once.
+type mlxFolder struct {
+	ModelType string
+	Weights   int // regular *.safetensors files
+}
+
+// inspectMLXFolder reads the folder's config.json and weights: a model_type the notes engine serves, at least one
+// weights file, and — when model.safetensors.index.json lists shards — every listed shard. The sentence is the 400's
+// reason; "" accepts. A folder with no usable config.json keeps the folder sentence every directory got before.
+func inspectMLXFolder(path string) (mlxFolder, string) {
+	var out mlxFolder
+	raw, err := readMLXMeta(filepath.Join(path, "config.json"))
+	if err != nil {
+		return out, mlxFolderRefusal
 	}
 	var cfg struct {
 		ModelType string `json:"model_type"`
 	}
 	if json.Unmarshal(raw, &cfg) != nil || cfg.ModelType == "" {
-		return "The model folder's config.json names no model_type."
+		return out, "The model folder's config.json names no model_type."
 	}
+	out.ModelType = cfg.ModelType
 	if !config.NotesMLXModelTypeAllowed(cfg.ModelType) {
-		return "The notes engine does not serve this kind of model; the folder's config.json names a model_type it cannot run."
+		return out, "The notes engine does not serve this kind of model; the folder's config.json names a model_type it cannot run."
 	}
-	return ""
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return out, "The model folder cannot be read."
+	}
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".safetensors") {
+			continue
+		}
+		if st, err := os.Stat(filepath.Join(path, e.Name())); err == nil && st.Mode().IsRegular() {
+			out.Weights++
+		}
+	}
+	if out.Weights == 0 {
+		return out, "The model folder has no .safetensors weights."
+	}
+	if idx, err := readMLXMeta(filepath.Join(path, "model.safetensors.index.json")); err == nil {
+		var index struct {
+			WeightMap map[string]string `json:"weight_map"`
+		}
+		if json.Unmarshal(idx, &index) == nil {
+			for _, shard := range index.WeightMap {
+				if shard != filepath.Base(shard) || shard == "." || shard == ".." {
+					return out, "The model folder's weights index names a file outside the folder."
+				}
+				if st, err := os.Stat(filepath.Join(path, shard)); err != nil || !st.Mode().IsRegular() {
+					return out, "The model folder is missing weight files its index lists."
+				}
+			}
+		}
+	}
+	return out, ""
 }
 
-// notesMLXDirVerdict is the own-model check for an MLX folder: the static gate, then the same memory limit a GGUF
-// gets. There is no trial child — the manifest and the load are the install and the start's checks, and a start that
-// cannot load the model refuses with its reason.
+// notesMLXDirError is the static gate of a user's own MLX model folder (inspectMLXFolder's sentence; "" accepts).
+func notesMLXDirError(path string) string {
+	_, why := inspectMLXFolder(path)
+	return why
+}
+
+// notesMLXDirVerdict is the own-model check for an MLX folder, run before the PUT saves the choice and stops the
+// running engine: the folder's own gate (config.json, family, weights), the MLX backend's host gate (Apple Silicon,
+// macOS floor, the engine pack installed — NotesBlock's verdicts, with the folder as the resolved model) and the same
+// memory limit a GGUF gets. There is no trial child — the manifest and the load are the install and the start's
+// checks, and a start that cannot load the model refuses with its reason. A refusal changes nothing.
 func (d *Daemon) notesMLXDirVerdict(path string) notesModelTrial {
 	var out notesModelTrial
-	if why := notesMLXDirError(path); why != "" {
+	refuse := func(why string) notesModelTrial {
 		out.Reason, out.status = why, http.StatusBadRequest
 		return out
 	}
-	var cfg struct {
-		ModelType string `json:"model_type"`
+	folder, why := inspectMLXFolder(path)
+	if why != "" {
+		return refuse(why)
 	}
-	if raw, err := os.ReadFile(filepath.Join(path, "config.json")); err == nil {
-		_ = json.Unmarshal(raw, &cfg)
+	out.Architecture = folder.ModelType
+	res := config.NotesResolution{Source: config.NotesSourceSaved, ID: config.NotesCustomID, Path: path, Installed: true, Host: d.Cfg.NotesHost()}
+	if code, reason := d.Cfg.NotesBlock(res); notesUnsupportedHostCode(code) || code == config.NotesReasonEngineMissing {
+		return refuse(reason)
 	}
-	out.Architecture = cfg.ModelType
-	out.Bytes = mlxBackend{}.Weights(config.NotesResolution{Path: path})
+	out.Bytes = mlxBackend{}.Weights(res)
 	ram := d.Cfg.HostMemoryBytes
 	switch {
 	case ram == 0:
-		out.Reason, out.status = "This Mac's memory size could not be read; the model cannot be checked.", http.StatusBadRequest
+		return refuse("This Mac's memory size could not be read; the model cannot be checked.")
 	case out.Bytes > int64(ram*notesOwnRAMShare/10):
-		out.Reason = fmt.Sprintf("The model folder is %.1f GB; a notes model must fit in %d%% of this Mac's %d GB of memory.",
-			float64(out.Bytes)/1e9, notesOwnRAMShare*10, ram>>30)
-		out.status = http.StatusBadRequest
-	default:
-		out.OK = true
+		return refuse(fmt.Sprintf("The model folder is %.1f GB; a notes model must fit in %d%% of this Mac's %d GB of memory.",
+			float64(out.Bytes)/1e9, notesOwnRAMShare*10, ram>>30))
 	}
+	out.OK = true
 	return out
 }

@@ -172,7 +172,7 @@ func (d *Daemon) notesModelChoices() []notesModelChoice {
 	out := make([]notesModelChoice, 0, len(config.NotesCatalog))
 	for i := range config.NotesCatalog {
 		e := &config.NotesCatalog[i]
-		_, installed := fileSize(e.Path(d.Cfg.ModelsDir()))
+		installed := notesInstalled(e.Path(d.Cfg.ModelsDir())) // the resolver's predicate: a file, or a model folder
 		out = append(out, notesModelChoice{
 			ID: e.ID, Name: e.Name, Kind: e.Kind, Bytes: e.TotalBytes(),
 			Installed: installed,

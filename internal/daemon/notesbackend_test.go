@@ -7,6 +7,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -777,5 +779,128 @@ func TestInstallRefusesAnMLXModelWhilePackIsMissing(t *testing.T) {
 	err := d.InstallNotesModel("mlx-a")
 	if err == nil || !errors.Is(err, ErrNotesInstall) || !strings.Contains(err.Error(), "not installed") {
 		t.Fatalf("InstallNotesModel(mlx-a) = %v, want a refusal that names the missing engine", err)
+	}
+}
+
+// ---- re-review of round 1 ----
+
+// A folder whose weights are missing, or whose index lists shards that are not there, is refused before the PUT saves
+// it and stops the running engine; the engine and the saved choice stay as they were.
+// Mutation: inspectMLXFolder, drop the weights and shard checks -> RED (the PUT answers 200 and stops the engine).
+func TestNotesMLXFolderVerdictNeedsUsableWeights(t *testing.T) {
+	d, mux, dir := startMLXFake(t, true)
+	if _, err := d.LLMSup.EnsureReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	noWeights := filepath.Join(dir, "own", "noweights")
+	mlxModelDir(t, noWeights, "qwen3_5")
+	if err := os.Remove(filepath.Join(noWeights, "model.safetensors")); err != nil {
+		t.Fatal(err)
+	}
+	shards := filepath.Join(dir, "own", "shards")
+	mlxModelDir(t, shards, "qwen3_5")
+	if err := os.WriteFile(filepath.Join(shards, "model.safetensors.index.json"),
+		[]byte(`{"weight_map":{"a":"model.safetensors","b":"model-00002-of-00002.safetensors"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{"no weights": noWeights, "a listed shard is missing": shards} {
+		rec := call(t, mux, http.MethodPut, "/v1/meetings/notes-model", `{"path":`+strconv.Quote(path)+`}`)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: PUT -> %d %s, want 400 and nothing changed", name, rec.Code, rec.Body)
+		}
+		if st := d.LLMSup.Status().State; st != engine.StateReady {
+			t.Fatalf("%s: the refused folder stopped the running engine (state %s)", name, st)
+		}
+		if ch := readNotesChoice(d.Cfg.Home); ch == nil || ch.ID != "mlx-a" {
+			t.Fatalf("%s: the saved choice changed to %+v", name, ch)
+		}
+	}
+	// Every listed shard present: accepted.
+	if err := os.WriteFile(filepath.Join(shards, "model-00002-of-00002.safetensors"), make([]byte, 8), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rec := call(t, mux, http.MethodPost, "/v1/meetings/notes-model/validate", `{"path":`+strconv.Quote(shards)+`}`); !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("a folder with all its shards was refused: %s", rec.Body)
+	}
+}
+
+// The MLX host gate (Apple Silicon, macOS floor, the engine pack installed) applies to a folder before it is saved.
+// Mutation: notesMLXDirVerdict, skip the NotesBlock host gate -> RED.
+func TestNotesMLXFolderVerdictAppliesTheHostGate(t *testing.T) {
+	for name, edit := range map[string]func(*config.Config){
+		"the engine pack is not installed": func(c *config.Config) { c.NotesMLXPackDir = filepath.Join(c.Home, "no-pack") },
+		"an Intel Mac":                     func(c *config.Config) { c.HostArch = "amd64" },
+		"macOS 14":                         func(c *config.Config) { c.HostMacOSMajor, c.HostMacOSMinor = 14, 0 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, mux, dir := startMLXFake(t, true, edit)
+			folder := filepath.Join(dir, "own", "m")
+			mlxModelDir(t, folder, "qwen3_5")
+			body := `{"path":` + strconv.Quote(folder) + `}`
+			if rec := call(t, mux, http.MethodPut, "/v1/meetings/notes-model", body); rec.Code != http.StatusBadRequest {
+				t.Fatalf("PUT -> %d %s; a folder this Mac cannot run must be refused", rec.Code, rec.Body)
+			}
+			if ch := readNotesChoice(d.Cfg.Home); ch == nil || ch.ID != "mlx-a" {
+				t.Fatalf("the refused folder changed the saved choice to %+v", ch)
+			}
+		})
+	}
+}
+
+// config.json is read only when it is a bounded regular file: a FIFO cannot block the validation, and a huge file is
+// refused instead of read whole.
+// Mutation: readMLXMeta, os.ReadFile(path) again -> RED (the FIFO blocks; the check times out).
+func TestNotesMLXFolderMetadataIsReadBounded(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "fifo")
+	mlxModelDir(t, fifo, "qwen3_5")
+	if err := os.Remove(filepath.Join(fifo, "config.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(fifo, "config.json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	huge := filepath.Join(dir, "huge")
+	mlxModelDir(t, huge, "qwen3_5")
+	if err := os.WriteFile(filepath.Join(huge, "config.json"), append([]byte(`{"model_type":"qwen3_5"}`), make([]byte, 2<<20)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, folder := range map[string]string{"a FIFO": fifo, "a 2 MiB file": huge} {
+		got := make(chan string, 1)
+		go func() { got <- notesMLXDirError(folder) }()
+		select {
+		case why := <-got:
+			if why == "" {
+				t.Fatalf("%s as config.json was accepted", name)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s as config.json blocked the validation", name)
+		}
+	}
+}
+
+// The GET's per-choice installed flag is the resolver's predicate: an installed MLX folder is installed there too.
+// Mutation: notesModelChoices, fileSize again -> RED.
+func TestNotesModelChoicesReportAnInstalledMLXFolder(t *testing.T) {
+	_, mux, _ := startMLXFake(t, true)
+	rec := call(t, mux, http.MethodGet, "/v1/meetings/notes-model", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET -> %d", rec.Code)
+	}
+	var got notesModelGet
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, c := range got.Choices {
+		if c.ID == "mlx-a" {
+			found = true
+			if !c.Installed {
+				t.Fatal("the choice mlx-a is installed (its folder holds config.json) but the GET says it is not")
+			}
+		}
+	}
+	if !found || !got.Installed {
+		t.Fatalf("choice found=%v, resolved installed=%v", found, got.Installed)
 	}
 }
