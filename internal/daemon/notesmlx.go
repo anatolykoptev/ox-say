@@ -51,15 +51,15 @@ func (mlxBackend) Plan(d *Daemon, res config.NotesResolution) notesPlan {
 }
 
 // Args is `python -I -m omlx.cli serve` — isolated mode, so nothing of the user's site-packages or environment
-// reaches the server's imports. The SSD prompt cache and the memory-guard mode are not set here: their flags are
-// confirmed against the pinned build by the engine spike (S0-e, S0-h); the base path's removal is what keeps cached
-// meeting text off the disk meanwhile.
+// reaches the server's imports. --no-cache turns the SSD KV cache off (S0-e): it would write transcript-derived
+// state to disk; the base path's removal stays as the second guard. The memory-guard mode is not set here (S0-h).
 func (mlxBackend) Args(cfg *config.Config, port int, _ notesPlan) []string {
 	return []string{
 		"-I", "-m", "omlx.cli", "serve",
 		"--headless", "--host", voxLoopbackHost, "--port", strconv.Itoa(port),
 		"--model-dir", cfg.ModelsDir(), "--base-path", notesMLXBasePath(cfg),
 		"--log-level", "warning",
+		"--no-cache",
 	}
 }
 

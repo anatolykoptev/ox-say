@@ -164,7 +164,7 @@ func TestNotesBackendMLXKeyIsInTheEnvNeverTheArgv(t *testing.T) {
 			t.Fatalf("the key is in the MLX argv (element %d, after %q)", i, args[max(i-1, 0)]) // never the value itself
 		}
 	}
-	for _, want := range []string{"serve", "--headless", "--model-dir", "--base-path", "--port"} {
+	for _, want := range []string{"serve", "--headless", "--model-dir", "--base-path", "--port", "--no-cache"} {
 		if !slices.Contains(args, want) {
 			t.Fatalf("the MLX argv %v lacks %s", args, want)
 		}
