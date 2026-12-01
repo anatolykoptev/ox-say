@@ -52,7 +52,8 @@ mlx_apply_patches() {
     [ "${#MLX_PATCH_FILES[@]}" -gt 0 ] || return 0
     before="$logs/patch-leftovers-before-$tag.txt"
     after="$logs/patch-leftovers-after-$tag.txt"
-    find "$site" -type f \( -name '*.rej' -o -name '*.orig' \) -print | LC_ALL=C sort > "$before"
+    # Called from an `||` list, so errexit is off in here: every step checks its own status.
+    mlx_leftovers "$site" > "$before" || { echo "engine/mlx: cannot scan $site for reject files" >&2; return 1; }
     for ((i = 0; i < ${#MLX_PATCH_FILES[@]}; i++)); do
         p=${MLX_PATCH_FILES[$i]}
         name=$(basename "$p")
@@ -68,8 +69,8 @@ mlx_apply_patches() {
             echo "engine/mlx: patch $name failed" >&2
             return 1
         fi
-        find "$site" -type f \( -name '*.rej' -o -name '*.orig' \) -print | LC_ALL=C sort > "$after"
-        leftovers=$(comm -13 "$before" "$after")
+        mlx_leftovers "$site" > "$after" || { echo "engine/mlx: cannot scan $site for reject files" >&2; return 1; }
+        leftovers=$(comm -13 "$before" "$after") || { echo "engine/mlx: cannot compare reject-file scans" >&2; return 1; }
         if [ -n "$leftovers" ]; then
             printf '%s\n' "$leftovers" >&2
             echo "engine/mlx: patch $name left a reject or backup file" >&2
@@ -83,9 +84,16 @@ mlx_apply_patches() {
             d=$(dirname "$f")
             stem=$(basename "$f")
             stem=${stem%.py}
-            rm -f "$site/$d/__pycache__/$stem".*.pyc
+            rm -f "$site/$d/__pycache__/$stem".*.pyc || { echo "engine/mlx: cannot drop the cache of $f" >&2; return 1; }
         done <<< "$touched"
     done
+}
+
+# mlx_leftovers <dir>: the sorted reject and backup files under <dir>; fails when the scan fails.
+mlx_leftovers() {
+    local list
+    list=$(find "$1" -type f \( -name '*.rej' -o -name '*.orig' \) -print) || return 1
+    [ -z "$list" ] || printf '%s\n' "$list" | LC_ALL=C sort
 }
 
 # The oMLX wheel, the same for both variants: cp311, macosx_15_0 (the floor), universal2.
