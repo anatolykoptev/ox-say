@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -256,7 +257,7 @@ func TestGleanDedupFailureWarnNamesTheCheck(t *testing.T) {
 				t.Fatalf("details %q err %v, want the glean line kept", n.Details, err)
 			}
 			out := logs.String()
-			if !strings.Contains(out, `"error_class":"`+tc.class+`"`) || !strings.Contains(out, `"items":1`) || !strings.Contains(out, `"answer_bytes":`) {
+			if !strings.Contains(out, `"error_class":"`+tc.class+`"`) || !strings.Contains(out, `"items":1`) || !strings.Contains(out, fmt.Sprintf(`"answer_bytes":%d}`, len(tc.reply))) {
 				t.Fatalf("WARN = %s, want error_class %s, items and answer_bytes", out, tc.class)
 			}
 			if strings.Contains(out, "SECRET-ANSWER-TEXT") || strings.Contains(out, "Hiring for the team") {
