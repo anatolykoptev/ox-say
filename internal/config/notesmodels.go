@@ -410,10 +410,14 @@ func NotesEngineOf(r NotesResolution) string {
 	return NotesEngineMLX
 }
 
-// notesFits reports whether this Mac's memory runs the entry; an unknown size
-// (0) never blocks, the same convention as the other memory gates.
+// notesFits reports whether this Mac's memory runs the entry in an automatic pick. An unknown size (0) is treated as
+// the smallest Mac any catalog model is offered on (NotesMinMemoryGB): a 16 GB Mac whose memory read failed must never
+// be handed a 17 GB model. An explicit choice (an id, a pin, a saved pick) does not go through here.
 func notesFits(e *NotesModelEntry, hostMem uint64) bool {
-	return hostMem == 0 || hostMem >= uint64(e.MinMemoryGB)*bytesPerGB
+	if hostMem == 0 {
+		hostMem = NotesMinMemoryGB * bytesPerGB
+	}
+	return hostMem >= uint64(e.MinMemoryGB)*bytesPerGB
 }
 
 func notesNormalizedArch(arch string) string {

@@ -455,11 +455,11 @@ func TestResolveNotesModelHonoursTheMemoryFloor(t *testing.T) {
 	if got.ID != "small" {
 		t.Fatalf("8 GB Mac resolved to %q, want the compact fallback", got.ID)
 	}
-	// Unknown memory blocks nothing (0 = cannot tell).
+	// Unknown memory (0 = cannot tell) counts as the smallest Mac: never the 24 GB model.
 	in.Host.HostMem = 0
 	got = ResolveNotesModel(in)
-	if got.ID != "big" {
-		t.Fatalf("unknown memory resolved to %q, want the standard model", got.ID)
+	if got.ID != "small" {
+		t.Fatalf("unknown memory resolved to %q, want the compact model (the lowest tier)", got.ID)
 	}
 }
 
@@ -468,11 +468,11 @@ func TestResolveNotesModelHonoursTheMemoryFloor(t *testing.T) {
 func TestResolveNotesModelDropsAnUnknownSavedID(t *testing.T) {
 	got := ResolveNotesModel(NotesResolveInput{
 		Choice:    &NotesChoice{ID: "no-such-model"},
-		ModelsDir: "/m", Host: notesHost(32, "arm64", 15, true), Catalog: NotesCatalog,
+		ModelsDir: "/m", Host: notesHost(0, "arm64", 15, true), Catalog: NotesCatalog,
 		Installed: func(string) bool { return false },
 	})
-	if got.Source != NotesSourceAutomatic || got.ID != "qwen3.5-9b" {
-		t.Fatalf("an unknown saved id resolved to %+v, want the automatic 9B", got)
+	if got.Source != NotesSourceAutomatic || got.ID != "qwen3.5-4b" {
+		t.Fatalf("an unknown saved id resolved to %+v, want the automatic pick of an unknown-memory Mac (the 4B)", got)
 	}
 }
 
@@ -830,6 +830,31 @@ func TestNotesCatalogPerHost(t *testing.T) {
 			}
 			if code, reason := cfg.NotesBlock(got); code != tc.code {
 				t.Fatalf("NotesBlock = %q (%s), want %q", code, reason, tc.code)
+			}
+		})
+	}
+}
+
+// A Mac whose memory could not be read is treated as the smallest one the catalog serves: it must never be handed the
+// 36 GB Inkling row (a 16 GB Mac would get a 17 GB model) nor the 24 GB 9B. The block reason must not claim a fit either:
+// it stays the model_missing of the low-tier row.
+// Mutation: notesFits, return true for hostMem == 0 again -> RED (arm64 resolves to the Inkling row).
+func TestNotesUnknownMemoryNeverPicksALargeModel(t *testing.T) {
+	cfg := &Config{NotesBin: writeFakeExe(t, filepath.Join(t.TempDir(), "ox-llm")), NotesMLXPackDir: filepath.Join(t.TempDir(), "pack")}
+	if err := os.MkdirAll(filepath.Dir(cfg.NotesMLXPython()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.NotesMLXPython(), []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, arch := range []string{"arm64", "x86_64"} {
+		t.Run(arch, func(t *testing.T) {
+			got := ResolveNotesModel(NotesResolveInput{ModelsDir: "/models", Host: notesHost(0, arch, 15, arch == "arm64"), Catalog: NotesCatalog, Installed: notesHave()})
+			if got.ID != "qwen3.5-4b" || got.Entry == nil || got.Entry.MinMemoryGB > NotesMinMemoryGB {
+				t.Fatalf("unknown memory on %s resolved to %s, want the 16 GB row qwen3.5-4b", arch, got.ID)
+			}
+			if code, reason := cfg.NotesBlock(got); code != NotesReasonModelMissing || strings.Contains(reason, "Inkling") {
+				t.Fatalf("NotesBlock = %q (%s), want model_missing for the low-tier row", code, reason)
 			}
 		})
 	}
