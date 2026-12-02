@@ -125,3 +125,18 @@ func TestHTTPChatWarningDecidesBeforeTheBody(t *testing.T) {
 		t.Fatalf("a warned 200 with a stalled body = %v, want ErrUnenforcedSchema", err)
 	}
 }
+
+// Mutation: chat.go Complete, return errors.New("x") instead of ErrUnreadableAnswer -> this test fails.
+func TestCompleteNamesAnUnreadableAnswer(t *testing.T) {
+	for _, body := range []string{`not json at all`, `{"choices":[]}`, `{}`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}))
+		c := HTTPChat{BaseURL: srv.URL}
+		_, err := c.Complete(context.Background(), Request{})
+		srv.Close()
+		if !errors.Is(err, ErrUnreadableAnswer) {
+			t.Fatalf("body %s: err = %v, want ErrUnreadableAnswer", body, err)
+		}
+	}
+}
