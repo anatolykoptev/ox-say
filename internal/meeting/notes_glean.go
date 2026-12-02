@@ -3,6 +3,7 @@ package meeting
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -204,8 +205,10 @@ func gleanDedupSchema(m int) map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{"keep": map[string]any{
-			"type":        "array",
-			"items":       map[string]any{"type": "integer"},
+			"type": "array",
+			// The indices are 1..m: a grammar that honours minimum/maximum cannot emit the 0, negative or
+			// out-of-range ids the parser would refuse.
+			"items":       map[string]any{"type": "integer", "minimum": 1, "maximum": m},
 			"maxItems":    m,
 			"uniqueItems": true,
 		}},
@@ -256,39 +259,82 @@ func gleanDedupUser(a, b []gleanDedupItem) string {
 	return out.String()
 }
 
+// gleanDedupError is a dedup answer the parser refused. Reason names the check that failed (a fixed token, safe to log:
+// it never carries any of the answer's text).
+type gleanDedupError struct{ Reason string }
+
+func (e *gleanDedupError) Error() string { return "meeting: glean dedup answer rejected: " + e.Reason }
+
+func dedupErr(reason string) error { return &gleanDedupError{reason} }
+
+// dedupDecodeReason names a JSON decoder failure without quoting the input.
+func dedupDecodeReason(err error) string {
+	var syn *json.SyntaxError
+	var typ *json.UnmarshalTypeError
+	switch {
+	case errors.Is(err, io.EOF):
+		return "empty"
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return "cut_off"
+	case errors.As(err, &syn):
+		return "malformed"
+	case errors.As(err, &typ):
+		return "wrong_type"
+	}
+	return "unreadable"
+}
+
 // parseGleanDedupAnswer accepts only the schema's object with every index in 1..m and unique. The grammar should already
 // enforce the shape, but an unenforced or buggy server leaves JSON text rather than a schema-shaped answer, and a
 // malformed list (the eval saw -1..-94 and 0..16 for 17 items) cannot be trusted to name the items to keep: it is an
-// error, and the caller keeps every glean item.
+// error, and the caller keeps every glean item. A repeated "keep" key is refused too: encoding/json would take the
+// last array, so {"keep":[1],"keep":[]} would drop every candidate. The error is a *gleanDedupError whose Reason says
+// which check failed.
 func parseGleanDedupAnswer(raw string, m int) ([]int, error) {
-	var a struct {
-		Keep *[]int `json:"keep"`
-	}
 	dec := json.NewDecoder(strings.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&a); err != nil {
-		return nil, err
+	if tok, err := dec.Token(); err != nil {
+		return nil, dedupErr(dedupDecodeReason(err))
+	} else if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return nil, dedupErr("not_object")
 	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		if err == nil {
-			return nil, fmt.Errorf("meeting: glean dedup answer has trailing JSON")
+	var keep []int
+	seenKeep := false
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, dedupErr(dedupDecodeReason(err))
 		}
-		return nil, err
+		if tok != "keep" {
+			return nil, dedupErr("unknown_field")
+		}
+		if seenKeep {
+			return nil, dedupErr("repeated_keep")
+		}
+		seenKeep = true
+		if err := dec.Decode(&keep); err != nil {
+			return nil, dedupErr(dedupDecodeReason(err))
+		}
 	}
-	if a.Keep == nil {
-		return nil, fmt.Errorf("meeting: glean dedup answer has no keep array")
+	if _, err := dec.Token(); err != nil { // the closing brace
+		return nil, dedupErr(dedupDecodeReason(err))
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, dedupErr("trailing_json")
+	}
+	if keep == nil {
+		return nil, dedupErr("no_keep")
 	}
 	seen := map[int]bool{}
-	for _, n := range *a.Keep {
+	for _, n := range keep {
 		if n < 1 || n > m {
-			return nil, fmt.Errorf("meeting: glean dedup answer has index %d outside 1..%d", n, m)
+			return nil, dedupErr("index_out_of_range")
 		}
 		if seen[n] {
-			return nil, fmt.Errorf("meeting: glean dedup answer repeats index %d", n)
+			return nil, dedupErr("repeated_index")
 		}
 		seen[n] = true
 	}
-	return *a.Keep, nil
+	return keep, nil
 }
 
 // keepOnly is the glean answer filtered to the 1-based flattened indices the dedup call kept. The original order stays;
@@ -328,13 +374,16 @@ func (c Composer) gleanDedup(ctx context.Context, first, more chunkAnswer) chunk
 	if len(items) == 0 {
 		return more
 	}
-	fallback := func(err error) chunkAnswer {
-		c.logf("notes: the glean dedup call failed, keeping every glean item", slog.String("error_class", errClass(err)))
+	// The WARN carries the failed check (error_class), the candidate count and the answer's size: enough to tell a
+	// cut-off answer from a malformed list, never the transcript or the answer's text.
+	fallback := func(err error, answerBytes int) chunkAnswer {
+		c.logf("notes: the glean dedup call failed, keeping every glean item",
+			slog.String("error_class", errClass(err)), slog.Int("items", len(items)), slog.Int("answer_bytes", answerBytes))
 		return more
 	}
 	if c.Before != nil {
 		if err := c.Before(ctx); err != nil {
-			return fallback(err)
+			return fallback(err, 0)
 		}
 	}
 	raw, err := c.call(ctx, Request{
@@ -348,7 +397,7 @@ func (c Composer) gleanDedup(ctx context.Context, first, more chunkAnswer) chunk
 		keep, err = parseGleanDedupAnswer(raw, len(items))
 	}
 	if err != nil {
-		return fallback(err)
+		return fallback(err, len(raw))
 	}
 	return more.keepOnly(keep)
 }

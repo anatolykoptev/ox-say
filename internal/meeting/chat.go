@@ -38,6 +38,9 @@ var ErrTruncated = errors.New("meeting: the model's answer hit the token limit")
 
 // ErrUnenforcedSchema: the server answered a json_schema request without
 // enforcing the schema, so the answer is untrusted text, not structured output.
+// ErrUnreadableAnswer: the server answered 200 with a body that is not a chat completion the daemon can read.
+var ErrUnreadableAnswer = errors.New("meeting: notes model sent an answer the daemon cannot read")
+
 var ErrUnenforcedSchema = errors.New("meeting: the notes model did not enforce the response schema")
 
 // StatusError: the model server answered with a status other than 200. Detail
@@ -214,7 +217,7 @@ func (h HTTPChat) Complete(ctx context.Context, r Request) (string, error) {
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(data, &out); err != nil || len(out.Choices) == 0 {
-		return "", fmt.Errorf("meeting: notes model sent an answer the daemon cannot read")
+		return "", ErrUnreadableAnswer
 	}
 	if out.Choices[0].FinishReason == "length" {
 		return out.Choices[0].Message.Content, ErrTruncated

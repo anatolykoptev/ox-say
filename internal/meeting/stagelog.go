@@ -215,6 +215,14 @@ func errClass(err error) string {
 		return "memory_pressure"
 	case errors.Is(err, ErrUnenforcedSchema):
 		return "unenforced_schema"
+	case errors.Is(err, ErrTruncated):
+		return "truncated" // finish_reason length: the answer hit the token cap
+	case errors.Is(err, ErrUnreadableAnswer):
+		return "unreadable_answer"
+	}
+	var dedup *gleanDedupError
+	if errors.As(err, &dedup) {
+		return "glean_dedup_" + dedup.Reason
 	}
 	var down *EngineDownError
 	if errors.As(err, &down) && down.Reason != "" {

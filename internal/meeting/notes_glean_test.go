@@ -1,9 +1,11 @@
 package meeting
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 )
@@ -199,6 +201,66 @@ func TestParseGleanDedupAnswerRefusesAMalformedList(t *testing.T) {
 	}
 	if got, err := parseGleanDedupAnswer(`{"keep":[]}`, 3); err != nil || len(got) != 0 {
 		t.Errorf("an empty keep list (drop everything) is valid: %v %v", got, err)
+	}
+}
+
+// A repeated keep key is refused: encoding/json would take the last one and silently drop every candidate (#715 item 4).
+// Mutation: notes_glean.go parseGleanDedupAnswer, delete the `repeated_keep` branch -> RED.
+func TestParseGleanDedupAnswerRefusesARepeatedKeepKey(t *testing.T) {
+	_, err := parseGleanDedupAnswer(`{"keep":[1],"keep":[]}`, 3)
+	var de *gleanDedupError
+	if !errors.As(err, &de) || de.Reason != "repeated_keep" {
+		t.Fatalf("err = %v, want reason repeated_keep", err)
+	}
+}
+
+// The schema bounds every index to 1..m, so a grammar that honours it cannot emit what the parser refuses.
+// Mutation: notes_glean.go gleanDedupSchema, drop minimum/maximum from the items -> RED.
+func TestGleanDedupSchemaBoundsTheIndices(t *testing.T) {
+	keep := gleanDedupSchema(7)["properties"].(map[string]any)["keep"].(map[string]any)
+	item := keep["items"].(map[string]any)
+	if item["minimum"] != 1 || item["maximum"] != 7 || keep["maxItems"] != 7 {
+		t.Fatalf("keep schema = %v, want items 1..7 and maxItems 7", keep)
+	}
+}
+
+// Every refusal says which check failed, and the WARN of a failed dedup call names it without quoting the answer.
+// Mutation: stagelog.go errClass, delete the *gleanDedupError case -> RED (the class falls back to gleanDedupError).
+func TestGleanDedupFailureWarnNamesTheCheck(t *testing.T) {
+	glean := mustJSON(t, chunkAnswer{Points: []Point{{Text: "Hiring for the team waits until the budget for the next quarter is signed off by the board", Status: "open"}}})
+	for name, tc := range map[string]struct {
+		reply string
+		err   error
+		class string
+	}{
+		"cut off":      {`{"keep":[1,`, nil, "glean_dedup_cut_off"},
+		"empty":        {``, nil, "glean_dedup_empty"},
+		"malformed":    {`SECRET-ANSWER-TEXT`, nil, "glean_dedup_malformed"},
+		"out of range": {`{"keep":[7]}`, nil, "glean_dedup_index_out_of_range"},
+		"zero":         {`{"keep":[0]}`, nil, "glean_dedup_index_out_of_range"},
+		"repeat index": {`{"keep":[1,1]}`, nil, "glean_dedup_repeated_index"},
+		"repeat key":   {`{"keep":[1],"keep":[]}`, nil, "glean_dedup_repeated_keep"},
+		"no keep":      {`{}`, nil, "glean_dedup_no_keep"},
+		"extra field":  {`{"keep":[1],"x":2}`, nil, "glean_dedup_unknown_field"},
+		"trailing":     {`{"keep":[1]} {}`, nil, "glean_dedup_trailing_json"},
+		"truncated":    {"", ErrTruncated, "truncated"},
+		"unreadable":   {"", ErrUnreadableAnswer, "unreadable_answer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeChat{replies: []string{chunkOnlyAnswer(t), glean, tc.reply}, errs: []error{nil, nil, tc.err}}
+			var logs bytes.Buffer
+			n, err := (Composer{Chat: f, Log: slog.New(slog.NewJSONHandler(&logs, nil))}).Compose(context.Background(), gleanTranscript, Labels{Me: "Me", Them: "Them"}, "en")
+			if err != nil || len(n.Details) != 1 {
+				t.Fatalf("details %q err %v, want the glean line kept", n.Details, err)
+			}
+			out := logs.String()
+			if !strings.Contains(out, `"error_class":"`+tc.class+`"`) || !strings.Contains(out, `"items":1`) || !strings.Contains(out, `"answer_bytes":`) {
+				t.Fatalf("WARN = %s, want error_class %s, items and answer_bytes", out, tc.class)
+			}
+			if strings.Contains(out, "SECRET-ANSWER-TEXT") || strings.Contains(out, "Hiring for the team") {
+				t.Fatalf("WARN quotes the answer or the transcript: %s", out)
+			}
+		})
 	}
 }
 

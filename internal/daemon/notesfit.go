@@ -75,10 +75,11 @@ const (
 )
 
 // notesGPUWired reports the Metal wired limit and the bytes already
-// allocated system-wide for the ox-llm binary at bin, in bytes. On Darwin
-// the limit is iogpu.wired_limit_mb when set, else the Metal total ox-llm
-// --list-devices prints (read in the background, retried at a spawn while it
-// is unknown); the used figure is the IOAccelerator "Alloc system memory"
+// allocated system-wide, in bytes; src is how the notes engine in use reads
+// Metal's total (ox-llm --list-devices, or the MLX pack's Python on an MLX
+// install, which has no ox-llm). On Darwin the limit is iogpu.wired_limit_mb
+// when set, else that total (read in the background, retried at a spawn while
+// it is unknown); the used figure is the IOAccelerator "Alloc system memory"
 // from ioreg (notesfit_probe.go). It reports (0,0) elsewhere — and tests
 // replace it. A zero limit means unknown: llama.cpp then fits with its
 // default margin and /status says "unchecked".
@@ -197,7 +198,7 @@ func (d *Daemon) llamaSpawnPlan(res config.NotesResolution) notesPlan {
 		return d.finishPlan(llamaBackend{}, res, p) // CPU decode decides nothing; a missing model fails as before
 	}
 	esc := d.fitEscalation(res)
-	limit, used := notesGPUWired(notesBinPath(d.Cfg))
+	limit, used := notesGPUWired(llamaBackend{}.MetalSource(d.Cfg))
 	known := limit > 0
 	target := notesFitTargetMiB(limit, used)
 	if esc > 0 {
@@ -440,7 +441,7 @@ func (d *Daemon) notesTrialPlan(path string) notesPlan {
 	if !d.Cfg.UnifiedMemory() {
 		return p
 	}
-	p.fitMiB = notesFitTargetMiB(notesGPUWired(notesBinPath(d.Cfg)))
+	p.fitMiB = notesFitTargetMiB(notesGPUWired(llamaBackend{}.MetalSource(d.Cfg)))
 	return p
 }
 
@@ -466,8 +467,8 @@ func (d *Daemon) makeNotesRoom(ctx context.Context) {
 	if !res.Installed || w <= 0 {
 		return
 	}
-	bin := notesBinPath(d.Cfg)
-	limit, used := notesGPUWired(bin)
+	src := notesBackendFor(res).MetalSource(d.Cfg)
+	limit, used := notesGPUWired(src)
 	if limit == 0 {
 		return
 	}
@@ -492,7 +493,7 @@ func (d *Daemon) makeNotesRoom(ctx context.Context) {
 	if len(stopped) == 0 {
 		return
 	}
-	limitAfter, usedAfter := notesGPUWired(bin)
+	limitAfter, usedAfter := notesGPUWired(src)
 	d.log.Info("notes: stopped idle voices to make room for the notes model",
 		slog.Any("stopped", stopped), slog.String("weights", notesGiB(w)),
 		slog.String("room_before", notesGiB(max(before, 0))), slog.String("room_after", notesGiB(max(notesRoomBytes(limitAfter, usedAfter), 0))))

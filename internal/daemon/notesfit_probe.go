@@ -9,8 +9,10 @@ package daemon
 //
 //   - the limit is Metal's recommendedMaxWorkingSetSize, which the pinned
 //     llama-server prints in `ox-llm --list-devices` ("MTL0: ... (38338 MiB,
-//     38337 MiB free)": the first figure is the total). The call costs about
-//     3 s of Metal init, so it runs in the background (at daemon start, and
+//     38337 MiB free)": the first figure is the total), and MLX reports as
+//     max_recommended_working_set_size (the same 38338 MiB on one 48 GB Mac):
+//     an MLX install has no ox-llm, so it reads it through the pack's Python.
+//     The call costs about 3 s of Metal init, so it runs in the background (at daemon start, and
 //     again at a spawn while the total is still unknown, one at a time) and
 //     until it answers the limit is unknown; once it has answered it never
 //     runs again in this process. An explicit
@@ -29,6 +31,7 @@ import (
 	"context"
 	"log/slog"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -92,6 +95,31 @@ func parseIoregAlloc(out string) (uint64, bool) {
 	return sum, found
 }
 
+// metalSource is how one engine reads Metal's total: the executable, its arguments and the parser of its output.
+// The total is a property of the Mac, so the first source that answers serves every engine for the rest of the
+// process; which source runs is the notes engine's (llama.cpp: ox-llm --list-devices; MLX: the pack's own Python,
+// which has no ox-llm beside it).
+type metalSource struct {
+	Bin   string
+	Args  []string
+	Parse func(out string) (uint64, bool)
+}
+
+// mlxMetalScript prints Metal's recommendedMaxWorkingSetSize in bytes through MLX, the same figure ox-llm
+// --list-devices prints in MiB. mx.device_info is the current spelling, mx.metal.device_info the older one.
+const mlxMetalScript = "import mlx.core as mx\n" +
+	"f = getattr(mx, 'device_info', None) or mx.metal.device_info\n" +
+	"print(int(f()['max_recommended_working_set_size']))\n"
+
+// parseMetalBytes reads the one integer mlxMetalScript prints; ok is false for anything else or zero.
+func parseMetalBytes(out string) (uint64, bool) {
+	n, err := strconv.ParseUint(strings.TrimSpace(out), 10, 64)
+	if err != nil || n == 0 {
+		return 0, false
+	}
+	return n, true
+}
+
 // cmdRunner runs a command and returns its stdout.
 type cmdRunner func(ctx context.Context, name string, args ...string) (string, error)
 
@@ -118,7 +146,7 @@ func newGPUProbe(sysctlMB func() uint64, run cmdRunner) *gpuProbe {
 // warm starts a background --list-devices call unless the total is known
 // already or a call is in flight: at most one at a time, never blocking its
 // caller, and none after a success.
-func (p *gpuProbe) warm(bin string) {
+func (p *gpuProbe) warm(src metalSource) {
 	if p.metal.Load() != 0 || !p.retrying.CompareAndSwap(false, true) {
 		return
 	}
@@ -131,10 +159,10 @@ func (p *gpuProbe) warm(bin string) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), listDevicesTimeout)
 		defer cancel()
-		out, err := p.run(ctx, bin, "--list-devices")
-		total, ok := parseListDevicesTotal(out)
+		out, err := p.run(ctx, src.Bin, src.Args...)
+		total, ok := src.Parse(out)
 		if err != nil || !ok {
-			slog.Warn("notes fit: Metal memory total unavailable; the GPU budget is unchecked until a later start reads it", "err", err, "parsed", ok)
+			slog.Warn("notes fit: Metal memory total unavailable; the GPU budget is unchecked until a later start reads it", "err", err, "parsed", ok, "source", filepath.Base(src.Bin))
 			return
 		}
 		p.metal.Store(total)
@@ -169,10 +197,10 @@ func (p *gpuProbe) used() (uint64, bool) {
 // While the limit is unknown it starts (without waiting for) one background
 // retry of the Metal read, so a start that missed it at daemon start gets it
 // for the next spawn.
-func (p *gpuProbe) wired(bin string) (limit, used uint64) {
+func (p *gpuProbe) wired(src metalSource) (limit, used uint64) {
 	limit = p.limit()
 	if limit == 0 {
-		p.warm(bin)
+		p.warm(src)
 		return 0, 0
 	}
 	used, ok := p.used()
