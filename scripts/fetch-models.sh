@@ -35,7 +35,10 @@
 #   dest defaults to "$OX_SAY_HOME/models" (OX_SAY_HOME defaults to
 #   ~/Library/Application Support/ox-say).
 #   OX_SAY_MODELS_FROM=<dir> copies matching files from a local dir instead of
-#   downloading them (the checksum is verified either way).
+#   downloading them (the checksum is verified either way). Not for --notes-dir: an MLX model directory is
+#   seeded by the daemon, which treats OX_SAY_MODELS_FROM as one more source directory (one mechanism) and clones what
+#   it finds into the staging directory. This script still hashes every file at publication: a reused file saves the
+#   download, never the final check.
 set -euo pipefail
 
 with_whisper=0
@@ -551,7 +554,7 @@ for entry in "${models[@]}"; do
         diar/nemotron-3-diarization/*) rm -f "$nem_marker" ;;
         clean/mossformer2-se-48k/*) rm -f "$clean_marker" ;;
     esac
-    if [ -n "${OX_SAY_MODELS_FROM:-}" ] && [ -f "$OX_SAY_MODELS_FROM/$name" ]; then
+    if [ "$notes_dir_only" != 1 ] && [ -n "${OX_SAY_MODELS_FROM:-}" ] && [ -f "$OX_SAY_MODELS_FROM/$name" ]; then
         echo "copy    $name"
         cp "$OX_SAY_MODELS_FROM/$name" "$part"
     else

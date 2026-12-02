@@ -47,6 +47,10 @@ type Settings struct {
 	// CodeVocabulary is the enabled built-in code packs ("python", "go", "rust"); nil or empty is none. The
 	// setting lives here because this is the daemon's one settings file; it has nothing to do with meetings.
 	CodeVocabulary []string `json:"code_vocabulary,omitempty"`
+	// NotesModelSources are absolute directories the notes installer looks in for a model that is already on the Mac
+	// (<dir>/<repo name>/), so it is cloned in instead of downloaded again. Owner-only to change: it widens what the
+	// daemon reads.
+	NotesModelSources []string `json:"notes_model_sources,omitempty"`
 }
 
 // The values Settings.AEC accepts ("" stands for never chosen).

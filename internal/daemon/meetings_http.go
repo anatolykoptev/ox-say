@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -396,6 +397,8 @@ type meetingSettingsAnswer struct {
 	LiveCaptionsDefault bool     `json:"live_captions_default"`
 	AEC                 string   `json:"meeting_aec"`
 	CodeVocabulary      []string `json:"code_vocabulary"`
+	// NotesModelSources are the directories the notes installer looks in for a model already on this Mac.
+	NotesModelSources []string `json:"notes_model_sources"`
 	// LLMEndpoint is the effective llm_endpoint choice, "on" or "off" (a setting never made reads as off).
 	// LLMEndpointCtx is the context the settings ASK for (stored, or the default); LLMEndpointCtxEffective is
 	// what the notes child runs with — or would on its next start — after the fit and the model's own limit,
@@ -423,6 +426,7 @@ func (d *Daemon) settingsAnswer() meetingSettingsAnswer {
 		LiveCaptionsDefault:     d.liveDefault(),
 		AEC:                     aec,
 		CodeVocabulary:          d.codePacks(),
+		NotesModelSources:       append([]string{}, st.NotesModelSources...),
 		LLMEndpoint:             ep,
 		LLMEndpointCtx:          st.LLMEndpointCtxTokens(),
 		LLMEndpointCtxEffective: d.notesCtxEffective(),
@@ -438,13 +442,15 @@ func (d *Daemon) handleMeetingSettings(w http.ResponseWriter, _ *http.Request) {
 // meetingSettingsIn is the body of PUT /v1/meetings/settings. Pointers: an absent retention_days must not read as
 // 0, which is "never delete", and an absent live_captions must not read as "off".
 type meetingSettingsIn struct {
-	RetentionDays   *int      `json:"retention_days"`
-	LiveCaptions    *bool     `json:"live_captions"`
-	AEC             *string   `json:"meeting_aec"`
-	CodeVocabulary  *[]string `json:"code_vocabulary"`
-	LLMEndpoint     *string   `json:"llm_endpoint"`
-	LLMEndpointCtx  *int      `json:"llm_endpoint_ctx"`
-	LLMEndpointMaxS *int      `json:"llm_endpoint_max_s"`
+	RetentionDays  *int      `json:"retention_days"`
+	LiveCaptions   *bool     `json:"live_captions"`
+	AEC            *string   `json:"meeting_aec"`
+	CodeVocabulary *[]string `json:"code_vocabulary"`
+	// NotesModelSources replaces the list; owner-only (it widens what the daemon reads).
+	NotesModelSources *[]string `json:"notes_model_sources"`
+	LLMEndpoint       *string   `json:"llm_endpoint"`
+	LLMEndpointCtx    *int      `json:"llm_endpoint_ctx"`
+	LLMEndpointMaxS   *int      `json:"llm_endpoint_max_s"`
 	// What GET answers beside the settings: a client that sends the answer back is not refused as long as it
 	// changes nothing the owner guards (changesOwnerFields). Read, never stored.
 	LiveCaptionsDefault     *bool   `json:"live_captions_default"`
@@ -454,6 +460,7 @@ type meetingSettingsIn struct {
 
 func (in *meetingSettingsIn) empty() bool {
 	return in.RetentionDays == nil && in.LiveCaptions == nil && in.AEC == nil && in.CodeVocabulary == nil &&
+		in.NotesModelSources == nil &&
 		in.LLMEndpoint == nil && in.LLMEndpointCtx == nil && in.LLMEndpointMaxS == nil
 }
 
@@ -467,7 +474,28 @@ var errOwnerRequired = errors.New("the owner token is required for this change")
 func (in *meetingSettingsIn) changesOwnerFields(cur meeting.Settings) bool {
 	return (in.LLMEndpoint != nil && *in.LLMEndpoint == meeting.LLMEndpointOn && !cur.LLMEndpointEnabled()) ||
 		(in.LLMEndpointCtx != nil && *in.LLMEndpointCtx != cur.LLMEndpointCtxTokens()) ||
-		(in.LLMEndpointMaxS != nil && *in.LLMEndpointMaxS != cur.LLMEndpointMaxSeconds())
+		(in.LLMEndpointMaxS != nil && *in.LLMEndpointMaxS != cur.LLMEndpointMaxSeconds()) ||
+		(in.NotesModelSources != nil && !slices.Equal(cleanNotesSources(*in.NotesModelSources), cur.NotesModelSources))
+}
+
+// maxNotesModelSources bounds the notes_model_sources list.
+const maxNotesModelSources = 16
+
+// cleanNotesSources is the list as stored: each path cleaned, duplicates dropped, order kept. A path that is not
+// absolute stays as given so validate can name it.
+func cleanNotesSources(in []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range in {
+		if filepath.IsAbs(p) {
+			p = filepath.Clean(p)
+		}
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // validate refuses a value outside what the setting means, with the sentence the client reads, and normalizes
@@ -480,6 +508,17 @@ func (in *meetingSettingsIn) validate() string {
 		for _, name := range *in.CodeVocabulary {
 			if !codevocab.ValidName(name) {
 				return fmt.Sprintf("code_vocabulary %q is not one of %v", name, codevocab.Names)
+			}
+		}
+	}
+	if in.NotesModelSources != nil {
+		list := cleanNotesSources(*in.NotesModelSources)
+		if len(list) > maxNotesModelSources {
+			return fmt.Sprintf("notes_model_sources holds at most %d directories", maxNotesModelSources)
+		}
+		for _, p := range list {
+			if !filepath.IsAbs(p) || len(p) > 4096 || strings.ContainsRune(p, 0) || p == "/" {
+				return fmt.Sprintf("notes_model_sources entry %q must be an absolute directory path (not /)", p)
 			}
 		}
 	}
@@ -514,6 +553,9 @@ func (in *meetingSettingsIn) applyTo(cur meeting.Settings) meeting.Settings {
 	if in.CodeVocabulary != nil {
 		cur.CodeVocabulary = codevocab.Enabled(*in.CodeVocabulary)
 	}
+	if in.NotesModelSources != nil {
+		cur.NotesModelSources = cleanNotesSources(*in.NotesModelSources)
+	}
 	if in.LLMEndpoint != nil {
 		cur.LLMEndpoint = *in.LLMEndpoint
 	}
@@ -534,7 +576,7 @@ func (d *Daemon) handleMeetingSettingsSet(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if in.empty() {
-		writeErr(w, http.StatusBadRequest, "retention_days, live_captions, meeting_aec, code_vocabulary, llm_endpoint, llm_endpoint_ctx or llm_endpoint_max_s is required")
+		writeErr(w, http.StatusBadRequest, "retention_days, live_captions, meeting_aec, code_vocabulary, notes_model_sources, llm_endpoint, llm_endpoint_ctx or llm_endpoint_max_s is required")
 		return
 	}
 	if msg := in.validate(); msg != "" {

@@ -132,6 +132,7 @@ func (d *Daemon) startMLXInstall(target *config.NotesModelEntry, file, dest, fal
 		total += pack.Bytes
 	}
 	d.notes.running, d.notes.err, d.notes.code = true, "", ""
+	d.notes.reused = nil
 	d.notes.file, d.notes.bytes, d.notes.fallback = file, total, fallback
 	d.notes.progressFn = func() int64 {
 		var got int64
@@ -148,6 +149,7 @@ func (d *Daemon) startMLXInstall(target *config.NotesModelEntry, file, dest, fal
 		return got + notesPartBytes(file+".part")
 	}
 	ctx := d.notes.ctx
+	freeFn := freeBytes // captured with the trigger, like the upstream probe's HEAD function was
 	d.notes.wg.Add(1)
 	go func() {
 		defer d.notes.wg.Done()
@@ -160,7 +162,28 @@ func (d *Daemon) startMLXInstall(target *config.NotesModelEntry, file, dest, fal
 			}
 		}
 		var tail strings.Builder
+		inPlace := false
 		if err == nil && fetchModel {
+			// A local copy first: clones into the staging directory (no extra disk), the whole model in place when the
+			// clone is impossible, else nothing. The disk is budgeted on what is still to download, after this.
+			d.notesDropOwnInPlaceLink(target, dest)
+			seed, serr := d.seedNotesStaging(ctx, target, dest)
+			d.notes.mu.Lock()
+			d.notes.reused = seed.Reused
+			d.notes.mu.Unlock()
+			switch {
+			case serr != nil:
+				err = serr
+			case seed.InPlace != "":
+				err = d.notesLinkInPlace(target, dest, seed.InPlace)
+				inPlace = true
+			default:
+				if derr := d.checkFreeBytesWith(freeFn, dest, notesModelRemaining(file, target)+notesDiskMargin); derr != nil {
+					err, code = derr, "disk_full"
+				}
+			}
+		}
+		if err == nil && fetchModel && !inPlace {
 			cmd := exec.CommandContext(ctx, script, notesDirFetchArgs(target, dest)...)
 			cmd.Stderr = &tailWriter{b: &tail}
 			// The fetch gets the lock as fd 3 and its own process group, so killing it takes curl with it.
@@ -720,7 +743,13 @@ func (d *Daemon) checkMLXInstallDisk(dest, file string, target *config.NotesMode
 // checkFreeBytes refuses when dir's volume has less than need free; an unreadable free space does not block (the fetch
 // itself fails loudly on a full disk), but is logged.
 func (d *Daemon) checkFreeBytes(dir string, need int64) error {
-	free, err := freeBytes(notesExistingDir(dir))
+	return d.checkFreeBytesWith(freeBytes, dir, need)
+}
+
+// checkFreeBytesWith is checkFreeBytes over a free-space function taken by the caller: the install goroutine uses the one
+// captured when the install started, so it never reads the package variable a test swaps (and restores) later.
+func (d *Daemon) checkFreeBytesWith(freeFn func(string) (int64, error), dir string, need int64) error {
+	free, err := freeFn(notesExistingDir(dir))
 	if err != nil {
 		d.log.Warn("notes install: cannot read the free disk space, installing without the check", "error", err)
 		return nil

@@ -218,6 +218,9 @@ type Config struct {
 	// HostArch is the process architecture read by load (arm64, amd64). A
 	// Config literal may leave it empty, meaning runtime.GOARCH.
 	HostArch string
+	// NotesModelsFrom is OX_SAY_MODELS_FROM: one more directory the notes installer looks in for a local copy of a model
+	// (<dir>/<repo name>/), beside the Hugging Face cache, LM Studio and the notes_model_sources setting.
+	NotesModelsFrom string
 	// HostMacOSMajor is the running macOS major version read by load, 0 off
 	// macOS or when it cannot be read. A Config literal may leave it 0, meaning
 	// the host value is read when the notes gate asks for it.
@@ -275,6 +278,7 @@ var flagNames = map[string]string{
 	"notes-bin":         "OX_SAY_NOTES_BIN",
 	"notes-model":       "OX_SAY_NOTES_MODEL",
 	"notes-port":        "OX_SAY_NOTES_PORT",
+	"models-from":       "OX_SAY_MODELS_FROM",
 	"notes-idle-stop":   "OX_SAY_NOTES_IDLE_STOP_SECS",
 	"diar-bin":          "OX_SAY_DIAR_BIN",
 	"clean-bin":         "OX_SAY_CLEAN_BIN",
@@ -353,18 +357,19 @@ func load(getenv func(string) string, overrides map[string]string) (*Config, err
 	}
 
 	c := &Config{
-		Home:           get("OX_SAY_HOME"),
-		Addr:           orDefault(get("OX_SAY_ADDR"), DefaultAddr),
-		EngineLogDir:   orDefault(get("OX_SAY_ENGINE_LOG_DIR"), filepath.Join(homeDir, "Library", "Logs", "ox-say")),
-		CacheDir:       orDefault(get("OX_SAY_CACHE_DIR"), filepath.Join(homeDir, "Library", "Caches", "ox-say")),
-		ProduceOutDir:  orDefault(get("OX_SAY_PRODUCE_OUT_DIR"), filepath.Join(homeDir, DefaultProduceOutDir)),
-		Lang:           get("OX_SAY_LANG"),
-		Voice:          get("OX_SAY_VOICE"),
-		VoiceRU:        get("OX_SAY_VOICE_RU"),
-		VoiceEN:        get("OX_SAY_VOICE_EN"),
-		HostArch:       runtime.GOARCH,
-		HostMacOSMajor: hostMacOSMajor(),
-		HostMacOSMinor: hostMacOSMinor(),
+		Home:            get("OX_SAY_HOME"),
+		Addr:            orDefault(get("OX_SAY_ADDR"), DefaultAddr),
+		EngineLogDir:    orDefault(get("OX_SAY_ENGINE_LOG_DIR"), filepath.Join(homeDir, "Library", "Logs", "ox-say")),
+		CacheDir:        orDefault(get("OX_SAY_CACHE_DIR"), filepath.Join(homeDir, "Library", "Caches", "ox-say")),
+		ProduceOutDir:   orDefault(get("OX_SAY_PRODUCE_OUT_DIR"), filepath.Join(homeDir, DefaultProduceOutDir)),
+		Lang:            get("OX_SAY_LANG"),
+		Voice:           get("OX_SAY_VOICE"),
+		VoiceRU:         get("OX_SAY_VOICE_RU"),
+		VoiceEN:         get("OX_SAY_VOICE_EN"),
+		HostArch:        runtime.GOARCH,
+		NotesModelsFrom: get("OX_SAY_MODELS_FROM"),
+		HostMacOSMajor:  hostMacOSMajor(),
+		HostMacOSMinor:  hostMacOSMinor(),
 	}
 	if c.Seed, err = seedVar(get("OX_SAY_SEED")); err != nil {
 		return nil, err
