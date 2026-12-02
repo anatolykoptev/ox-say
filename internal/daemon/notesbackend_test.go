@@ -773,12 +773,12 @@ func TestNotesModelPathAcceptsAnMLXFolderByItsModelType(t *testing.T) {
 			t.Fatalf("%s: PUT -> %d %s, want %d", tc.name, rec.Code, rec.Body, tc.want)
 		}
 	}
-	// The catalog names a family: a folder of another one is refused.
+	// The catalog names a family: a folder of another one is still admitted (the catalog is not an allowlist).
 	old := config.NotesCatalog
 	config.NotesCatalog = append([]config.NotesModelEntry{{ID: "fam", Engine: config.NotesEngineMLX, ModelType: "llama"}}, old...)
 	t.Cleanup(func() { config.NotesCatalog = old })
-	if rec := call(t, mux, http.MethodPut, "/v1/meetings/notes-model", `{"path":`+strconv.Quote(good)+`}`); rec.Code != http.StatusBadRequest {
-		t.Fatalf("a folder whose model_type is outside the catalog's family: PUT -> %d, want 400", rec.Code)
+	if rec := call(t, mux, http.MethodPut, "/v1/meetings/notes-model", `{"path":`+strconv.Quote(good)+`}`); rec.Code != http.StatusOK {
+		t.Fatalf("a folder whose model_type is outside the catalog's family: PUT -> %d %s, want 200", rec.Code, rec.Body)
 	}
 }
 
