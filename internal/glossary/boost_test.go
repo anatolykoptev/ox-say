@@ -198,3 +198,17 @@ func TestBoostTermsActiveOnlyIncludingHeardForms(t *testing.T) {
 		t.Fatalf("no active pair, no terms: %q", got)
 	}
 }
+
+// A hand-edited heard form equal to "@spoken-only" is the flag, not a spoken form; the meant must be rejected too.
+// Mutation: boost.go, wireSafe drops the SpokenOnly check -> RED.
+func TestBoostTermsSpokenOnlyFlagIsNotAForm(t *testing.T) {
+	got := BoostTerms([]Pair{
+		activePair("@spoken-only", "OxSay", 1),
+		activePair("оксей", "@spoken-only", 2),
+		activePair("гитхаб", "GitHub", 3),
+	}, nil)
+	want := []string{"OxSay\t1", "GitHub\t1\tгитхаб"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("terms = %q, want %q", got, want)
+	}
+}
