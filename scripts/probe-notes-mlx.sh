@@ -31,11 +31,12 @@
 # "SMOKE RUN, NOT A GATE PASS" instead of PASS.
 # It prints a PASS/FAIL table and exits non-zero on any FAIL. The temp home is removed at the end (--keep keeps it).
 #
-# The wall gate is --max-wall, default 240 s. The plan's "wall <= 90 s" was written before anything was measured; on
-# Inkling-2-Mini oQ4e with oMLX 0.8.4 a 60-minute meeting takes 2.8 to 3.3 minutes (168-198 s) on a 48 GB M-series Mac
-# (krolik notes REPORT.md, 2026-11-29/30 and 12-01), so 90 s fails every run for a reason that is not a regression.
-# 240 s keeps about 20% above the slowest measured run and still fails a real slowdown. The F1 probe's own requests run
-# after the timed job, so they do not move the wall.
+# The wall gate is --max-wall, default 600 s (the one place the default is written). The plan's "wall <= 90 s" was written
+# before anything was measured. The shipped pipeline is the first pass plus the second look that fills the Details section
+# (a glean call and a dedup call per chunk): on Inkling-2-Mini oQ4e with oMLX 0.8.4 on a 48 GB M-series Mac that took 7.1 to
+# 7.2 minutes per 60 minutes of audio (ADDENDUM13, arm GDD), about 2.5 times the first pass alone (2.75-2.89 minutes). The
+# fixture is about 66 minutes, so a normal run is near 475 s; 600 s keeps about 25% above it and still fails a real
+# slowdown. The F1 probe's own requests run after the timed job, so they do not move the wall.
 #
 # Needs go (cmd/ox-say-gate-info), curl, jq, lsof, nettop (macOS) and an arm64 Mac with macOS 15 and 36 GB or more. No model is run by --dry-run,
 # --parse-nettop or the tests. Compatible with /bin/bash 3.2.
@@ -109,7 +110,7 @@ ox_say=
 fixture=
 models_from=
 model_id=
-max_wall=240
+max_wall=600
 min_duration=3000
 keep=0
 dry=0
