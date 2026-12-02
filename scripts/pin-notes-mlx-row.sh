@@ -87,6 +87,11 @@ while IFS="$(printf '\t')" read -r name api_size oid; do
     case $name in
     */* | .. | .) echo "pin: $name is not a flat file name; a catalog row lists a flat directory" >&2; exit 1 ;;
     esac
+    # The fetcher takes the manifest as name:sha256:bytes words (scripts/fetch-models.sh): a name with a colon, a space or
+    # anything outside this set would be split or refused there, after the row had been pinned.
+    case $name in
+    *[!A-Za-z0-9._+@-]* | "") echo "pin: $name is not a file name the fetcher's manifest accepts (letters, digits and . _ + @ - only)" >&2; exit 1 ;;
+    esac
     use_local=0
     if [ "$oid" != "-" ] && [ -n "$local_dir" ] && [ -f "$local_dir/$name" ] &&
         [ "$(size_of "$local_dir/$name")" = "$api_size" ]; then

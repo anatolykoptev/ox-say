@@ -126,6 +126,9 @@ func (d *Daemon) notesSourcesFor(e *config.NotesModelEntry) []notesSource {
 // the cached digest never speaks for other bytes. It lives in one small JSON file.
 type notesHashCache struct{ mu sync.Mutex }
 
+// notesSharedHashes is the one cache the installer and the pre-start verification of an in-place model share.
+var notesSharedHashes notesHashCache
+
 type notesFileID struct {
 	Dev     uint64 `json:"dev"`
 	Ino     uint64 `json:"ino"`
@@ -141,8 +144,8 @@ type notesHashEntry struct {
 
 const notesHashCacheMax = 512
 
-func (d *Daemon) notesHashCachePath() string {
-	return filepath.Join(d.Cfg.Home, "cache", "notes-source-hashes.json")
+func notesHashCachePath(cfg *config.Config) string {
+	return filepath.Join(cfg.Home, "cache", "notes-source-hashes.json")
 }
 
 // notesIDOf is the identity of the open file.
@@ -200,16 +203,19 @@ func (d *Daemon) notesOpenVerified(ctx context.Context, cand string, f config.No
 	if err != nil {
 		return nil, notesFileID{}, "", false
 	}
-	src, err := os.Open(real)
+	// O_NONBLOCK: a FIFO or a device named like a manifest file must not hang the install; the descriptor's own regular-file
+	// check (notesIDOf) then refuses it.
+	fd, err := unix.Open(real, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, notesFileID{}, "", false
 	}
+	src := os.NewFile(uintptr(fd), real)
 	id, ok := notesIDOf(src)
 	if !ok || id.Size != f.Bytes {
 		_ = src.Close()
 		return nil, notesFileID{}, "", false
 	}
-	sum, err := d.notes.hashes.sum(ctx, d.notesHashCachePath(), real, src, id)
+	sum, err := notesSharedHashes.sum(ctx, notesHashCachePath(d.Cfg), real, src, id)
 	if err != nil || sum != f.SHA256 {
 		_ = src.Close()
 		return nil, notesFileID{}, "", false
@@ -254,6 +260,8 @@ type notesSeed struct {
 	// InPlace is the source directory that holds the WHOLE verified model on a volume this one cannot clone from: the
 	// model is used there, through a link, instead of keeping a second physical copy. "" when none.
 	InPlace string
+	// InPlaceIDs is the identity of each file of InPlace when it was verified.
+	InPlaceIDs map[string]notesFileID
 }
 
 // notesVolumeLabel names the drive a directory is on, for the sentence the person reads.
@@ -266,12 +274,17 @@ func notesVolumeLabel(dir string) string {
 	return dir
 }
 
-// notesOpenStaging opens <dest>/<Dir>.part for placement: a real directory this installer owns, never a link (a link
-// there would send placement and cleanup into another tree).
+// errNotesStagingNotOurs: <Dir>.part exists with files in it and no installer marker, so nothing is placed into it.
+var errNotesStagingNotOurs = errors.New("the staging directory exists and was not created by ox-say")
+
+// notesOpenStaging opens <dest>/<Dir>.part for placement: a real directory this installer created (it carries the
+// installer's marker as a regular file), never a link (a link there would send placement and cleanup into another tree).
+// A missing one is created with the marker; an empty one is adopted; one with files and no marker is somebody's and is
+// left alone (errNotesStagingNotOurs).
 func notesOpenStaging(dest string, e *config.NotesModelEntry) (*os.File, string, error) {
 	staging := filepath.Join(dest, e.Dir+".part")
-	if st, err := os.Lstat(staging); err == nil && st.Mode()&os.ModeSymlink != 0 {
-		return nil, "", fmt.Errorf("%s is a link; remove it and install again", filepath.Base(staging))
+	if st, err := os.Lstat(staging); err == nil && (st.Mode()&os.ModeSymlink != 0 || !st.IsDir()) {
+		return nil, "", fmt.Errorf("%s is a link or not a directory; remove it and install again", filepath.Base(staging))
 	}
 	if err := os.Mkdir(staging, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, "", err
@@ -280,7 +293,47 @@ func notesOpenStaging(dest string, e *config.NotesModelEntry) (*os.File, string,
 	if err != nil {
 		return nil, "", fmt.Errorf("cannot open %s as a directory of its own: %w", filepath.Base(staging), err)
 	}
-	return os.NewFile(uintptr(fd), staging), staging, nil
+	dir := os.NewFile(uintptr(fd), staging)
+	var m unix.Stat_t
+	switch err := unix.Fstatat(fd, notesInstallMarker, &m, unix.AT_SYMLINK_NOFOLLOW); {
+	case err == nil && m.Mode&unix.S_IFMT == unix.S_IFREG:
+		return dir, staging, nil // ours: an earlier install's staging
+	case err == nil:
+		_ = dir.Close()
+		return nil, "", errNotesStagingNotOurs
+	}
+	if entries, err := dir.ReadDir(1); err == nil && len(entries) > 0 {
+		_ = dir.Close()
+		return nil, "", errNotesStagingNotOurs
+	}
+	mfd, err := unix.Openat(fd, notesInstallMarker, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o644)
+	if err != nil {
+		_ = dir.Close()
+		return nil, "", err
+	}
+	_ = unix.Close(mfd)
+	return dir, staging, nil
+}
+
+// notesTreeExtras lists what is in dir that is neither a manifest file nor the installer's marker (a subdirectory, a link,
+// a file the user added): the things a recursive delete of the directory would take with it. fetch-models.sh refuses to
+// replace such a directory for the same reason.
+func notesTreeExtras(dir string, e *config.NotesModelEntry) []string {
+	known := map[string]bool{notesInstallMarker: true}
+	for _, f := range e.Files {
+		known[f.Name] = true
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var extras []string
+	for _, en := range entries {
+		if !known[en.Name()] || en.IsDir() || en.Type()&os.ModeSymlink != 0 {
+			extras = append(extras, en.Name())
+		}
+	}
+	return extras
 }
 
 // notesHasReuseCandidates is the cheap question the disk check asks before the install starts: does any source hold a
@@ -308,6 +361,9 @@ func (d *Daemon) seedNotesStaging(ctx context.Context, e *config.NotesModelEntry
 		return notesSeed{}, nil
 	}
 	dir, staging, err := notesOpenStaging(dest, e)
+	if errors.Is(err, errNotesStagingNotOurs) {
+		return notesSeed{Reused: []notesReuse{{Note: fmt.Sprintf("%s.part already exists and was not made by ox-say, so no local copy is placed into it", e.Dir)}}}, nil
+	}
 	if err != nil {
 		return notesSeed{}, err
 	}
@@ -350,90 +406,112 @@ func (d *Daemon) seedNotesStaging(ctx context.Context, e *config.NotesModelEntry
 	}
 	// Some files are only on another volume. If one source directory holds the whole model, use it there.
 	for _, src := range sources {
-		if d.notesWholeModelIn(ctx, e, src.dir) {
-			_ = dir.Close()
-			if err := os.RemoveAll(staging); err != nil { // our own staging (a real directory, checked above)
-				return seed, err
-			}
-			label := notesVolumeLabel(src.dir)
-			return notesSeed{InPlace: src.dir, Reused: []notesReuse{{Note: fmt.Sprintf(
-				"using the copy on %s in place (no second copy is kept); keep that drive connected", label)}}}, nil
+		ids, ok := d.notesWholeModelIn(ctx, e, src.dir)
+		if !ok {
+			continue
 		}
+		if extras := notesTreeExtras(staging, e); len(extras) > 0 {
+			return seed, fmt.Errorf("%s holds files that are not part of the model (%s); move them away and install again", filepath.Base(staging), strings.Join(extras, ", "))
+		}
+		_ = dir.Close()
+		if err := os.RemoveAll(staging); err != nil { // our own staging: a real directory with our marker, only manifest files in it
+			return seed, err
+		}
+		return notesSeed{InPlace: src.dir, InPlaceIDs: ids, Reused: []notesReuse{{Note: fmt.Sprintf(
+			"using the copy on %s in place (no second copy is kept); keep that drive connected", notesVolumeLabel(src.dir))}}}, nil
 	}
-	seed.Reused = append(seed.Reused, notesReuse{Note: fmt.Sprintf(
-		"%d file(s) of a local copy are on another drive and cannot be cloned, and that copy is not the whole model, so they are downloaded: %s",
-		len(crossOnly), strings.Join(crossOnly, ", "))})
-	return seed, nil
+	// A verified file that only exists on another drive cannot be cloned, and downloading it would store a second physical
+	// copy of what is already on this Mac: the install stops and says so.
+	return seed, fmt.Errorf("%d file(s) of a local copy (%s) are on another drive and cannot be cloned, and that copy is not the whole model; "+
+		"no second copy is made. Connect the drive with the complete model, or remove it from the notes model sources and install again",
+		len(crossOnly), strings.Join(crossOnly, ", "))
 }
 
-// notesWholeModelIn reports whether dir holds every manifest file with the exact size and sha256.
-func (d *Daemon) notesWholeModelIn(ctx context.Context, e *config.NotesModelEntry, dir string) bool {
+// notesWholeModelIn reports whether dir holds every manifest file with the exact size and sha256, and the identity each
+// file had when it was verified (the in-place record binds to them).
+func (d *Daemon) notesWholeModelIn(ctx context.Context, e *config.NotesModelEntry, dir string) (map[string]notesFileID, bool) {
+	ids := map[string]notesFileID{}
 	for _, f := range e.Files {
-		sf, _, _, ok := d.notesOpenVerified(ctx, filepath.Join(dir, f.Name), f)
+		sf, id, _, ok := d.notesOpenVerified(ctx, filepath.Join(dir, f.Name), f)
 		if !ok {
-			return false
+			return nil, false
 		}
 		_ = sf.Close()
+		ids[f.Name] = id
 	}
-	return len(e.Files) > 0
+	return ids, len(e.Files) > 0
 }
 
-// notesInPlaceFile is where the daemon records the links it made for models used in place, so a later install may
-// replace a link of its own (a dangling one, once the drive is gone) and never anybody else's.
-func (d *Daemon) notesInPlaceFile() string {
-	return filepath.Join(d.Cfg.Home, "cache", "notes-in-place.json")
+// notesInPlaceRec is what the daemon remembers of a model it uses in place: the directory it links to, and the identity
+// of each file when it was verified, so a later change is noticed and re-verified before the model is loaded.
+type notesInPlaceRec struct {
+	Source string                 `json:"source"`
+	Files  map[string]notesFileID `json:"files"`
 }
 
-func (d *Daemon) notesInPlaceRecord() map[string]string {
-	rec := map[string]string{}
-	if raw, err := os.ReadFile(d.notesInPlaceFile()); err == nil {
+func notesInPlaceFile(cfg *config.Config) string {
+	return filepath.Join(cfg.Home, "cache", "notes-in-place.json")
+}
+
+func notesInPlaceRecords(cfg *config.Config) map[string]notesInPlaceRec {
+	rec := map[string]notesInPlaceRec{}
+	if raw, err := os.ReadFile(notesInPlaceFile(cfg)); err == nil {
 		_ = json.Unmarshal(raw, &rec)
 	}
 	return rec
 }
 
-func (d *Daemon) notesInPlaceSave(rec map[string]string) {
-	if raw, err := json.Marshal(rec); err == nil && os.MkdirAll(filepath.Dir(d.notesInPlaceFile()), 0o755) == nil {
-		tmp := d.notesInPlaceFile() + ".tmp"
+func notesInPlaceSave(cfg *config.Config, rec map[string]notesInPlaceRec) {
+	if raw, err := json.Marshal(rec); err == nil && os.MkdirAll(filepath.Dir(notesInPlaceFile(cfg)), 0o755) == nil {
+		tmp := notesInPlaceFile(cfg) + ".tmp"
 		if os.WriteFile(tmp, raw, 0o600) == nil {
-			_ = os.Rename(tmp, d.notesInPlaceFile())
+			_ = os.Rename(tmp, notesInPlaceFile(cfg))
 		}
 	}
 }
 
-// notesDropOwnInPlaceLink removes <dest>/<Dir> when it is a link this daemon made and its target is gone (a drive that is
-// not connected): the next install is then an ordinary one. Any other link, and any real directory, stays.
+// notesDropOwnInPlaceLink removes <dest>/<Dir> when it is a link this daemon made, still points at the recorded source,
+// and the model there no longer satisfies the manifest (the drive is not connected, a file was replaced): the next
+// install is then an ordinary one. Any other link, and any real directory, stays.
 func (d *Daemon) notesDropOwnInPlaceLink(e *config.NotesModelEntry, dest string) {
 	final := filepath.Join(dest, e.Dir)
 	st, err := os.Lstat(final)
 	if err != nil || st.Mode()&os.ModeSymlink == 0 {
 		return
 	}
-	rec := d.notesInPlaceRecord()
-	if _, ours := rec[final]; !ours {
+	recs := notesInPlaceRecords(d.Cfg)
+	rec, ours := recs[final]
+	if !ours {
 		return
 	}
-	if _, err := os.Stat(final); err == nil {
-		return // the target is there: the model is installed
+	if target, err := os.Readlink(final); err != nil || target != rec.Source {
+		return // the link was changed since: not the one that was recorded
+	}
+	if notesManifestComplete(final, e) {
+		return // the model there is complete: it is installed
 	}
 	if os.Remove(final) == nil {
-		delete(rec, final)
-		d.notesInPlaceSave(rec)
+		delete(recs, final)
+		notesInPlaceSave(d.Cfg, recs)
 	}
 }
 
 // notesLinkInPlace makes <dest>/<Dir> a link to src, so every part of the daemon that reads the catalog model at its
-// usual path (status, the engine, the models list) finds it, with no second copy. An owned partial directory is replaced;
-// a directory that is not ours stays and is an error.
-func (d *Daemon) notesLinkInPlace(e *config.NotesModelEntry, dest, src string) error {
+// usual path (status, the engine, the models list) finds it, with no second copy, and records the identities that were
+// verified. An owned partial directory is replaced (unless it holds files that are not the model's); a directory that is
+// not ours stays and is an error.
+func (d *Daemon) notesLinkInPlace(e *config.NotesModelEntry, dest, src string, ids map[string]notesFileID) error {
 	final := filepath.Join(dest, e.Dir)
 	if st, err := os.Lstat(final); err == nil {
 		switch {
 		case st.Mode()&os.ModeSymlink != 0:
-			if _, ours := d.notesInPlaceRecord()[final]; !ours {
+			if _, ours := notesInPlaceRecords(d.Cfg)[final]; !ours {
 				return fmt.Errorf("%s is a link that ox-say did not make; it is not replaced", e.Dir)
 			}
 		case notesOwnedDir(final):
+			if extras := notesTreeExtras(final, e); len(extras) > 0 {
+				return fmt.Errorf("%s holds files that are not part of the model (%s); move them away and install again", e.Dir, strings.Join(extras, ", "))
+			}
 			if err := os.RemoveAll(final); err != nil {
 				return err
 			}
@@ -450,8 +528,66 @@ func (d *Daemon) notesLinkInPlace(e *config.NotesModelEntry, dest, src string) e
 		_ = os.Remove(tmp)
 		return err
 	}
-	rec := d.notesInPlaceRecord()
-	rec[final] = src
-	d.notesInPlaceSave(rec)
+	recs := notesInPlaceRecords(d.Cfg)
+	recs[final] = notesInPlaceRec{Source: src, Files: ids}
+	notesInPlaceSave(d.Cfg, recs)
 	return nil
+}
+
+// notesVerifyInPlace runs before the notes child is started on a model that is used in place (a link this daemon made):
+// each file's identity is compared with the recorded one, and a file that changed is hashed again (the cache makes an
+// unchanged one free) and must still match the catalog. The model is then loaded from bytes that were verified, not from
+// whatever the path holds now. A model that is not an in-place link of ours is not this function's business.
+func notesVerifyInPlace(ctx context.Context, cfg *config.Config, res config.NotesResolution) error {
+	e := res.Entry
+	if e == nil || e.Dir == "" || e.Engine != config.NotesEngineMLX {
+		return nil
+	}
+	final := filepath.Join(cfg.ModelsDir(), e.Dir)
+	if st, err := os.Lstat(final); err != nil || st.Mode()&os.ModeSymlink == 0 {
+		return nil
+	}
+	recs := notesInPlaceRecords(cfg)
+	rec, ours := recs[final]
+	if !ours {
+		return nil
+	}
+	changed := false
+	for _, f := range e.Files {
+		path := filepath.Join(final, f.Name)
+		sf, err := notesOpenNonblock(path)
+		if err != nil {
+			return fmt.Errorf("the notes model used in place is not readable (%s): connect its drive or install it again", f.Name)
+		}
+		id, ok := notesIDOf(sf)
+		if ok && id == rec.Files[f.Name] {
+			_ = sf.Close()
+			continue
+		}
+		real, _ := filepath.EvalSymlinks(path)
+		var sum string
+		if ok && id.Size == f.Bytes {
+			sum, err = notesSharedHashes.sum(ctx, notesHashCachePath(cfg), real, sf, id)
+		}
+		_ = sf.Close()
+		if !ok || err != nil || sum != f.SHA256 {
+			return fmt.Errorf("the notes model used in place changed and no longer matches the catalog (%s): install it again", f.Name)
+		}
+		rec.Files[f.Name] = id
+		changed = true
+	}
+	if changed {
+		recs[final] = rec
+		notesInPlaceSave(cfg, recs)
+	}
+	return nil
+}
+
+// notesOpenNonblock opens a path for reading without ever blocking on it (a FIFO).
+func notesOpenNonblock(path string) (*os.File, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), path), nil
 }
