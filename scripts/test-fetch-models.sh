@@ -879,13 +879,16 @@ done
 status() { [ -n "$wfmt" ] && printf '%s' "${wfmt//%\{http_code\}/$1}"; return 0; }
 name=${url##*/}
 echo "$url" >> "$d/urls"
+# a staged file of the same name still on disk while its replacement is fetched
+[ -n "${ND_WATCH:-}" ] && [ "$name" = "$(basename "$ND_WATCH")" ] && [ -e "$ND_WATCH" ] && echo "$ND_WATCH" >> "$d/coexist"
 if [ "$name" = "$(cat "$d/fail-on" 2>/dev/null)" ]; then status 404; exit 22; fi
 cp "$d/served/$name" "$out"
 status 200
 exit 0
 FAKE
 chmod +x "$nd/bin/curl"
-nd_args=(--notes-dir mdl "$nd_url" "model.safetensors:$nd_w_sha:$nd_w_size" "config.json:$nd_c_sha:$nd_c_size")
+nd_marker=.ox-say-install # what the daemon passes (internal/daemon notesInstallMarker); the script defines no name of its own
+nd_args=(--notes-dir mdl "$nd_url" "model.safetensors:$nd_w_sha:$nd_w_size" "config.json:$nd_c_sha:$nd_c_size" --install-marker "$nd_marker")
 run_nd() { # dest
     PATH="$nd/bin:$PATH" OX_SAY_RETRY_SLEEP_UNIT=0 bash "$root/scripts/fetch-models.sh" "${nd_args[@]}" "$1" 2>&1
 }
@@ -901,6 +904,8 @@ bad_nd "a --notes-dir call with no file is refused" --notes-dir mdl "$nd_url"
 bad_nd "a --notes-dir call with a non-HF URL is refused" --notes-dir mdl "https://example.com/x/resolve/$nd_rev" "config.json:$nd_c_sha:$nd_c_size"
 bad_nd "a --notes-dir call with a floating revision is refused" --notes-dir mdl https://huggingface.co/example/m/resolve/main "config.json:$nd_c_sha:$nd_c_size"
 bad_nd "a --notes-dir call with a file name that leaves the directory is refused" --notes-dir mdl "$nd_url" "../config.json:$nd_c_sha:$nd_c_size"
+bad_nd "a --notes-dir call without --install-marker is refused" --notes-dir mdl "$nd_url" "config.json:$nd_c_sha:$nd_c_size"
+bad_nd "a --notes-dir call with a path for the marker is refused" --notes-dir mdl "$nd_url" "config.json:$nd_c_sha:$nd_c_size" --install-marker sub/marker
 bad_nd "--notes-dir next to --notes is refused" --notes-dir mdl "$nd_url" "config.json:$nd_c_sha:$nd_c_size" --notes "$name" "$notes_sha" "$notes_url"
 # an interrupted run: the second file fails
 d=$tmp/nd-crash; mkdir -p "$d"
@@ -947,11 +952,34 @@ if [ "$(cat "$d/mdl/mine.txt" 2>/dev/null)" = "my notes" ] && [ ! -e "$d/mdl.par
 d=$tmp/nd-ours; mkdir -p "$d"
 out=$(run_nd "$d"); rc=$?
 if [ "$rc" -eq 0 ] && [ -f "$d/mdl/.ox-say-install" ]; then pass "an install writes its marker"; else fail "no marker after an install: $rc $out $(ls -A "$d/mdl" 2>&1)"; fi
-echo "from the first install" > "$d/mdl/old-extra.txt"
+echo stale > "$d/mdl/config.json"
 out=$(run_nd "$d"); rc=$?
-if [ "$rc" -eq 0 ] && [ ! -e "$d/mdl/old-extra.txt" ] && [ ! -e "$d/mdl.old" ] && [ -f "$d/mdl/config.json" ]; then pass "an installer-made directory is replaced and the old copy removed"; else fail "replace ours: $rc $out $(ls -A "$d" "$d/mdl" 2>&1)"; fi
+if [ "$rc" -eq 0 ] && [ ! -e "$d/mdl.old" ] && [ "$(cat "$d/mdl/config.json")" = '{"model_type":"qwen3_5"}' ]; then pass "an installer-made directory is replaced and the old copy removed"; else fail "replace ours: $rc $out $(ls -A "$d" "$d/mdl" 2>&1)"; fi
+# the marker is whatever name the caller passes: the script has none of its own
+d=$tmp/nd-name; mkdir -p "$d"
+out=$(PATH="$nd/bin:$PATH" OX_SAY_RETRY_SLEEP_UNIT=0 bash "$root/scripts/fetch-models.sh" --notes-dir mdl "$nd_url" "config.json:$nd_c_sha:$nd_c_size" --install-marker .another-marker "$d" 2>&1); rc=$?
+if [ "$rc" -eq 0 ] && [ -f "$d/mdl/.another-marker" ] && [ ! -e "$d/mdl/.ox-say-install" ]; then pass "the marker's name is the one passed in"; else fail "marker name: $rc $out $(ls -A "$d/mdl" 2>&1)"; fi
+# a directory with the marker but files of the user's outside the manifest is refused, the files named
+d=$tmp/nd-extras; mkdir -p "$d/mdl/notes"; : > "$nd/urls"
+: > "$d/mdl/$nd_marker"; echo "my notes" > "$d/mdl/notes/todo.txt"; echo "my readme" > "$d/mdl/README.mine"
+out=$(run_nd "$d"); rc=$?
+if [ "$rc" -ne 0 ] && [ ! -s "$nd/urls" ]; then pass "a marked directory with extra files is refused before any download"; else fail "extras: $rc $out"; fi
+case $out in *"notes/todo.txt"*"README.mine"* | *"README.mine"*"notes/todo.txt"*) pass "the refusal names the extra files" ;; *) fail "extras not named: $out" ;; esac
+if [ "$(cat "$d/mdl/notes/todo.txt" 2>/dev/null)" = "my notes" ] && [ "$(cat "$d/mdl/README.mine" 2>/dev/null)" = "my readme" ]; then pass "the user's extra files are untouched"; else fail "extras were touched"; fi
+# one ownership rule: the marker must be a regular file, and an empty directory is ours
+d=$tmp/nd-markerdir; mkdir -p "$d/mdl/$nd_marker"; : > "$nd/urls"
+out=$(run_nd "$d"); rc=$?
+if [ "$rc" -ne 0 ] && [ ! -s "$nd/urls" ]; then pass "a marker that is not a regular file does not make a directory ours"; else fail "marker dir: $rc $out"; fi
+d=$tmp/nd-empty; mkdir -p "$d/mdl"
+out=$(run_nd "$d"); rc=$?
+if [ "$rc" -eq 0 ] && [ -f "$d/mdl/config.json" ]; then pass "an empty directory at the final path is replaced"; else fail "empty dir: $rc $out"; fi
+# a staged file that fails its checksum goes before its replacement is fetched
+d=$tmp/nd-reclaim; mkdir -p "$d/mdl.part"; : > "$nd/coexist"
+printf 'corrupt-but-same-size-bytes' | head -c "$nd_w_size" > "$d/mdl.part/model.safetensors"
+out=$(ND_WATCH="$d/mdl.part/model.safetensors" run_nd "$d"); rc=$?
+if [ "$rc" -eq 0 ] && [ ! -s "$nd/coexist" ]; then pass "a corrupt staged file is removed before its replacement is fetched"; else fail "reclaim: $rc $out coexist=$(cat "$nd/coexist")"; fi
 # the rename into place fails: the old one is back
-echo "keep me" > "$d/mdl/old-extra.txt"
+echo "keep me" > "$d/mdl/config.json"
 mkdir -p "$nd/failmv"
 cat > "$nd/failmv/mv" <<'FAKE'
 #!/bin/bash
@@ -962,7 +990,7 @@ exec /bin/mv "$@"
 FAKE
 chmod +x "$nd/failmv/mv"
 out=$(PATH="$nd/failmv:$nd/bin:$PATH" FAIL_MV_TO="$d/mdl" OX_SAY_RETRY_SLEEP_UNIT=0 bash "$root/scripts/fetch-models.sh" "${nd_args[@]}" "$d" 2>&1); rc=$?
-if [ "$rc" -ne 0 ] && [ "$(cat "$d/mdl/old-extra.txt" 2>/dev/null)" = "keep me" ]; then pass "a failed rename brings the old model back"; else fail "restore: $rc $out $(ls -A "$d" "$d/mdl" 2>&1)"; fi
+if [ "$rc" -ne 0 ] && [ "$(cat "$d/mdl/config.json" 2>/dev/null)" = "keep me" ]; then pass "a failed rename brings the old model back"; else fail "restore: $rc $out $(ls -A "$d" "$d/mdl" 2>&1)"; fi
 
 if [ -e "$tmp/nonet-calls" ]; then fail "the no-network curl stub was reached: $(cat "$tmp/nonet-calls")"; else pass "no test reached the network"; fi
 

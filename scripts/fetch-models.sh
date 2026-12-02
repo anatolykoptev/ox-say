@@ -49,6 +49,7 @@ notes_dir_only=0
 notes_dir=
 notes_dir_url=
 notes_dir_specs=()
+notes_marker=
 diar_only=0
 nemotron_only=0
 clean_only=0
@@ -91,6 +92,14 @@ while [ $# -gt 0 ]; do
                 notes_dir_specs+=("$2")
                 shift
             done
+            ;;
+        --install-marker)
+            if [ $# -lt 2 ]; then
+                echo "--install-marker wants a file name" >&2
+                exit 2
+            fi
+            notes_marker=$2
+            shift
             ;;
         --diar-only) diar_only=1 ;;
         --nemotron-only) nemotron_only=1 ;;
@@ -172,6 +181,11 @@ if [ "$notes_dir_only" = 1 ]; then
         echo "--notes-dir: the URL must pin a 40-hex commit, got $notes_dir_url" >&2
         exit 2
     fi
+    # The ownership marker's name comes from the daemon (internal/daemon notesInstallMarker), the one place it is defined.
+    case "$notes_marker" in
+        "") echo "--notes-dir: --install-marker <name> is required" >&2; exit 2 ;;
+        . | .. | */* | *" "*) echo "--notes-dir: the install marker must be a plain file name: $notes_marker" >&2; exit 2 ;;
+    esac
     for spec in "${notes_dir_specs[@]}"; do
         spec_name=${spec%%:*}
         case "/$spec_name/" in
@@ -185,13 +199,43 @@ fi
 home=${OX_SAY_HOME:-"$HOME/Library/Application Support/ox-say"}
 dest=${dest:-"$home/models"}
 
-# A directory this script made carries this marker. One at the final path without it is somebody's own — a model copied
-# in by hand, with files of theirs — and is never replaced or deleted: --notes-dir refuses before it downloads anything.
-install_marker=.ox-say-install
-if [ "$notes_dir_only" = 1 ] && [ -e "$dest/$notes_dir" ] && [ ! -f "$dest/$notes_dir/$install_marker" ]; then
-    echo "refusing to replace $dest/$notes_dir: it exists and was not created by ox-say (no $install_marker marker); move it away, or complete it by hand" >&2
-    exit 1
-fi
+# Ownership of a model directory, the rule the daemon's notesOwnedDir applies as well: a real directory that carries the
+# marker as a regular file, or is empty. Anything else at the final path is somebody's own — a model copied in by hand —
+# and is never replaced or deleted. An owned directory that holds files outside the model's manifest (the marker aside) is
+# refused too, naming them: replacing it would delete files the installer did not put there, and copying them across is
+# not this script's business.
+notes_dir_owned() { # dir
+    [ ! -L "$1" ] && [ -d "$1" ] || return 1
+    if [ -f "$1/$notes_marker" ] && [ ! -L "$1/$notes_marker" ]; then return 0; fi
+    [ ! -e "$1/$notes_marker" ] && [ -z "$(ls -A "$1")" ]
+}
+notes_dir_extras() { # dir: the files under it that are neither manifest files nor the marker, one per line
+    local rel spec known
+    while IFS= read -r rel; do
+        rel=${rel#./}
+        [ "$rel" = "$notes_marker" ] && continue
+        known=0
+        for spec in "${notes_dir_specs[@]}"; do
+            if [ "${spec%%:*}" = "$rel" ]; then known=1; break; fi
+        done
+        [ "$known" = 1 ] || printf '%s\n' "$rel"
+    done < <(cd "$1" && find . \( -type f -o -type l \) -print)
+}
+notes_dir_replaceable() { # dir: exit 1 with the reason unless nothing is there or what is there may be replaced
+    local extras
+    if [ ! -e "$1" ] && [ ! -L "$1" ]; then return 0; fi
+    if ! notes_dir_owned "$1"; then
+        echo "refusing to replace $1: it exists and was not created by ox-say (no $notes_marker marker); move it away, or complete it by hand" >&2
+        exit 1
+    fi
+    extras=$(notes_dir_extras "$1")
+    if [ -n "$extras" ]; then
+        echo "refusing to replace $1: it holds files that are not part of the model: $(printf '%s' "$extras" | tr '\n' ',' | sed 's/,/, /g; s/, $//'); move them away first" >&2
+        exit 1
+    fi
+}
+# Refused before anything is downloaded.
+if [ "$notes_dir_only" = 1 ]; then notes_dir_replaceable "$dest/$notes_dir"; fi
 
 # Pinned to the commit each repo's main resolved to on 2026-11-05 (x-repo-commit of a HEAD on the file URL), so a user
 # installs the bytes we tested even when upstream moves main. At each commit the LFS SHA-256 (x-linked-etag) of every file
@@ -489,6 +533,9 @@ for entry in "${models[@]}"; do
         echo "ok      $name"
         continue
     fi
+    # A staged model file that fails its checksum is not reused: it goes before its replacement is fetched, so the two
+    # never share the disk (the daemon's disk check credits a staged file on that understanding).
+    if [ "$notes_dir_only" = 1 ] && [ -f "$target" ]; then rm -f "$target"; fi
     part="$target.part"
     # The marker of a set says "every file of the set passed its checksum". This one did not, so it is about to be
     # replaced (or is missing): the marker of its set goes now, and is written again at the end. Dropped here and not
@@ -565,16 +612,13 @@ if [ "$notes_dir_only" = 1 ]; then
             exit 1
         fi
     done
-    : > "$dest/$notes_dir.part/$install_marker"
+    : > "$dest/$notes_dir.part/$notes_marker"
     final="$dest/$notes_dir"
+    notes_dir_replaceable "$final" # again: the directory may have appeared, or changed, during the download
     if [ -e "$final" ]; then
-        if [ ! -f "$final/$install_marker" ]; then
-            echo "refusing to replace $final: it exists and was not created by ox-say" >&2
-            exit 1
-        fi
         aside="$final.old"
-        if [ -e "$aside" ]; then
-            if [ ! -f "$aside/$install_marker" ]; then
+        if [ -e "$aside" ] || [ -L "$aside" ]; then
+            if ! notes_dir_owned "$aside"; then
                 echo "refusing to replace $aside: it exists and was not created by ox-say" >&2
                 exit 1
             fi

@@ -92,7 +92,8 @@ func notesDirFetchArgs(e *config.NotesModelEntry, dest string) []string {
 	for _, f := range e.Files {
 		args = append(args, f.Name+":"+f.SHA256+":"+strconv.FormatInt(f.Bytes, 10))
 	}
-	return append(args, dest)
+	// The ownership marker is defined here and nowhere else: the script takes its name from this argument.
+	return append(args, "--install-marker", notesInstallMarker, dest)
 }
 
 // notesPartBytes is the size of a download's staging area: a file's size, or the sum of every file under a directory
@@ -203,23 +204,24 @@ func (d *Daemon) finishMLXInstall(ctx context.Context, err error, code, stderr s
 	d.notes.progressFn = nil
 }
 
-// notesInstallMarker is the file an installer-made directory carries. A directory at a final path without it is the
-// user's, and is never replaced or deleted; one with it is ours and is swapped by rename, the old copy deleted only
-// after the new one is in place.
+// notesInstallMarker is the one definition of the ownership marker: the regular file an installer-made directory
+// carries. A directory at a final path that has neither it nor is empty is the user's, and is never replaced or deleted;
+// an owned one is swapped by rename, the old copy deleted only after the new one is in place. The fetch script has no
+// copy of the name: notesDirFetchArgs hands it over, and the script applies the same rule (see fetch-models.sh).
 const notesInstallMarker = ".ox-say-install"
 
 // notesRename is os.Rename; a test replaces it to fail a publication.
 var notesRename = os.Rename
 
-// notesOwnedDir reports whether dir is a real directory the installer may replace: it carries the marker, or it is
-// empty (nothing of anybody's to lose).
+// notesOwnedDir reports whether dir is a real directory the installer may replace: it carries the marker as a regular
+// file, or it is empty (nothing of anybody's to lose). The fetch script applies the same rule.
 func notesOwnedDir(dir string) bool {
 	st, err := os.Lstat(dir)
 	if err != nil || !st.IsDir() {
 		return false
 	}
-	if _, err := os.Lstat(filepath.Join(dir, notesInstallMarker)); err == nil {
-		return true
+	if m, err := os.Lstat(filepath.Join(dir, notesInstallMarker)); err == nil {
+		return m.Mode().IsRegular()
 	}
 	entries, err := os.ReadDir(dir)
 	return err == nil && len(entries) == 0
@@ -227,8 +229,9 @@ func notesOwnedDir(dir string) bool {
 
 // notesPublishDir gives the staging directory its final name. Nothing at the final path: one rename. A directory there
 // that is not ours: refused, untouched. One that is ours: moved aside, the new one renamed in (the old one restored if
-// that fails) and the old one deleted only afterwards.
-func notesPublishDir(final, staging string) error {
+// that fails) and the old one deleted only afterwards. A cancellation seen after the old copy was moved aside puts it
+// back and publishes nothing.
+func notesPublishDir(ctx context.Context, final, staging string) error {
 	_, err := os.Lstat(final)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -248,7 +251,14 @@ func notesPublishDir(final, staging string) error {
 			return err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := notesRename(final, aside); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil { // cancelled after the move: the old copy comes back, nothing is published
+		_ = notesRename(aside, final)
 		return err
 	}
 	if err := notesRename(staging, final); err != nil {
@@ -320,7 +330,7 @@ func (d *Daemon) installNotesPack(ctx context.Context, p config.NotesMLXPack) er
 	if err := ctx.Err(); err != nil { // cancelled: never publish
 		return err
 	}
-	if err := notesPublishDir(packDir, staging); err != nil {
+	if err := notesPublishDir(ctx, packDir, staging); err != nil {
 		return err
 	}
 	published = true
@@ -688,7 +698,10 @@ func (d *Daemon) checkMLXInstallDisk(dest, file string, target *config.NotesMode
 		packNeed = d.notesPackRemaining(*pack)
 	}
 	packVol := filepath.Dir(filepath.Clean(d.Cfg.NotesMLXPackDir))
-	if !fetchModel || pack == nil || notesSameVolume(dest, packVol) {
+	switch {
+	case !fetchModel: // a pack-only repair writes the pack volume alone
+		return d.checkFreeBytes(notesExistingDir(packVol), packNeed+notesDiskMargin)
+	case pack == nil || notesSameVolume(dest, packVol):
 		return d.checkFreeBytes(dest, modelNeed+packNeed+notesDiskMargin)
 	}
 	if err := d.checkFreeBytes(dest, modelNeed+notesDiskMargin); err != nil {
