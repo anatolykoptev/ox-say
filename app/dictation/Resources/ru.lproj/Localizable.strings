@@ -93,6 +93,7 @@
 "menu.meeting.downloading" = "Скачивание модели для заметок… %@";
 "menu.meeting.notes_need_update" = "Для заметок нужно обновить OxSay";
 "menu.meeting.notes_unsupported" = "Заметки недоступны на этом Mac";
+"menu.meeting.notes_need_macos" = "Для заметок нужна macOS 15 или новее";
 "badge.rec" = "ЗАПИСЬ %@";
 "badge.stop" = "Стоп";
 "badge.dont_record" = "Не записывать эту";

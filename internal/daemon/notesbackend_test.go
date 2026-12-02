@@ -828,9 +828,8 @@ func TestNotesMLXFolderVerdictNeedsUsableWeights(t *testing.T) {
 // Mutation: notesMLXDirVerdict, skip the NotesBlock host gate -> RED.
 func TestNotesMLXFolderVerdictAppliesTheHostGate(t *testing.T) {
 	for name, edit := range map[string]func(*config.Config){
-		"the engine pack is not installed": func(c *config.Config) { c.NotesMLXPackDir = filepath.Join(c.Home, "no-pack") },
-		"an Intel Mac":                     func(c *config.Config) { c.HostArch = "amd64" },
-		"macOS 14":                         func(c *config.Config) { c.HostMacOSMajor, c.HostMacOSMinor = 14, 0 },
+		"an Intel Mac": func(c *config.Config) { c.HostArch = "amd64" },
+		"macOS 14":     func(c *config.Config) { c.HostMacOSMajor, c.HostMacOSMinor = 14, 0 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, mux, dir := startMLXFake(t, true, edit)
@@ -844,6 +843,23 @@ func TestNotesMLXFolderVerdictAppliesTheHostGate(t *testing.T) {
 				t.Fatalf("the refused folder changed the saved choice to %+v", ch)
 			}
 		})
+	}
+}
+
+// A Mac that no engine pack fits cannot take a folder either (its pack is installable otherwise: the Download row fetches it).
+// Mutation: notesMLXDirVerdict, skip the host gate -> RED.
+func TestNotesMLXFolderVerdictRefusesAMacNoPackFits(t *testing.T) {
+	old := config.NotesMLXPacks
+	config.NotesMLXPacks = nil
+	t.Cleanup(func() { config.NotesMLXPacks = old })
+	d, mux, dir := startMLXFake(t, true, func(c *config.Config) { c.NotesMLXPackDir = filepath.Join(c.Home, "no-pack") })
+	folder := filepath.Join(dir, "own", "m")
+	mlxModelDir(t, folder, "qwen3_5")
+	if rec := call(t, mux, http.MethodPut, "/v1/meetings/notes-model", `{"path":`+strconv.Quote(folder)+`}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("PUT -> %d %s; a folder on a Mac no pack fits must be refused", rec.Code, rec.Body)
+	}
+	if ch := readNotesChoice(d.Cfg.Home); ch == nil || ch.ID != "mlx-a" {
+		t.Fatalf("the refused folder changed the saved choice to %+v", ch)
 	}
 }
 

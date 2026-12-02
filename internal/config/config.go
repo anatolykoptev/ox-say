@@ -659,9 +659,7 @@ func (c *Config) NotesBlock(res NotesResolution) (code, reason string) {
 		if engineName == NotesEngineMLX {
 			minMacOS = notesMLXMinMacOS
 		}
-		if notesNormalizedArch(host.Arch) == "arm64" && host.MacOSMajor != 0 {
-			minMacOS = max(minMacOS, notesMLXMinMacOS) // a custom GGUF on Apple Silicon below macOS 15 has no engine either
-		}
+		minMacOS = max(minMacOS, notesHostMinMacOS(host)) // a custom GGUF on Apple Silicon below macOS 15 has no engine either
 	}
 	if engineName != "" && !notesEngineArchSupported(engineName, entryArch, host) {
 		if engineName == NotesEngineLlamaCpp {
@@ -687,9 +685,20 @@ func (c *Config) NotesBlock(res NotesResolution) (code, reason string) {
 		return NotesReasonPortBlocked, fmt.Sprintf("The notes port %d is taken by another ox-say listener; set OX_SAY_NOTES_PORT to a free port.", c.NotesPort)
 	}
 	if engineName == NotesEngineMLX {
-		// The MLX server runs from its own pack, which comes with the first MLX model: ox-llm plays no part.
+		// The MLX server runs from its own pack, which the installer fetches with the model (or alone, when the model is
+		// complete): ox-llm plays no part. A pack this Mac can take is a download away — the verdict is the one that
+		// shows the Download row — and only a Mac no pack fits has no engine at all.
 		if !isRegularFile(c.NotesMLXPython()) {
-			return NotesReasonEngineMissing, "The notes engine for this Mac is not installed yet; it downloads with the notes model."
+			pack := NotesMLXPackFor(host)
+			if pack == nil {
+				return NotesReasonEngineMissing, "There is no notes engine for this version of macOS."
+			}
+			size := pack.Bytes
+			if !res.Installed && res.Entry != nil {
+				size += res.Entry.TotalBytes()
+				return NotesReasonModelMissing, fmt.Sprintf("The notes model and its engine are not downloaded yet (about %.1f GB).", float64(size)/1e9)
+			}
+			return NotesReasonModelMissing, fmt.Sprintf("The notes engine is not downloaded yet (about %.1f GB).", float64(size)/1e9)
 		}
 	} else if !isRegularFile(c.NotesBin) {
 		return NotesReasonEngineMissing, "This ox-say install has no notes engine. Update ox-say."

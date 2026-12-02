@@ -94,6 +94,7 @@
 "menu.meeting.downloading" = "Downloading notes model… %@";
 "menu.meeting.notes_need_update" = "Notes need an OxSay update";
 "menu.meeting.notes_unsupported" = "Notes are not available on this Mac";
+"menu.meeting.notes_need_macos" = "Notes need macOS 15 or later";
 "badge.rec" = "REC %@";
 "badge.stop" = "Stop";
 "badge.dont_record" = "Don't record this one";

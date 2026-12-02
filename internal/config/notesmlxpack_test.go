@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -58,8 +59,9 @@ func TestNotesBlockChecksThePackForAnMLXResolution(t *testing.T) {
 	pack := filepath.Join(dir, "pack")
 	c := &Config{NotesBin: llm, NotesPackagedBin: llm, NotesMLXPackDir: pack}
 
-	if code, _ := c.NotesBlock(res); code != NotesReasonEngineMissing {
-		t.Fatalf("no pack, ox-llm present: code = %q, want %q", code, NotesReasonEngineMissing)
+	// ox-llm is no engine for an MLX model: with no pack the answer is the download of the pack (a Mac the pack fits).
+	if code, reason := c.NotesBlock(res); code != NotesReasonModelMissing || !strings.Contains(reason, "engine") {
+		t.Fatalf("no pack, ox-llm present: %q %q, want model_missing naming the engine", code, reason)
 	}
 	py := c.NotesMLXPython()
 	if err := os.MkdirAll(filepath.Dir(py), 0o755); err != nil {

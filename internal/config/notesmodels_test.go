@@ -855,3 +855,95 @@ func TestNotesTransitionRanking(t *testing.T) {
 		})
 	}
 }
+
+// notesMixedKindCatalog is the Release N shape: a standard GGUF and a compact MLX row (kinds differ across engines).
+func notesMixedKindCatalog() (gguf, mlxCompact NotesModelEntry, catalog []NotesModelEntry) {
+	c := notesMigrationCatalog()
+	gguf, mlxStandard := c[0], c[1]
+	mlxCompact = mlxStandard
+	mlxCompact.ID, mlxCompact.Name, mlxCompact.Kind, mlxCompact.Dir = "mlx-compact", "MLX compact", NotesKindCompact, "compact-mlx"
+	return gguf, mlxCompact, []NotesModelEntry{gguf, mlxCompact}
+}
+
+// On a supported Apple Silicon Mac the preferred engine ranks first and the kind only within an engine: an installed
+// compact MLX row beats an installed standard GGUF, with nothing installed the download target is the MLX row, and an
+// installed GGUF is a legacy_engine stand-in for an MLX target of another kind. Intel keeps its GGUF.
+// Mutation: notesAutomaticCandidates, sort by kind before engine -> the first two rows and the third's fallback RED.
+func TestNotesTransitionRankingAcrossKinds(t *testing.T) {
+	dir := "/models"
+	gguf, mlxCompact, catalog := notesMixedKindCatalog()
+	arm := notesHost(32, "arm64", 26, true)
+	for _, tc := range []struct {
+		name     string
+		host     NotesHost
+		have     []string
+		wantID   string
+		fallback string
+		wantInst bool
+	}{
+		{"installed compact MLX beats installed standard GGUF", arm, []string{gguf.Path(dir), mlxCompact.Path(dir)}, mlxCompact.ID, "", true},
+		{"nothing installed: the download target is the MLX row", arm, nil, mlxCompact.ID, "", false},
+		{"only the standard GGUF: it runs, marked for the upgrade to the MLX target of another kind", arm, []string{gguf.Path(dir)}, gguf.ID, NotesFallbackLegacyEngine, true},
+		{"Intel keeps its GGUF", notesHost(32, "x86_64", 15, false), nil, gguf.ID, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ResolveNotesModel(NotesResolveInput{ModelsDir: dir, Host: tc.host, Catalog: catalog, Installed: notesHave(tc.have...)})
+			if got.ID != tc.wantID || got.Fallback != tc.fallback || got.Installed != tc.wantInst {
+				t.Fatalf("resolved %s fallback %q installed %v; want %s %q %v", got.ID, got.Fallback, got.Installed, tc.wantID, tc.fallback, tc.wantInst)
+			}
+		})
+	}
+	if e := NotesAutomaticEntry(catalog, arm); e == nil || e.ID != mlxCompact.ID {
+		t.Fatalf("the automatic target on arm64 = %+v, want the MLX row", e)
+	}
+}
+
+// A fresh Apple Silicon install has neither the model nor the engine pack, and the installer fetches both in one go: the
+// verdict is "download" (model_missing), not engine_missing. A Mac that no pack fits stays engine_missing, and so does
+// nothing else. A complete model whose pack is missing is a download too (the pack alone).
+// Mutation: NotesBlock, return engine_missing for a missing pack whatever fits -> the first two rows RED.
+func TestNotesBlockOffersTheDownloadWhenThePackIsInstallable(t *testing.T) {
+	entry := NotesModelEntry{
+		ID: "mlx-test", Kind: NotesKindStandard, Name: "MLX test", Engine: NotesEngineMLX, Dir: "mlx-test",
+		Files: []NotesFile{{Name: "model.safetensors", Bytes: 2_000_000_000}}, MinMemoryGB: 16, MinMacOS: 15, Arch: "arm64",
+	}
+	host := NotesHost{HostMem: 32 << 30, Arch: "arm64", MacOSMajor: 26, MacOSMinor: 2}
+	c := &Config{NotesMLXPackDir: filepath.Join(t.TempDir(), "pack")}
+	res := NotesResolution{Source: NotesSourceAutomatic, ID: entry.ID, Entry: &entry, Path: entry.Path("/models"), Host: host}
+	if code, reason := c.NotesBlock(res); code != NotesReasonModelMissing || !strings.Contains(reason, "engine") {
+		t.Fatalf("both missing: %q %q, want model_missing mentioning the engine", code, reason)
+	}
+	res.Installed = true
+	if code, reason := c.NotesBlock(res); code != NotesReasonModelMissing || !strings.Contains(reason, "engine") {
+		t.Fatalf("complete model, pack missing: %q %q, want model_missing (a download) mentioning the engine", code, reason)
+	}
+	old := NotesMLXPacks
+	NotesMLXPacks = nil
+	t.Cleanup(func() { NotesMLXPacks = old })
+	if code, _ := c.NotesBlock(res); code != NotesReasonEngineMissing {
+		t.Fatalf("no pack fits this Mac: %q, want engine_missing", code)
+	}
+}
+
+// One floor: a catalog GGUF and a custom GGUF get the same verdict, sentence included, on every arm64/macOS combination.
+// Mutation: config.go NotesBlock, a floor of its own for custom models that drifts from notesMinMacOSFor -> RED.
+func TestNotesBlockAppliesOneFloorToCatalogAndCustomGGUF(t *testing.T) {
+	_, _, catalog := notesMixedKindCatalog()
+	gguf := catalog[0]
+	bin := filepath.Join(t.TempDir(), "ox-llm")
+	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := &Config{NotesBin: bin}
+	for _, host := range []NotesHost{
+		notesHost(32, "arm64", 14, true), notesHost(32, "arm64", 15, true), notesHost(32, "arm64", 0, true), notesHost(32, "x86_64", 14, false),
+	} {
+		cat := NotesResolution{Source: NotesSourceAutomatic, ID: gguf.ID, Entry: &gguf, Path: gguf.Path("/models"), Host: host, Installed: true}
+		own := NotesResolution{Source: NotesSourceEnv, ID: NotesCustomID, Path: "/own/model.gguf", Host: host, Installed: true}
+		cc, cr := c.NotesBlock(cat)
+		oc, or := c.NotesBlock(own)
+		if cc != oc || cr != or {
+			t.Errorf("host %+v: catalog GGUF %q (%s) vs custom GGUF %q (%s)", host, cc, cr, oc, or)
+		}
+	}
+}

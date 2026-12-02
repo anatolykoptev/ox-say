@@ -56,7 +56,14 @@ final class MeetingMenuTests: XCTestCase {
         XCTAssertTrue(shown.first?.0.contains("7 GB") == true && shown.first?.0.contains("(2") == true,
                       "the row carries the daemon's size: \(shown.first?.0 ?? "none")")
         XCTAssertEqual(shown.first?.1, .installNotesModel)
-        XCTAssertFalse(actions(rows(state(notes: legacy))).contains(.installNotesModel), "the plain Download row is not shown with it")
+        // The Upgrade row IS the install action: exactly one such row, and it is the Upgrade one, not the plain Download title.
+        let installTitles = MeetingMenu.rows(state(notes: legacy), text: text).compactMap { row -> String? in
+            if case .item(let title, _, _, .installNotesModel) = row { return title }
+            return nil
+        }
+        XCTAssertEqual(installTitles.count, 1, "one install row: \(installTitles)")
+        XCTAssertTrue(installTitles.first?.hasPrefix("Upgrade notes engine") == true, "and it is the Upgrade row: \(installTitles)")
+        XCTAssertFalse(installTitles.contains(L10nKey.menuMeetingInstallModel.rawValue), "the plain Download title is not shown with it")
         XCTAssertTrue(upgradeRows(NotesStatus(available: true, fallback: "disk", installBytes: 2_700_000_000)).isEmpty, "a disk fallback is not an engine upgrade")
         XCTAssertTrue(upgradeRows(NotesStatus(available: true)).isEmpty, "nothing to upgrade")
         XCTAssertTrue(upgradeRows(NotesStatus(available: true, fallback: "legacy_engine")).isEmpty, "no size from the daemon, no row")
@@ -64,6 +71,32 @@ final class MeetingMenuTests: XCTestCase {
                       "a Mac that cannot run notes is offered no upgrade")
         XCTAssertTrue(upgradeRows(NotesStatus(available: true, installing: true, progressPercent: 10, fallback: "legacy_engine", installBytes: 1)).isEmpty,
                       "while it downloads, progress shows instead")
+    }
+
+    /// A fresh Apple Silicon install has neither the model nor the engine pack and the daemon says "download": the Download
+    /// row shows, once, and no Upgrade row (there is no legacy engine to upgrade from).
+    /// Mutation: NotesStatus.upgradeWouldHelp, true without the fallback code -> RED.
+    func testAFreshInstallOffersTheDownloadRow() {
+        let fresh = NotesStatus(reasonCode: "model_missing", installBytes: 3_000_000_000)
+        let titles = MeetingMenu.rows(state(notes: fresh), text: { $0.rawValue }).compactMap { row -> String? in
+            if case .item(let title, _, _, .installNotesModel) = row { return title }
+            return nil
+        }
+        XCTAssertEqual(titles, [L10nKey.menuMeetingInstallModel.rawValue])
+    }
+
+    /// Apple Silicon below macOS 15 has no notes engine: the daemon says unsupported_os and the menu says why, in a row
+    /// that cannot be clicked, instead of showing nothing.
+    /// Mutation: MeetingMenu.unavailableKey, drop the "unsupported_os" case -> RED.
+    func testUnsupportedOSShowsAnExplainingRow() {
+        let r = MeetingMenu.rows(state(notes: NotesStatus(available: false, reasonCode: "unsupported_os")), text: { $0.rawValue })
+        let shown = r.compactMap { row -> (String, Bool)? in
+            if case .item(let title, _, let enabled, _) = row, title == L10nKey.menuMeetingNotesNeedMacOS.rawValue { return (title, enabled) }
+            return nil
+        }
+        XCTAssertEqual(shown.count, 1, "one row naming the macOS requirement")
+        XCTAssertEqual(shown.first?.1, false, "it is not clickable")
+        XCTAssertFalse(actions(r).contains(.installNotesModel), "no install action for a Mac that cannot run notes")
     }
 
     /// The daemon's /status carries the fallback code and the upgrade size; an older daemon carries neither.

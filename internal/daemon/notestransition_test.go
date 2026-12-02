@@ -83,13 +83,36 @@ func TestNotesStatusOnMacOS14IsUnsupportedOS(t *testing.T) {
 	}
 }
 
-// Nothing installed is the plain Download case (model_missing), not an upgrade: no install_bytes is offered under it.
-// Mutation: notesUpgradeBytes, drop the legacy_engine guard -> RED.
-func TestNotesStatusOffersNoUpgradeWhenNothingIsInstalled(t *testing.T) {
+// With the engine there and only the model missing the Download is the model alone: model_missing, no fallback (nothing
+// is being upgraded) and the model's own size.
+// Mutation: notesOfferBytes, add the pack although it is installed -> RED.
+func TestNotesStatusSizesTheDownloadWhenOnlyTheModelIsMissing(t *testing.T) {
 	m := startMLXInstall(t, nil)
 	m.placePack(t) // the engine is there: what is missing is the model
 	st := m.d.notesStatus()
-	if st.ReasonCode != config.NotesReasonModelMissing || st.Fallback != "" || st.InstallBytes != 0 {
-		t.Fatalf("status reason=%q fallback=%q install_bytes=%d, want model_missing and no upgrade offer", st.ReasonCode, st.Fallback, st.InstallBytes)
+	if st.ReasonCode != config.NotesReasonModelMissing || st.Fallback != "" || st.InstallBytes != mlxTestRows()[0].TotalBytes() {
+		t.Fatalf("status reason=%q fallback=%q install_bytes=%d, want model_missing, no fallback and the model's %d bytes", st.ReasonCode, st.Fallback, st.InstallBytes, mlxTestRows()[0].TotalBytes())
+	}
+}
+
+// A fresh Apple Silicon install has neither the model nor the engine pack, and one install fetches both: /status says
+// "download" (model_missing, which the app turns into the Download row) with the size of both; only a Mac that no pack
+// fits has no engine at all.
+// Mutation: config.NotesBlock, engine_missing for any missing pack -> RED; notesOfferBytes, no size for model_missing -> RED.
+func TestNotesStatusOffersTheDownloadWhenBothArtifactsAreMissing(t *testing.T) {
+	packs := startPackServer(t, nil)
+	packBytes := int64(len(packs.blobs["macos26"]))
+	m := startMLXInstall(t, nil)
+	st := m.d.notesStatus()
+	if st.Available || st.ReasonCode != config.NotesReasonModelMissing {
+		t.Fatalf("status available=%v reason=%q, want model_missing: the installer fetches the pack and the model", st.Available, st.ReasonCode)
+	}
+	if want := mlxTestRows()[0].TotalBytes() + packBytes; st.InstallBytes != want {
+		t.Fatalf("install_bytes = %d, want model + pack %d", st.InstallBytes, want)
+	}
+	config.NotesMLXPacks = nil // restored by startPackServer's cleanup
+	st = m.d.notesStatus()
+	if st.ReasonCode != config.NotesReasonEngineMissing || st.InstallBytes != 0 {
+		t.Fatalf("no pack fits this Mac: reason=%q install_bytes=%d, want engine_missing and no offer", st.ReasonCode, st.InstallBytes)
 	}
 }

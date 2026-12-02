@@ -44,6 +44,7 @@ public enum MeetingMenu {
         switch reasonCode {
         case "engine_missing": return .menuMeetingNotesNeedUpdate
         case "unsupported": return .menuMeetingNotesUnsupported
+        case "unsupported_os": return .menuMeetingNotesNeedMacOS
         default: return nil
         }
     }
