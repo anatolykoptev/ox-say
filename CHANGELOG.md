@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.1.43](https://github.com/anatolykoptev/ox-say/compare/v0.1.42...v0.1.43) (2026-12-02)
+
+
+### Added
+
+* **config:** MLX notes catalog row for Inkling-2-Mini on 36 GB and up ([#708](https://github.com/anatolykoptev/ox-say/issues/708)) ([b009261](https://github.com/anatolykoptev/ox-say/commit/b0092617a782bf4e21e4ac9a521db2e01333ce6a))
+* **config:** notes catalog names engine, file manifest and OS gate ([#688](https://github.com/anatolykoptev/ox-say/issues/688)) ([cd93469](https://github.com/anatolykoptev/ox-say/commit/cd93469742e08fd9f6f839c39c6e0e69f72cd9e8))
+* **daemon:** atomic, manifest-checked installs of MLX notes models and the engine pack ([#703](https://github.com/anatolykoptev/ox-say/issues/703)) ([7d535cf](https://github.com/anatolykoptev/ox-say/commit/7d535cfab3fbd8bfe85004232c35e328c2d94cfe))
+* **daemon:** notes backends behind one interface; MLX runs on the oMLX pack ([#700](https://github.com/anatolykoptev/ox-say/issues/700)) ([d226c70](https://github.com/anatolykoptev/ox-say/commit/d226c7018f491dd8a7b984125855f854d0dec86b))
+* **daemon:** notes installs reuse a verified local copy by APFS clone ([#711](https://github.com/anatolykoptev/ox-say/issues/711)) ([d212eba](https://github.com/anatolykoptev/ox-say/commit/d212eba1e0f381a4591423b7dd5ee2f4261c5358))
+* **diar:** split a shared Nemotron slot by speaker embeddings (eDIAR rules) ([#684](https://github.com/anatolykoptev/ox-say/issues/684)) ([b3bf36b](https://github.com/anatolykoptev/ox-say/commit/b3bf36b05d712dbd9b116b51fceff4d7a5e3802a))
+* **meeting:** cap the notes map schema arrays (points 45, action_items 12, numbers 63) ([#699](https://github.com/anatolykoptev/ox-say/issues/699)) ([8fba407](https://github.com/anatolykoptev/ox-say/commit/8fba407ce4d47d2168cf68e33be0975c2954b99c))
+* **meeting:** fail closed on an unenforced notes schema ([#674](https://github.com/anatolykoptev/ox-say/issues/674)) ([b27dd3b](https://github.com/anatolykoptev/ox-say/commit/b27dd3ba569997cbb34b9f4717707d801837f730))
+* **mlx-pack:** apply engine/mlx/patches to the installed oMLX ([#695](https://github.com/anatolykoptev/ox-say/issues/695)) ([c6bfdeb](https://github.com/anatolykoptev/ox-say/commit/c6bfdeb96415786800ab09d22831767d6d52e0af))
+* **notes:** a Details section from a second pass, on by default ([#714](https://github.com/anatolykoptev/ox-say/issues/714)) ([ac2e03d](https://github.com/anatolykoptev/ox-say/commit/ac2e03d9a7698de8b935b93eea5ac68e475bfee8))
+* **notes:** MLX tier rows - Inkling oQ3e/oQ2.5e, Qwen3.5 9B/4B on every Apple Silicon Mac from 16 GB ([#721](https://github.com/anatolykoptev/ox-say/issues/721)) ([299875a](https://github.com/anatolykoptev/ox-say/commit/299875a3c0e65a8ba9173079a7c43514e2a06682))
+* **notes:** move arm64 installs to MLX without stopping notes ([#707](https://github.com/anatolykoptev/ox-say/issues/707)) ([82f91e6](https://github.com/anatolykoptev/ox-say/commit/82f91e6658b05a0b369b91ed1fad6039ae3f8530))
+* **notes:** pin the oMLX 0.8.4 notes pack r2 ([#696](https://github.com/anatolykoptev/ox-say/issues/696)) ([4b86477](https://github.com/anatolykoptev/ox-say/commit/4b86477264cca68013651f41054a0b10d505e1ea))
+* **scripts:** real-model release gate for MLX notes; notes performance docs ([#709](https://github.com/anatolykoptev/ox-say/issues/709)) ([6c07f11](https://github.com/anatolykoptev/ox-say/commit/6c07f119210cc47cdab26adfbbd37dcdf71ba82f))
+
+
+### Fixed
+
+* **ci:** upgrade test picks only app release tags as the baseline ([#720](https://github.com/anatolykoptev/ox-say/issues/720)) ([58dc980](https://github.com/anatolykoptev/ox-say/commit/58dc9807ad8172f47acdec1d274cad1273672a07))
+* **daemon:** local-copy reuse hardening ([#716](https://github.com/anatolykoptev/ox-say/issues/716)) ([fe7c4ec](https://github.com/anatolykoptev/ox-say/commit/fe7c4ecb50b81229931b8890191645174a464bec))
+* **daemon:** MLX install follow-ups from [#703](https://github.com/anatolykoptev/ox-say/issues/703) review ([#705](https://github.com/anatolykoptev/ox-say/issues/705)) ([7146311](https://github.com/anatolykoptev/ox-say/commit/7146311a8782f734d66a2fe459c7e7f8368ce35b))
+* **meeting:** the 8 % voice bar folded real speakers of long meetings into the chair's voice ([#679](https://github.com/anatolykoptev/ox-say/issues/679)) ([8abddb9](https://github.com/anatolykoptev/ox-say/commit/8abddb9954bfb2fb52c00040ff2e30fa22a50728))
+* **meeting:** wait out the notes server memory guard instead of losing the chunk ([#682](https://github.com/anatolykoptev/ox-say/issues/682)) ([fff632e](https://github.com/anatolykoptev/ox-say/commit/fff632e8c250cc9eaa1e6ec0ee159d1b2460cbdf))
+* **mlx-pack:** build the git-dependency wheels reproducibly ([#697](https://github.com/anatolykoptev/ox-say/issues/697)) ([0c9babf](https://github.com/anatolykoptev/ox-say/commit/0c9babf62b30be66e61c4d51ff3f3699f970651a))
+* **notes:** name why a glean dedup call failed; read Metal total on MLX installs ([#718](https://github.com/anatolykoptev/ox-say/issues/718)) ([40c10c5](https://github.com/anatolykoptev/ox-say/commit/40c10c569cfecdec17db2f3c1f7aa2e8f0a52acc))
+* **notes:** turn thinking off the way the served model honours it; summary schema by default ([#713](https://github.com/anatolykoptev/ox-say/issues/713)) ([808cbe8](https://github.com/anatolykoptev/ox-say/commit/808cbe89cd5a1d2ded018f301d2c19c3e4c2794d))
+* **test:** pin the diarization fetch tests to the Nemotron set ([#723](https://github.com/anatolykoptev/ox-say/issues/723)) ([6fb7223](https://github.com/anatolykoptev/ox-say/commit/6fb7223a302b2d13c9ac2510c1fb25c5d8732d79))
+
 ## [0.1.42](https://github.com/anatolykoptev/ox-say/compare/v0.1.41...v0.1.42) (2026-11-20)
 
 
