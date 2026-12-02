@@ -194,6 +194,11 @@ if [ "$notes_dir_only" = 1 ]; then
         case "$spec_name" in
             /* | *" "* | "") echo "--notes-dir: a file name must be a relative path without spaces: $spec_name" >&2; exit 2 ;;
         esac
+        # The marker is written into the staged directory last; a marker named like a model file would empty that file.
+        if [ "$spec_name" = "$notes_marker" ]; then
+            echo "--notes-dir: the install marker must not be a model file: $notes_marker" >&2
+            exit 2
+        fi
     done
 fi
 home=${OX_SAY_HOME:-"$HOME/Library/Application Support/ox-say"}

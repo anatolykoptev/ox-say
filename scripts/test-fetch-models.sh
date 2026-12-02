@@ -903,7 +903,8 @@ bad_nd "a --notes-dir call with a path for a directory name is refused" --notes-
 bad_nd "a --notes-dir call with no file is refused" --notes-dir mdl "$nd_url"
 bad_nd "a --notes-dir call with a non-HF URL is refused" --notes-dir mdl "https://example.com/x/resolve/$nd_rev" "config.json:$nd_c_sha:$nd_c_size"
 bad_nd "a --notes-dir call with a floating revision is refused" --notes-dir mdl https://huggingface.co/example/m/resolve/main "config.json:$nd_c_sha:$nd_c_size"
-bad_nd "a --notes-dir call with a file name that leaves the directory is refused" --notes-dir mdl "$nd_url" "../config.json:$nd_c_sha:$nd_c_size"
+bad_nd "a --notes-dir call with a file name that leaves the directory is refused" --notes-dir mdl "$nd_url" "../config.json:$nd_c_sha:$nd_c_size" --install-marker .ox-say-install
+bad_nd "a --notes-dir call whose marker is named like a model file is refused" --notes-dir mdl "$nd_url" "config.json:$nd_c_sha:$nd_c_size" --install-marker config.json
 bad_nd "a --notes-dir call without --install-marker is refused" --notes-dir mdl "$nd_url" "config.json:$nd_c_sha:$nd_c_size"
 bad_nd "a --notes-dir call with a path for the marker is refused" --notes-dir mdl "$nd_url" "config.json:$nd_c_sha:$nd_c_size" --install-marker sub/marker
 bad_nd "--notes-dir next to --notes is refused" --notes-dir mdl "$nd_url" "config.json:$nd_c_sha:$nd_c_size" --notes "$name" "$notes_sha" "$notes_url"
@@ -929,8 +930,9 @@ if [ "$rc" -ne 0 ] && [ ! -e "$d/mdl" ]; then pass "a file with a wrong checksum
 case $out in *"checksum mismatch for mdl.part/config.json"*) pass "the mismatch names the file" ;; *) fail "no mismatch message: $out" ;; esac
 # the manifest's size is checked as well
 d=$tmp/nd-size; mkdir -p "$d"
-out=$(PATH="$nd/bin:$PATH" bash "$root/scripts/fetch-models.sh" --notes-dir mdl "$nd_url" "model.safetensors:$nd_w_sha:$((nd_w_size + 1))" "config.json:$nd_c_sha:$nd_c_size" "$d" 2>&1); rc=$?
+out=$(PATH="$nd/bin:$PATH" bash "$root/scripts/fetch-models.sh" --notes-dir mdl "$nd_url" "model.safetensors:$nd_w_sha:$((nd_w_size + 1))" "config.json:$nd_c_sha:$nd_c_size" --install-marker .ox-say-install "$d" 2>&1); rc=$?
 if [ "$rc" -ne 0 ] && [ ! -e "$d/mdl" ]; then pass "a file of the wrong size is refused"; else fail "size: exit $rc, $out"; fi
+case $out in *"size mismatch for mdl.part/model.safetensors"*|*"size mismatch for model.safetensors"*) pass "the size mismatch names the file" ;; *) fail "no size-mismatch message: $out" ;; esac
 
 # SEC-CR-001: a directory at the final path that the installer did not create is never replaced or deleted. It is
 # refused before anything is downloaded; one the installer made (it carries the marker) is swapped by rename, the old
