@@ -28,7 +28,7 @@ func TestComposeStopsAtTheFirstEngineDownError(t *testing.T) {
 	if n := len(Chunk(text, ChunkChars)); n < 2 {
 		t.Fatalf("test transcript has %d chunk(s), want at least 2", n)
 	}
-	_, err := Composer{Chat: chat}.Compose(context.Background(), text, Labels{}, "en")
+	_, err := Composer{NoGlean: true, Chat: chat}.Compose(context.Background(), text, Labels{}, "en")
 	var down *EngineDownError
 	if !errors.As(err, &down) || errors.Is(err, ErrNoNotes) {
 		t.Fatalf("err = %v, want the engine-down error itself", err)
@@ -63,7 +63,7 @@ var startTimeout = &EngineDownError{Err: errors.New("engine did not become healt
 // call, no notes).
 func TestComposeRestartsOnceAfterARetryableStartFailure(t *testing.T) {
 	chat := &scriptChat{errs: []error{startTimeout}}
-	n, err := Composer{Chat: chat}.Compose(context.Background(), "hello there", Labels{}, "en")
+	n, err := Composer{NoGlean: true, Chat: chat}.Compose(context.Background(), "hello there", Labels{}, "en")
 	if err != nil || n.Summary == "" {
 		t.Fatalf("notes = %+v, err = %v, want the notes after one more start", n, err)
 	}
@@ -79,7 +79,7 @@ func TestComposeRestartsOnceAfterARetryableStartFailure(t *testing.T) {
 func TestComposeStopsAfterTwoRetryableStartFailures(t *testing.T) {
 	chat := &scriptChat{errs: []error{startTimeout, startTimeout, startTimeout}}
 	text := strings.Repeat("word ", ChunkChars/5*2)
-	_, err := Composer{Chat: chat}.Compose(context.Background(), text, Labels{}, "en")
+	_, err := Composer{NoGlean: true, Chat: chat}.Compose(context.Background(), text, Labels{}, "en")
 	var down *EngineDownError
 	if !errors.As(err, &down) || !strings.Contains(err.Error(), "healthy") {
 		t.Fatalf("err = %v, want the engine-down error with its cause", err)
@@ -96,7 +96,7 @@ func TestComposeStopsAfterTwoRetryableStartFailures(t *testing.T) {
 func TestComposeSpendsItsOneExtraStartAcrossChunks(t *testing.T) {
 	chat := &scriptChat{errs: []error{startTimeout, nil, startTimeout, nil}}
 	text := strings.Repeat("word ", ChunkChars/5*2)
-	_, err := Composer{Chat: chat}.Compose(context.Background(), text, Labels{}, "en")
+	_, err := Composer{NoGlean: true, Chat: chat}.Compose(context.Background(), text, Labels{}, "en")
 	var down *EngineDownError
 	if !errors.As(err, &down) {
 		t.Fatalf("err = %v, want the engine-down error", err)
@@ -132,7 +132,7 @@ func TestComposeSpendsItsBudgetAndSkipsTheRest(t *testing.T) {
 	if n := len(Chunk(text, ChunkChars)); n < 8 {
 		t.Fatalf("test transcript has %d chunk(s), want at least 8", n)
 	}
-	n, err := Composer{Chat: chat, CallTimeout: 50 * time.Millisecond}.Compose(context.Background(), text, Labels{}, "en")
+	n, err := Composer{NoGlean: true, Chat: chat, CallTimeout: 50 * time.Millisecond}.Compose(context.Background(), text, Labels{}, "en")
 	if err != nil {
 		t.Fatalf("err = %v, want the first chunk's notes to merge", err)
 	}

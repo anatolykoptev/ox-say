@@ -115,7 +115,7 @@ func ownerFixtures(t *testing.T) []ownerFixture {
 
 func composeWith(t *testing.T, f *fakeChat, text string, l Labels, lang string) Notes {
 	t.Helper()
-	n, err := Composer{Chat: f}.Compose(context.Background(), expandPad(text), l, lang)
+	n, err := Composer{NoGlean: true, Chat: f}.Compose(context.Background(), expandPad(text), l, lang)
 	if err != nil {
 		t.Fatalf("Compose: %v", err)
 	}
@@ -820,7 +820,7 @@ func TestComposeCancelledInTheReduceCallReturnsTheCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f := &cancelOnCall{fakeChat: fakeChat{replies: []string{fx.replies[0], fx.replies[1]}}, at: 2, cancel: cancel}
-	_, err := Composer{Chat: f}.Compose(ctx, expandPad(fx.transcript), Labels{}, "en")
+	_, err := Composer{NoGlean: true, Chat: f}.Compose(ctx, expandPad(fx.transcript), Labels{}, "en")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}

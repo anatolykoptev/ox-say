@@ -50,7 +50,7 @@ func TestMergeSummaryUsesTheSummarySchema(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := &fakeChat{replies: []string{tc.reply}}
-			got := Composer{Chat: f}.mergeSummary(context.Background(), parts, "fallback", "en")
+			got := Composer{NoGlean: true, Chat: f}.mergeSummary(context.Background(), parts, "fallback", "en")
 			if len(f.reqs) != 1 || !isSummaryCall(f.reqs[0]) {
 				t.Fatalf("requests = %+v, want one call with the {summary} schema", f.reqs)
 			}

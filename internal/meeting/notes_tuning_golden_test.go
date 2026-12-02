@@ -25,7 +25,8 @@ type recordingServer struct {
 	bodies []string
 }
 
-// kindOf tells the calls apart by what the request carries: the chunk schema has "points", the pair schema "settles",
+// kindOf tells the calls apart by what the request carries: the chunk schema has "points" (the glean call is the same
+// schema continued with the glean prompt), the dedup call's has "keep", the pair schema "settles",
 // and the summary merge's schema is the one-property {"summary"} object. Anything else is "unknown", which the server
 // refuses (a new kind of request must be classified here on purpose, never answered as a summary by default).
 func kindOf(body []byte) string {
@@ -42,6 +43,10 @@ func kindOf(body []byte) string {
 	switch {
 	case b.RF == nil:
 		return "unknown"
+	case b.RF.JS.Schema.Props["keep"] != nil:
+		return "dedup"
+	case b.RF.JS.Schema.Props["points"] != nil && strings.Contains(string(body), gleanPrompt[:20]):
+		return "glean"
 	case b.RF.JS.Schema.Props["points"] != nil:
 		return "chunk"
 	case b.RF.JS.Schema.Props["settles"] != nil:
@@ -103,6 +108,10 @@ func goldenReply(kind string, n int, body []byte) (string, int) {
 			return `{"summary":"First part.","points":[{"text":"Who pays for the venue?","status":"open","quote":""}],"action_items":[],"numbers":["3 days"]}`, 0
 		}
 		return `{"summary":"Later part.","points":[{"text":"The client pays for the venue","status":"decided","quote":"happy to start with the status of the proposal"}],"action_items":[],"numbers":[]}`, 0
+	case "glean":
+		return `{"summary":"","points":[{"text":"The venue booking deadline moves to the first of March for every speaker on the panel","status":"open","quote":""}],"action_items":[],"numbers":[]}`, 0
+	case "dedup":
+		return `{"keep":[1]}`, 0
 	case "pair":
 		return `{"settles":[]}`, 0
 	case "summary":
@@ -115,7 +124,7 @@ func goldenReply(kind string, n int, body []byte) (string, int) {
 // and reviewed as a request diff.
 func TestDefaultTuningSendsTheSameRequestBytesAsBefore(t *testing.T) {
 	rs := newRecordingServer(t, goldenReply)
-	c := Composer{Chat: HTTPChat{BaseURL: rs.URL, Client: rs.Client()}}
+	c := Composer{Chat: HTTPChat{BaseURL: rs.URL, Client: rs.Client()}} // the zero value: the shipped pipeline, second look on
 	if _, err := c.Compose(context.Background(), goldenTranscript(), Labels{Me: "Me", Them: "Speaker"}, "en"); err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +155,7 @@ func TestDefaultTuningSendsTheSameRequestBytesAsBefore(t *testing.T) {
 // Mutation: notes.go chunkSchema, delete one of the three maxItems keys -> RED.
 func TestChunkSchemaCapsTheMapArraysOnTheWire(t *testing.T) {
 	rs := newRecordingServer(t, goldenReply)
-	c := Composer{Chat: HTTPChat{BaseURL: rs.URL, Client: rs.Client()}}
+	c := Composer{NoGlean: true, Chat: HTTPChat{BaseURL: rs.URL, Client: rs.Client()}}
 	if _, err := c.Compose(context.Background(), goldenTranscript(), Labels{Me: "Me", Them: "Speaker"}, "en"); err != nil {
 		t.Fatal(err)
 	}

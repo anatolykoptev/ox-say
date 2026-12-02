@@ -19,7 +19,7 @@ import (
 func TestComposeEngineDownWrappingADeadlineIsNotTheRunBudget(t *testing.T) {
 	down := &EngineDownError{Err: fmt.Errorf("start: %w", context.DeadlineExceeded), Retryable: false, Reason: FailNotesEngineTimeout}
 	chat := &fakeChat{errs: []error{down}}
-	_, err := (Composer{Chat: chat}).Compose(context.Background(), splitTranscript(10), Labels{Me: "Me"}, "en")
+	_, err := (Composer{NoGlean: true, Chat: chat}).Compose(context.Background(), splitTranscript(10), Labels{Me: "Me"}, "en")
 	var got *EngineDownError
 	if !errors.As(err, &got) {
 		t.Fatalf("err = %v, want the EngineDownError (not ErrNoNotes or a skipped run)", err)
@@ -70,7 +70,7 @@ func TestComposeKeepsFinishedHalvesWhenTheRunBudgetEnds(t *testing.T) {
 	if n := len(Chunk(text, ChunkChars)); n != 1 {
 		t.Fatalf("fixture is %d chunks, want 1", n)
 	}
-	n, err := (Composer{Chat: chat, CallTimeout: time.Second}).Compose(context.Background(), text, Labels{Me: "Me"}, "en")
+	n, err := (Composer{NoGlean: true, Chat: chat, CallTimeout: time.Second}).Compose(context.Background(), text, Labels{Me: "Me"}, "en")
 	if err != nil {
 		t.Fatalf("Compose = %v, want the finished quarters' notes", err)
 	}

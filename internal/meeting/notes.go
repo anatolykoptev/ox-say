@@ -131,6 +131,12 @@ type ChunkNotes struct {
 	// Points are the chunk's decisions and open questions with the status the code settled on, kept so MergeChunks
 	// can let a later part overrule an earlier one. Not stored: Decisions and OpenQuestions are the stored form.
 	Points []Point `json:"-"`
+	// Details are the lines of the last section: what a second look at the chunk found (the glean pass), one line each,
+	// kept apart from the sections above. Absent from the stored notes when the second look found nothing new.
+	Details []string `json:"details,omitempty"`
+	// detailKeys is, per Details line, the text a main-section item is compared against (the point, the task's what, the
+	// number). Not stored.
+	detailKeys []string
 }
 
 // Notes are the finished notes. SkippedChunks lists the zero-based chunks
@@ -277,6 +283,7 @@ func mergeChunks(parts []ChunkNotes, l Labels, claims []settleClaim) Notes {
 	n.Decisions, n.OpenQuestions = mergePoints(flattenPoints(parts), claims)
 	n.Numbers = dedupeLines(n.Numbers, false)
 	n.ActionItems = dedupeActions(n.ActionItems, l)
+	n.Details = filterDetails(mergeDetails(parts, n), n)
 	return n
 }
 
@@ -469,24 +476,45 @@ type Request struct {
 	System, User string
 	Schema       map[string]any
 	MaxTokens    int
+	// Assistant and Then continue the exchange: the model's own earlier answer to System and User, and a second user
+	// message after it. Both empty is the single exchange.
+	Assistant, Then string
 }
 
 // ErrNoNotes: the model failed on every chunk.
 var ErrNoNotes = errors.New("meeting: the notes model failed on every part of the transcript")
 
-// The map-step array caps are the largest count seen in stock output on 12 real meetings x 1.15, rounded up;
-// the eval had 0 cap hits in 80 calls.
-const (
-	maxChunkPoints      = 45
-	maxChunkActionItems = 12
-	maxChunkNumbers     = 63
+// arrayCaps are the maxItems of the answer arrays, per call: Map for the map step, Glean for the second look at a chunk.
+// One table, so the two calls' caps are read side by side. The map caps are the largest count seen in stock output on
+// 12 real meetings x 1.15, rounded up (0 cap hits in 80 calls). The glean caps are the evaluated ones (ADDENDUM13: 83,
+// 12, 82): they bound a repeating loop (a numbers answer that said "2020s" 75 times) without cutting legitimate output.
+var arrayCaps = map[string]struct{ Map, Glean int }{
+	"points":       {Map: 45, Glean: 83},
+	"action_items": {Map: 12, Glean: 12},
+	"numbers":      {Map: 63, Glean: 82},
+}
+
+// Kept as names for the map caps other code and tests read.
+var (
+	maxChunkPoints      = arrayCaps["points"].Map
+	maxChunkActionItems = arrayCaps["action_items"].Map
+	maxChunkNumbers     = arrayCaps["numbers"].Map
 )
 
 // chunkSchema is the answer shape of a map step (a chunkAnswer); llama-server
 // turns it into a grammar, so the reply is always parseable JSON of this
 // shape. A point has one status, so it cannot be both a decision and an open
 // question; the enums keep the evidence to the four values the code knows.
-func chunkSchema() map[string]any {
+func chunkSchema() map[string]any { return chunkSchemaWith(false) }
+
+// chunkSchemaWith is chunkSchema with the glean caps when glean is true.
+func chunkSchemaWith(glean bool) map[string]any {
+	capOf := func(name string) int {
+		if glean {
+			return arrayCaps[name].Glean
+		}
+		return arrayCaps[name].Map
+	}
 	str := map[string]any{"type": "string"}
 	quoteStr := map[string]any{"type": "string", "maxLength": maxQuoteRunes}
 	enum := func(vals ...string) map[string]any { return map[string]any{"type": "string", "enum": vals} }
@@ -494,13 +522,13 @@ func chunkSchema() map[string]any {
 		"type": "object",
 		"properties": map[string]any{
 			"summary": str,
-			"points": map[string]any{"type": "array", "maxItems": maxChunkPoints, "items": map[string]any{
+			"points": map[string]any{"type": "array", "maxItems": capOf("points"), "items": map[string]any{
 				"type":                 "object",
 				"properties":           map[string]any{"text": str, "status": enum(statusDecided, statusOpen), "quote": quoteStr},
 				"required":             []string{"text", "status", "quote"},
 				"additionalProperties": false,
 			}},
-			"action_items": map[string]any{"type": "array", "maxItems": maxChunkActionItems, "items": map[string]any{
+			"action_items": map[string]any{"type": "array", "maxItems": capOf("action_items"), "items": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"what": str, "owner": str, "requested_by": str,
@@ -509,7 +537,7 @@ func chunkSchema() map[string]any {
 				"required":             []string{"what", "owner", "requested_by", "owner_evidence", "quote", "when"},
 				"additionalProperties": false,
 			}},
-			"numbers": map[string]any{"type": "array", "maxItems": maxChunkNumbers, "items": str},
+			"numbers": map[string]any{"type": "array", "maxItems": capOf("numbers"), "items": str},
 		},
 		"required":             []string{"summary", "points", "action_items", "numbers"},
 		"additionalProperties": false,
@@ -645,6 +673,9 @@ type Composer struct {
 	Sleep func(ctx context.Context, d time.Duration) error
 	// OnMemoryWait is told true as a chunk starts a wait for the server's memory and false as it ends (nil: no one).
 	OnMemoryWait func(waiting bool)
+	// NoGlean turns the second look at each chunk (and with it the Details section) off. It exists for an eval that A/Bs
+	// the pass; the zero value is the shipped pipeline, glean on.
+	NoGlean bool
 	// mem is the memory wait left to the chunk Compose is summarising; nil gives each call its own budget.
 	mem *memBudget
 }
@@ -935,7 +966,12 @@ func (c Composer) chunk(ctx context.Context, l Labels, lang string, i, total int
 			var out chunkAnswer
 			if err = json.Unmarshal([]byte(raw), &out); err == nil {
 				if !out.empty() {
-					return out.notes(text, l), nil
+					got := out.notes(text, l)
+					if !c.NoGlean {
+						// The second look can only add: any failure of it leaves the first answer's notes as they are.
+						got.setDetails(c.glean(ctx, req, raw, out, i).notes(text, l), lang)
+					}
+					return got, nil
 				}
 				err = errEmptyNotes
 			}
