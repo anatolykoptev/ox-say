@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -261,5 +263,42 @@ func TestMeetingLiveToolClampsACursorAheadOfTheMeeting(t *testing.T) {
 	}
 	if r2 := callMCP(t, cs, "meeting_live", map[string]any{"after": 2, "wait_s": 0}); r2["note"] != nil || r2["next"] != float64(2) {
 		t.Fatalf("a cursor at the last caption is not ahead: %v", r2)
+	}
+}
+
+// An unreadable manifest answers "cannot be read" (with no path leaked), not "no such meeting"; a missing id still
+// gets "no such meeting".
+func TestMeetingLiveToolUnreadableManifestIsNotMissing(t *testing.T) {
+	d, _ := meetingFixture(t, unifiedMemory)
+	cs := mcpSession(t, d)
+	m, dir, err := d.Meet.Store.Create(meeting.Manifest{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, meeting.ManifestFile), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	call := func(id string) string {
+		t.Helper()
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "meeting_live", Arguments: map[string]any{"meeting_id": id, "wait_s": 0}})
+		if err != nil {
+			return err.Error()
+		}
+		if !res.IsError {
+			t.Fatalf("meeting_live with an unreadable manifest was accepted: %v", res)
+		}
+		raw, _ := json.Marshal(res.Content)
+		return string(raw)
+	}
+	got := call(m.ID)
+	if !strings.Contains(got, "cannot be read") {
+		t.Fatalf("unreadable manifest answer = %s, want cannot-be-read", got)
+	}
+	if strings.Contains(got, dir) || strings.Contains(got, d.Cfg.Home) {
+		t.Fatalf("answer leaks a path: %s", got)
+	}
+	missing := call("nope")
+	if !strings.Contains(missing, "no such meeting") {
+		t.Fatalf("missing id answer = %s, want no-such-meeting", missing)
 	}
 }
