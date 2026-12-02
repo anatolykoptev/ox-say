@@ -21,6 +21,9 @@ type notesBackend interface {
 	// Bin is the executable the child is spawned from — the real one, not a launcher that execs into it, so the
 	// restart's orphan reaper matches what runs.
 	Bin(cfg *config.Config) string
+	// MetalSource is how this engine reads the Mac's Metal working-set total (the GPU budget the fit and the make-room
+	// step read) without any other engine's binary.
+	MetalSource(cfg *config.Config) metalSource
 	// Plan decides one spawn: llamacpp fits the model to the GPU budget, mlx has no fit and a fixed context.
 	Plan(d *Daemon, res config.NotesResolution) notesPlan
 	Args(cfg *config.Config, port int, p notesPlan) []string
@@ -191,6 +194,9 @@ func (llamaBackend) ThinkingOff() map[string]any { return nil }
 
 func (llamaBackend) Name() string                  { return config.NotesEngineLlamaCpp }
 func (llamaBackend) Bin(cfg *config.Config) string { return notesBinPath(cfg) }
+func (llamaBackend) MetalSource(cfg *config.Config) metalSource {
+	return metalSource{Bin: notesBinPath(cfg), Args: []string{"--list-devices"}, Parse: parseListDevicesTotal}
+}
 func (llamaBackend) Plan(d *Daemon, res config.NotesResolution) notesPlan {
 	return d.llamaSpawnPlan(res)
 }

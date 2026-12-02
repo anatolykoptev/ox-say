@@ -34,8 +34,8 @@ func llmEndpointFixture(t *testing.T, edit func(*config.Config)) (*Daemon, *http
 	// The GPU-fit probe execs the notes binary; the fake child answers
 	// nothing useful to it — unknown is the honest answer the code handles.
 	oldProbe, oldWarm := notesGPUWired, notesGPUWarmup
-	notesGPUWired = func(string) (uint64, uint64) { return 0, 0 }
-	notesGPUWarmup = func(string) {}
+	notesGPUWired = func(metalSource) (uint64, uint64) { return 0, 0 }
+	notesGPUWarmup = func(metalSource) {}
 	t.Cleanup(func() { notesGPUWired, notesGPUWarmup = oldProbe, oldWarm })
 	d, mux := meetingFixture(t, func(c *config.Config) {
 		c.NotesBin = os.Args[0]

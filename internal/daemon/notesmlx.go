@@ -46,6 +46,11 @@ func (mlxBackend) Bin(cfg *config.Config) string {
 	return cfg.NotesMLXPython()
 }
 
+// MetalSource is the pack's own interpreter: an MLX install has no ox-llm to ask.
+func (b mlxBackend) MetalSource(cfg *config.Config) metalSource {
+	return metalSource{Bin: b.Bin(cfg), Args: []string{"-I", "-c", mlxMetalScript}, Parse: parseMetalBytes}
+}
+
 // Plan has no fit: the model is loaded whole by the server, and the context the notes ask for is fixed.
 func (mlxBackend) Plan(d *Daemon, res config.NotesResolution) notesPlan {
 	ctx := meeting.NotesContextTokens()
