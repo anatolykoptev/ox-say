@@ -36,8 +36,9 @@
 #   ~/Library/Application Support/ox-say).
 #   OX_SAY_MODELS_FROM=<dir> copies matching files from a local dir instead of
 #   downloading them (the checksum is verified either way). Not for --notes-dir: an MLX model directory is
-#   seeded by the daemon, which treats OX_SAY_MODELS_FROM as one more source directory (one mechanism) and passes the
-#   files it placed, already verified, as --staged-verified <name>.
+#   seeded by the daemon, which treats OX_SAY_MODELS_FROM as one more source directory (one mechanism) and clones what
+#   it finds into the staging directory. This script still hashes every file at publication: a reused file saves the
+#   download, never the final check.
 set -euo pipefail
 
 with_whisper=0
@@ -51,9 +52,6 @@ notes_dir_only=0
 notes_dir=
 notes_dir_url=
 notes_dir_specs=()
-# Files the daemon already placed in the staging directory AFTER checking their size and sha256 itself (a verified local
-# copy, cloned in: no second 17 GB hash here). Only a --notes-dir name; the final size check still runs on every file.
-staged_verified=()
 notes_marker=
 diar_only=0
 nemotron_only=0
@@ -97,14 +95,6 @@ while [ $# -gt 0 ]; do
                 notes_dir_specs+=("$2")
                 shift
             done
-            ;;
-        --staged-verified)
-            if [ $# -lt 2 ]; then
-                echo "--staged-verified wants a file name of the --notes-dir manifest" >&2
-                exit 2
-            fi
-            staged_verified+=("$2")
-            shift
             ;;
         --install-marker)
             if [ $# -lt 2 ]; then
@@ -547,15 +537,6 @@ for entry in "${models[@]}"; do
     remote=${remote:-$name}
     target="$dest/$name"
     mkdir -p "$(dirname "$target")"
-    if [ "$notes_dir_only" = 1 ] && [ -f "$target" ] && [ ! -L "$target" ]; then
-        rel=${name#"$notes_dir.part/"}
-        for v in ${staged_verified[@]+"${staged_verified[@]}"}; do
-            if [ "$v" = "$rel" ]; then
-                echo "reuse   $name"
-                continue 2
-            fi
-        done
-    fi
     if [ -f "$target" ] && [ "$(sha "$target")" = "$want" ]; then
         echo "ok      $name"
         continue

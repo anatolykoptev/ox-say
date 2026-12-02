@@ -1070,7 +1070,10 @@ func (d *Daemon) InstallNotesModel(id string) error {
 	// failure instead: silently fetching a different file leaves the
 	// resolution pointing at the missing one.
 	fallback := ""
-	if err := d.checkNotesInstallDisk(dest, file, target, fetchModel, pack); err != nil {
+	// A model with a local copy on this Mac is budgeted AFTER its verified files are cloned in (the install goroutine checks
+	// what is still to download); the pack is checked now either way. Without a candidate the whole model is checked here.
+	budgetModel := fetchModel && !(target.Engine == config.NotesEngineMLX && d.notesHasReuseCandidates(target))
+	if err := d.checkNotesInstallDisk(dest, file, target, budgetModel, pack); err != nil {
 		fb := config.NotesDiskFallback(config.NotesCatalog, target, res.Host)
 		if fb == nil || id != "" || res.Source != config.NotesSourceAutomatic {
 			return err

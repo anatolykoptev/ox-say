@@ -87,15 +87,10 @@ func (d *Daemon) notesPackToFetch() (*config.NotesMLXPack, error) {
 
 // notesDirFetchArgs is the fetch script's --notes-dir argument list for an MLX catalog entry: derived from its manifest,
 // never typed twice.
-func notesDirFetchArgs(e *config.NotesModelEntry, dest string, staged ...string) []string {
+func notesDirFetchArgs(e *config.NotesModelEntry, dest string) []string {
 	args := []string{"--notes-dir", e.Dir, e.URL}
 	for _, f := range e.Files {
 		args = append(args, f.Name+":"+f.SHA256+":"+strconv.FormatInt(f.Bytes, 10))
-	}
-	// Files a verified local copy already supplied (their size and sha256 were checked by the daemon): the script skips
-	// hashing them again.
-	for _, name := range staged {
-		args = append(args, "--staged-verified", name)
 	}
 	// The ownership marker is defined here and nowhere else: the script takes its name from this argument.
 	return append(args, "--install-marker", notesInstallMarker, dest)
@@ -166,12 +161,29 @@ func (d *Daemon) startMLXInstall(target *config.NotesModelEntry, file, dest, fal
 			}
 		}
 		var tail strings.Builder
+		inPlace := false
 		if err == nil && fetchModel {
-			reused, staged := d.seedNotesStaging(ctx, target, dest)
+			// A local copy first: clones into the staging directory (no extra disk), the whole model in place when the
+			// clone is impossible, else nothing. The disk is budgeted on what is still to download, after this.
+			d.notesDropOwnInPlaceLink(target, dest)
+			seed, serr := d.seedNotesStaging(ctx, target, dest)
 			d.notes.mu.Lock()
-			d.notes.reused = reused
+			d.notes.reused = seed.Reused
 			d.notes.mu.Unlock()
-			cmd := exec.CommandContext(ctx, script, notesDirFetchArgs(target, dest, staged...)...)
+			switch {
+			case serr != nil:
+				err = serr
+			case seed.InPlace != "":
+				err = d.notesLinkInPlace(target, dest, seed.InPlace)
+				inPlace = true
+			default:
+				if derr := d.checkFreeBytes(dest, notesModelRemaining(file, target)+notesDiskMargin); derr != nil {
+					err, code = derr, "disk_full"
+				}
+			}
+		}
+		if err == nil && fetchModel && !inPlace {
+			cmd := exec.CommandContext(ctx, script, notesDirFetchArgs(target, dest)...)
 			cmd.Stderr = &tailWriter{b: &tail}
 			// The fetch gets the lock as fd 3 and its own process group, so killing it takes curl with it.
 			cmd.ExtraFiles = []*os.File{lock}

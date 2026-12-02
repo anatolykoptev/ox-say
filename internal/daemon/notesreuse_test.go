@@ -6,7 +6,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 
 	"github.com/anatolykoptev/ox-say/internal/config"
 	"github.com/anatolykoptev/ox-say/internal/meeting"
+	"github.com/anatolykoptev/ox-say/internal/testutil"
 )
 
 const reuseRev = "0123456789abcdef0123456789abcdef01234567"
@@ -60,6 +60,7 @@ func stagedFile(dest, name string) string { return filepath.Join(dest, "model.pa
 // A Hugging Face cache snapshot at the pinned revision is symlinks to blobs: they resolve, verify and are cloned in.
 // Mutation: notesSourcesFor, drop the Hugging Face snapshot source -> RED (nothing is reused).
 func TestSeedReusesAHuggingFaceCacheSnapshotThroughItsSymlinks(t *testing.T) {
+	skipWithoutClone(t)
 	d, home := reuseDaemon(t)
 	e := reuseEntry(reuseFiles, reuseOrder...)
 	repo := filepath.Join(home, ".cache", "huggingface", "hub", "models--org--model")
@@ -75,11 +76,11 @@ func TestSeedReusesAHuggingFaceCacheSnapshotThroughItsSymlinks(t *testing.T) {
 		}
 	}
 	dest := t.TempDir()
-	reused, staged := d.seedNotesStaging(context.Background(), &e, dest)
-	if len(reused) != 3 || len(staged) != 3 {
-		t.Fatalf("reused %v staged %v, want all three files", reused, staged)
+	seed, err := d.seedNotesStaging(context.Background(), &e, dest)
+	if err != nil || len(seed.Reused) != 3 {
+		t.Fatalf("seed %+v err %v, want all three files", seed, err)
 	}
-	for _, r := range reused {
+	for _, r := range seed.Reused {
 		if r.From != "the Hugging Face cache" {
 			t.Errorf("%s came from %q", r.Name, r.From)
 		}
@@ -95,18 +96,28 @@ func TestSeedReusesAHuggingFaceCacheSnapshotThroughItsSymlinks(t *testing.T) {
 	}
 }
 
+// skipWithoutClone skips a test that needs a real APFS clone on a temp dir that is not on APFS (Linux CI).
+func skipWithoutClone(t *testing.T) {
+	t.Helper()
+	var fs unix.Statfs_t
+	if err := unix.Statfs(t.TempDir(), &fs); err != nil || unix.ByteSliceToString(fs.Fstypename[:]) != "apfs" {
+		t.Skip("the temp dir is not on APFS")
+	}
+}
+
 // A candidate with the manifest's size but other bytes is never used, in any source.
-// Mutation: notesVerifiedLocal, drop the sha256 comparison -> RED.
+// Mutation: notesOpenVerified, drop the sha256 comparison -> RED.
 func TestSeedIgnoresAWrongShaCandidateOfTheRightSize(t *testing.T) {
+	skipWithoutClone(t)
 	d, home := reuseDaemon(t)
 	e := reuseEntry(reuseFiles, reuseOrder...)
 	lm := filepath.Join(home, ".lmstudio", "models", "org", "model")
 	reuseWrite(t, filepath.Join(lm, "config.json"), reuseFiles["config.json"])
 	reuseWrite(t, filepath.Join(lm, "w.safetensors"), strings.Repeat("WEIGHTS-", 64)) // same size, other bytes
 	dest := t.TempDir()
-	reused, staged := d.seedNotesStaging(context.Background(), &e, dest)
-	if len(reused) != 1 || reused[0].Name != "config.json" || reused[0].From != "LM Studio" || len(staged) != 1 {
-		t.Fatalf("reused %v, want only config.json from LM Studio", reused)
+	seed, err := d.seedNotesStaging(context.Background(), &e, dest)
+	if err != nil || len(seed.Reused) != 1 || seed.Reused[0].Name != "config.json" || seed.Reused[0].From != "LM Studio" {
+		t.Fatalf("seed %+v err %v, want only config.json from LM Studio", seed, err)
 	}
 	if _, err := os.Stat(stagedFile(dest, "w.safetensors")); err == nil {
 		t.Fatal("the wrong-content file was staged")
@@ -117,6 +128,7 @@ func TestSeedIgnoresAWrongShaCandidateOfTheRightSize(t *testing.T) {
 // a listed directory holds <dir>/<repo name>/.
 // Mutation: notesSourcesFor, append the listed directories as <dir> without the repo name -> RED.
 func TestSeedFindsListedDirectoriesAndOXSayModelsFrom(t *testing.T) {
+	skipWithoutClone(t)
 	d, _ := reuseDaemon(t)
 	e := reuseEntry(reuseFiles, reuseOrder...)
 	listed, fromEnv := t.TempDir(), t.TempDir()
@@ -130,9 +142,12 @@ func TestSeedFindsListedDirectoriesAndOXSayModelsFrom(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.Cfg.NotesModelsFrom = fromEnv
-	reused, _ := d.seedNotesStaging(context.Background(), &e, t.TempDir())
+	seed, err := d.seedNotesStaging(context.Background(), &e, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	got := map[string]string{}
-	for _, r := range reused {
+	for _, r := range seed.Reused {
 		got[r.Name] = r.From
 	}
 	if len(got) != 2 || got["config.json"] != filepath.Join(listed, "model") || got["w.safetensors"] != filepath.Join(fromEnv, "model") {
@@ -143,16 +158,9 @@ func TestSeedFindsListedDirectoriesAndOXSayModelsFrom(t *testing.T) {
 // The clone is a real APFS clone: it takes no extra disk and survives the original's deletion.
 // Mutation: notesPlaceFile, copy instead of cloning -> RED (the free-space delta is the file's size).
 func TestSeedClonesOnAPFSWithoutExtraDisk(t *testing.T) {
+	skipWithoutClone(t)
 	root := t.TempDir()
-	var fs unix.Statfs_t
-	if err := unix.Statfs(root, &fs); err != nil {
-		t.Skipf("statfs: %v", err)
-	}
-	if name := unix.ByteSliceToString(fs.Fstypename[:]); name != "apfs" {
-		t.Skipf("the temp dir is on %q, not APFS", name)
-	}
 	d, home := reuseDaemon(t)
-	withFreeBytes(t, func(string) (int64, error) { return 1 << 40, nil })
 	big := strings.Repeat("0123456789abcdef", 16<<20) // 256 MB of pattern; the free space below is read for real
 	e := reuseEntry(map[string]string{"w.safetensors": big}, "w.safetensors")
 	src := filepath.Join(home, ".lmstudio", "models", "org", "model", "w.safetensors")
@@ -166,10 +174,10 @@ func TestSeedClonesOnAPFSWithoutExtraDisk(t *testing.T) {
 	}
 	dest := t.TempDir()
 	before := free()
-	reused, _ := d.seedNotesStaging(context.Background(), &e, dest)
+	seed, err := d.seedNotesStaging(context.Background(), &e, dest)
 	after := free()
-	if len(reused) != 1 || reused[0].How != "cloned" {
-		t.Fatalf("reused %v, want one cloned file", reused)
+	if err != nil || len(seed.Reused) != 1 || seed.Reused[0].How != "cloned" {
+		t.Fatalf("seed %+v err %v, want one cloned file", seed, err)
 	}
 	if used := before - after; used > 64<<20 {
 		t.Fatalf("the clone took %d MB of disk, want about none for a 256 MB file", used>>20)
@@ -183,39 +191,119 @@ func TestSeedClonesOnAPFSWithoutExtraDisk(t *testing.T) {
 	}
 }
 
-// Without a clone the file is copied (verified) when the volume has room, and downloaded when it has not.
-// Mutation: notesPlaceFile, copy without the free-space test -> the "no room" row goes RED.
-func TestSeedFallsBackToAVerifiedCopyOnlyWithRoom(t *testing.T) {
+// noClone makes every clone fail the way a cross-volume one does.
+func noClone(t *testing.T) {
+	t.Helper()
+	old := notesCloneFD
+	notesCloneFD = func(_, _ *os.File, _ string) error { return errNotesNoClone }
+	t.Cleanup(func() { notesCloneFD = old })
+}
+
+// Across volumes there is never a second physical copy: a source directory with the whole verified model is used in place
+// (through a link at the usual path, with a sentence that says so); a partial set is downloaded, with the reason.
+// Mutations: seedNotesStaging, copy the bytes when the clone fails -> the staged-file asserts RED; drop the whole-model
+// check -> the partial row goes RED (it links an incomplete directory).
+func TestSeedUsesAWholeModelInPlaceAndNeverCopiesAcrossVolumes(t *testing.T) {
 	d, home := reuseDaemon(t)
-	e := reuseEntry(reuseFiles, "w.safetensors")
-	reuseWrite(t, filepath.Join(home, ".lmstudio", "models", "org", "model", "w.safetensors"), reuseFiles["w.safetensors"])
-	old := notesCloneFile
-	notesCloneFile = func(_, _ string) error { return errNotesNoClone }
-	t.Cleanup(func() { notesCloneFile = old })
-
+	noClone(t)
+	e := reuseEntry(reuseFiles, reuseOrder...)
+	lm := filepath.Join(home, ".lmstudio", "models", "org", "model")
+	for _, f := range e.Files {
+		reuseWrite(t, filepath.Join(lm, f.Name), reuseFiles[f.Name])
+	}
 	dest := t.TempDir()
-	reused, _ := d.seedNotesStaging(context.Background(), &e, dest)
-	if len(reused) != 1 || reused[0].How != "copied" {
-		t.Fatalf("with room: reused %v, want one copied file", reused)
+	seed, err := d.seedNotesStaging(context.Background(), &e, dest)
+	if err != nil || seed.InPlace != lm {
+		t.Fatalf("seed %+v err %v, want the whole model used in place from %s", seed, err, lm)
 	}
-	if got, _ := os.ReadFile(stagedFile(dest, "w.safetensors")); string(got) != reuseFiles["w.safetensors"] {
-		t.Fatal("the copy differs from the source")
+	if len(seed.Reused) != 1 || !strings.Contains(seed.Reused[0].String(), "in place") || !strings.Contains(seed.Reused[0].String(), "keep that drive connected") {
+		t.Fatalf("the progress sentence = %v", seed.Reused)
 	}
-
-	withFreeBytes(t, func(string) (int64, error) { return 1 << 20, nil }) // less than the file plus the margin
-	dest2 := t.TempDir()
-	reused, staged := d.seedNotesStaging(context.Background(), &e, dest2)
-	if len(reused) != 0 || len(staged) != 0 {
-		t.Fatalf("with no room: reused %v, want the file left for the download", reused)
+	if _, err := os.Stat(filepath.Join(dest, "model.part")); err == nil {
+		t.Fatal("a staging directory with a second copy was left")
 	}
-	if _, err := os.Stat(stagedFile(dest2, "w.safetensors")); err == nil {
-		t.Fatal("a file was copied onto a volume without room")
+	if err := d.notesLinkInPlace(&e, dest, seed.InPlace); err != nil {
+		t.Fatal(err)
+	}
+	final := filepath.Join(dest, "model")
+	if st, err := os.Lstat(final); err != nil || st.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the model is not a link: %v", err)
+	}
+	if !notesInstalledEntry(dest, &e) {
+		t.Fatal("the model used in place does not read as installed")
+	}
+	// The drive goes away: the link dangles, and the next install drops its own link and is an ordinary one.
+	if err := os.RemoveAll(lm); err != nil {
+		t.Fatal(err)
+	}
+	if notesInstalledEntry(dest, &e) {
+		t.Fatal("a dangling link reads as installed")
+	}
+	d.notesDropOwnInPlaceLink(&e, dest)
+	if _, err := os.Lstat(final); err == nil {
+		t.Fatal("the dangling link of this daemon was kept")
+	}
+	// A link that is not ours is never touched.
+	other := t.TempDir()
+	if err := os.Symlink(filepath.Join(other, "gone"), final); err != nil {
+		t.Fatal(err)
+	}
+	d.notesDropOwnInPlaceLink(&e, dest)
+	if _, err := os.Lstat(final); err != nil {
+		t.Fatal("a link the daemon did not make was removed")
+	}
+	if err := d.notesLinkInPlace(&e, dest, lm); err == nil {
+		t.Fatal("a foreign link was replaced")
 	}
 }
 
-// The verified hash is cached per path, size and mtime: a second install hashes nothing, a touched file is hashed again.
-// Mutation: notesHashCache.sum, ignore the cache (always hash) -> RED; drop the mtime comparison -> the touch row RED.
-func TestSeedHashCacheSkipsRehashingUntilTheFileIsTouched(t *testing.T) {
+func TestSeedDownloadsTheRestAndSaysWhyWhenOnlyAPartIsOnAnotherVolume(t *testing.T) {
+	d, home := reuseDaemon(t)
+	noClone(t)
+	e := reuseEntry(reuseFiles, reuseOrder...)
+	reuseWrite(t, filepath.Join(home, ".lmstudio", "models", "org", "model", "config.json"), reuseFiles["config.json"])
+	dest := t.TempDir()
+	seed, err := d.seedNotesStaging(context.Background(), &e, dest)
+	if err != nil || seed.InPlace != "" {
+		t.Fatalf("seed %+v err %v, want no in-place use of a partial model", seed, err)
+	}
+	if len(seed.Reused) != 1 || !strings.Contains(seed.Reused[0].String(), "downloaded") || !strings.Contains(seed.Reused[0].String(), "config.json") {
+		t.Fatalf("the sentence = %v, want the reason and the file", seed.Reused)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(dest, "model.part")); len(entries) != 0 {
+		t.Fatalf("staging holds %v: a copy was made", entries)
+	}
+}
+
+// The digest cache is bound to the file's identity, not to its size and mtime: content changed under the same size and a
+// restored mtime is hashed again and refused.
+// Mutation: notesHashCache.sum, key the cache on size and mtime only -> RED (the old digest approves new bytes).
+func TestSeedRehashesAFileWhoseBytesChangedUnderTheSameSizeAndMtime(t *testing.T) {
+	skipWithoutClone(t)
+	d, home := reuseDaemon(t)
+	e := reuseEntry(reuseFiles, "w.safetensors")
+	src := filepath.Join(home, ".lmstudio", "models", "org", "model", "w.safetensors")
+	reuseWrite(t, src, reuseFiles["w.safetensors"])
+	if seed, err := d.seedNotesStaging(context.Background(), &e, t.TempDir()); err != nil || len(seed.Reused) != 1 {
+		t.Fatalf("setup: %+v %v", seed, err)
+	}
+	st, _ := os.Stat(src)
+	if err := os.WriteFile(src, []byte(strings.Repeat("WEIGHTS-", 64)), 0o600); err != nil { // same size, other bytes
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(src, st.ModTime(), st.ModTime()); err != nil { // mtime put back
+		t.Fatal(err)
+	}
+	seed, err := d.seedNotesStaging(context.Background(), &e, t.TempDir())
+	if err != nil || len(seed.Reused) != 0 {
+		t.Fatalf("seed %+v err %v, want the changed file refused", seed, err)
+	}
+}
+
+// The cache still saves the second install from hashing 17 GB, and a replaced file is hashed again.
+// Mutation: notesHashCache.sum, ignore the cache (always hash) -> RED.
+func TestSeedHashCacheSkipsRehashingUnchangedFiles(t *testing.T) {
+	skipWithoutClone(t)
 	d, home := reuseDaemon(t)
 	e := reuseEntry(reuseFiles, reuseOrder...)
 	lm := filepath.Join(home, ".lmstudio", "models", "org", "model")
@@ -224,57 +312,143 @@ func TestSeedHashCacheSkipsRehashingUntilTheFileIsTouched(t *testing.T) {
 	}
 	hashed := 0
 	old := notesHashFile
-	notesHashFile = func(ctx context.Context, p string) (string, error) { hashed++; return old(ctx, p) }
+	notesHashFile = func(ctx context.Context, f *os.File) (string, error) { hashed++; return old(ctx, f) }
 	t.Cleanup(func() { notesHashFile = old })
-
-	d.seedNotesStaging(context.Background(), &e, t.TempDir())
-	if hashed != 3 {
-		t.Fatalf("first install hashed %d files, want 3", hashed)
+	if _, err := d.seedNotesStaging(context.Background(), &e, t.TempDir()); err != nil || hashed != 3 {
+		t.Fatalf("first install hashed %d files (err %v), want 3", hashed, err)
 	}
 	hashed = 0
-	d.seedNotesStaging(context.Background(), &e, t.TempDir())
-	if hashed != 0 {
-		t.Fatalf("second install hashed %d files, want 0 (cached)", hashed)
+	if _, err := d.seedNotesStaging(context.Background(), &e, t.TempDir()); err != nil || hashed != 0 {
+		t.Fatalf("second install hashed %d files (err %v), want 0 (cached)", hashed, err)
 	}
 	later := time.Now().Add(time.Hour)
 	if err := os.Chtimes(filepath.Join(lm, "tokenizer.json"), later, later); err != nil {
 		t.Fatal(err)
 	}
-	d.seedNotesStaging(context.Background(), &e, t.TempDir())
-	if hashed != 1 {
-		t.Fatalf("after touching one file the install hashed %d files, want 1", hashed)
+	if _, err := d.seedNotesStaging(context.Background(), &e, t.TempDir()); err != nil || hashed != 1 {
+		t.Fatalf("after touching one file the install hashed %d files (err %v), want 1", hashed, err)
 	}
 }
 
-// A source that changes between the check and the placement is not used.
+// A source that changes between the check and the end of the placement is not used.
+// Mutation: notesPlaceFile, drop the identity comparison after the clone -> RED.
 func TestSeedDropsASourceThatChangedWhileItWasPlaced(t *testing.T) {
+	skipWithoutClone(t)
 	d, home := reuseDaemon(t)
 	e := reuseEntry(reuseFiles, "config.json")
 	src := filepath.Join(home, ".lmstudio", "models", "org", "model", "config.json")
 	reuseWrite(t, src, reuseFiles["config.json"])
-	old := notesCloneFile
-	notesCloneFile = func(a, b string) error {
-		if err := old(a, b); err != nil {
+	old := notesCloneFD
+	notesCloneFD = func(s, dir *os.File, name string) error {
+		if err := old(s, dir, name); err != nil {
 			return err
 		}
 		later := time.Now().Add(time.Hour)
-		return os.Chtimes(a, later, later) // the original is touched right after the clone
+		return os.Chtimes(src, later, later) // the original is touched right after the clone
 	}
-	t.Cleanup(func() { notesCloneFile = old })
+	t.Cleanup(func() { notesCloneFD = old })
 	dest := t.TempDir()
-	reused, _ := d.seedNotesStaging(context.Background(), &e, dest)
-	if len(reused) != 0 {
-		t.Fatalf("reused %v, want nothing from a source that changed", reused)
+	seed, err := d.seedNotesStaging(context.Background(), &e, dest)
+	if err != nil || len(seed.Reused) != 0 {
+		t.Fatalf("seed %+v err %v, want nothing from a source that changed", seed, err)
 	}
 	if _, err := os.Stat(stagedFile(dest, "config.json")); err == nil {
 		t.Fatal("the placed file stayed")
 	}
 }
 
-// The script skips hashing a file the daemon staged and verified (--staged-verified), and still checks every size; a file
-// that is staged but not listed is hashed as before.
-// Mutation: fetch-models.sh, drop the --staged-verified branch -> the "reuse" line is missing (RED).
-func TestFetchScriptSkipsStagedVerifiedFiles(t *testing.T) {
+// A staging directory that is a link is refused before anything is placed or removed, and a staged file that IS the
+// verified source (same inode, here through a link to the staging directory) is never unlinked.
+// Mutations: notesOpenStaging, accept a link -> the first row goes RED (a file outside is overwritten); notesPlaceFile,
+// drop the same-inode test -> the second row goes RED (the source is deleted).
+func TestSeedPlacementIsAnchoredToTheStagingDirectory(t *testing.T) {
+	skipWithoutClone(t)
+	d, home := reuseDaemon(t)
+	e := reuseEntry(reuseFiles, "config.json")
+	lm := filepath.Join(home, ".lmstudio", "models", "org", "model")
+	reuseWrite(t, filepath.Join(lm, "config.json"), reuseFiles["config.json"])
+
+	dest := t.TempDir()
+	outside := t.TempDir()
+	reuseWrite(t, filepath.Join(outside, "config.json"), "not ours")
+	if err := os.Symlink(outside, filepath.Join(dest, "model.part")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.seedNotesStaging(context.Background(), &e, dest); err == nil {
+		t.Fatal("a linked staging directory was accepted")
+	}
+	if got, _ := os.ReadFile(filepath.Join(outside, "config.json")); string(got) != "not ours" {
+		t.Fatalf("a file outside staging was changed: %q", got)
+	}
+
+	dest2 := t.TempDir()
+	staging := filepath.Join(dest2, "model.part")
+	if err := os.MkdirAll(staging, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reuseWrite(t, filepath.Join(staging, "config.json"), reuseFiles["config.json"])
+	listed := t.TempDir()
+	if err := os.Symlink(staging, filepath.Join(listed, "model")); err != nil { // the listed source IS the staging directory
+		t.Fatal(err)
+	}
+	d.Cfg.NotesModelsFrom = listed
+	home2 := t.TempDir()
+	t.Setenv("HOME", home2) // no other source: only the listed one, which is the staging directory itself
+	seed, err := d.seedNotesStaging(context.Background(), &e, dest2)
+	if err != nil || len(seed.Reused) != 1 || seed.Reused[0].How != "already in place" {
+		t.Fatalf("seed %+v err %v, want the staged file kept as already in place", seed, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(staging, "config.json")); string(got) != reuseFiles["config.json"] {
+		t.Fatalf("the verified source was removed or changed: %q", got)
+	}
+}
+
+// With a local copy on the same volume and less free space than a second full copy, the install is accepted: the budget is
+// the files still to download, settled after the clones (or after in-place use), not the whole model up front.
+// Mutation: InstallNotesModel, budget the whole model before staging even when a candidate exists -> RED (disk refusal).
+func TestInstallBudgetsOnlyWhatIsLeftToDownloadWhenALocalCopyExists(t *testing.T) {
+	big := map[string]string{"config.json": reuseFiles["config.json"], "w.safetensors": strings.Repeat("0123456789abcdef", 1<<18)} // 4 MiB
+	e := reuseEntry(big, "config.json", "w.safetensors")
+	e.Engine, e.MinMacOS, e.Arch, e.MinMemoryGB = config.NotesEngineMLX, 15, "arm64", 16
+	old := config.NotesCatalog
+	config.NotesCatalog = append([]config.NotesModelEntry{e}, old...)
+	t.Cleanup(func() { config.NotesCatalog = old })
+	root := t.TempDir()
+	d := installFixtureConfig(t, "#!/bin/sh\nexit 0\n", func(c *config.Config) {
+		c.HostArch, c.HostMacOSMajor, c.HostMacOSMinor, c.HostMemoryBytes = "arm64", 26, 2, 64<<30
+		c.NotesMLXPackDir = mlxPack(t, root)
+	})
+	t.Setenv("HOME", t.TempDir())
+	lm := filepath.Join(os.Getenv("HOME"), ".lmstudio", "models", "org", "model")
+	for name, content := range big {
+		reuseWrite(t, filepath.Join(lm, name), content)
+	}
+	// Free space: the margin plus one MiB: below a second full copy (margin + 4 MiB + 0.1), above what is left to download.
+	withFreeBytes(t, func(string) (int64, error) { return notesDiskMargin + 1<<20, nil })
+	if err := d.InstallNotesModel("reuse-test"); err != nil {
+		t.Fatalf("an install with a local copy was refused: %v", err)
+	}
+	testutil.WaitFor(t, 10*time.Second, func() bool { return d.notesInstalling() == 0 }, "the install to end")
+	if st := d.notesStatus(); st.InstallErr != "" {
+		t.Fatalf("the install failed: %s (%s)", st.InstallErr, st.InstallCode)
+	}
+	// And without a local copy (and nothing staged) the same free space is refused up front.
+	t.Setenv("HOME", t.TempDir())
+	staging := filepath.Join(d.Cfg.ModelsDir(), "model.part")
+	entries, _ := os.ReadDir(staging)
+	for _, en := range entries {
+		_ = os.Remove(filepath.Join(staging, en.Name()))
+	}
+	_ = os.Remove(staging)
+	if err := d.InstallNotesModel("reuse-test"); err == nil || !strings.Contains(err.Error(), "free disk space") {
+		t.Fatalf("without a local copy: err = %v, want the disk refusal", err)
+	}
+}
+
+// The script verifies sha256 of every staged file at publication, reused ones included: a same-size wrong file in the
+// staging directory is never published.
+// Mutation: fetch-models.sh, skip hashing a staged file that has the right size -> RED.
+func TestFetchScriptHashesEveryStagedFileAtPublication(t *testing.T) {
 	script, err := filepath.Abs("../../scripts/fetch-models.sh")
 	if err != nil {
 		t.Fatal(err)
@@ -285,47 +459,38 @@ func TestFetchScriptSkipsStagedVerifiedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := filepath.Join(root, "curl.log")
-	curl := "#!/bin/bash\necho \"$@\" >> '" + log + "'\nexit 22\n" // any download is a failure
+	curl := "#!/bin/bash\necho \"$@\" >> '" + log + "'\nexit 22\n" // any download fails
 	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(curl), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	e := reuseEntry(reuseFiles, reuseOrder...)
-	dest := filepath.Join(root, "models")
+	run := func(dest string) (string, error) {
+		cmd := exec.Command("bash", append([]string{script}, notesDirFetchArgs(&e, dest)...)...)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "OX_SAY_RETRY_SLEEP_UNIT=0")
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	good := filepath.Join(root, "good")
 	for _, f := range e.Files {
-		reuseWrite(t, filepath.Join(dest, "model.part", f.Name), reuseFiles[f.Name])
+		reuseWrite(t, filepath.Join(good, "model.part", f.Name), reuseFiles[f.Name])
 	}
-	args := notesDirFetchArgs(&e, dest, "config.json", "w.safetensors") // tokenizer.json is staged but not listed
-	cmd := exec.Command("bash", append([]string{script}, args...)...)
-	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "OX_SAY_RETRY_SLEEP_UNIT=0")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("the install over staged files failed: %v\n%s", err, out)
+	if out, err := run(good); err != nil || !strings.Contains(out, "ok      model.part/w.safetensors") {
+		t.Fatalf("staged, correct files were not published: %v\n%s", err, out)
 	}
-	s := string(out)
-	if !strings.Contains(s, "reuse   model.part/config.json") || !strings.Contains(s, "reuse   model.part/w.safetensors") {
-		t.Fatalf("the verified files were not reused:\n%s", s)
-	}
-	if !strings.Contains(s, "ok      model.part/tokenizer.json") {
-		t.Fatalf("the unlisted staged file was not hashed as before:\n%s", s)
-	}
-	if _, err := os.Stat(log); err == nil {
-		t.Fatal("a download was started for a staged file")
-	}
-	if !notesOwnedDir(filepath.Join(dest, "model")) {
+	if !notesOwnedDir(filepath.Join(good, "model")) {
 		t.Fatal("the model directory was not published with the marker")
 	}
-	// A listed file of the wrong size still fails the final size check.
-	dest2 := filepath.Join(root, "models2")
+	bad := filepath.Join(root, "bad")
 	for _, f := range e.Files {
-		reuseWrite(t, filepath.Join(dest2, "model.part", f.Name), reuseFiles[f.Name])
+		reuseWrite(t, filepath.Join(bad, "model.part", f.Name), reuseFiles[f.Name])
 	}
-	reuseWrite(t, filepath.Join(dest2, "model.part", "w.safetensors"), "short")
-	cmd = exec.Command("bash", append([]string{script}, notesDirFetchArgs(&e, dest2, "config.json", "w.safetensors", "tokenizer.json")...)...)
-	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "OX_SAY_RETRY_SLEEP_UNIT=0")
-	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "size mismatch") {
-		t.Fatalf("a verified-listed file of the wrong size was accepted: %v\n%s", err, out)
+	reuseWrite(t, filepath.Join(bad, "model.part", "w.safetensors"), strings.Repeat("WEIGHTS-", 64)) // same size, wrong bytes
+	if out, err := run(bad); err == nil {
+		t.Fatalf("a same-size wrong staged file was published:\n%s", out)
 	}
-	_ = syscall.Getpid // keep syscall imported for build tags of other files
+	if _, err := os.Stat(filepath.Join(bad, "model")); err == nil {
+		t.Fatal("a model directory with a wrong file was published")
+	}
 }
 
 // notes_model_sources is an owner-only setting that must be absolute and bounded.
