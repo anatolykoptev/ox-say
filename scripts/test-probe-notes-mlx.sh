@@ -4,6 +4,7 @@
 #
 # Run: bash scripts/test-probe-notes-mlx.sh
 #
+# The probe's own mktemp dirs stay inside this test's scratch dir (no ox-say-mlxgate.* is left in the caller's TMPDIR).
 # Mutations that must turn this RED:
 #   * probe: make nettop_summary match no row (`$2 ~ /<->/` -> `/<->XX/`) -> the peer-count and both "reported" rows fail
 #   * probe: count a Listen row as a peer (drop `$4 == "Listen" ||`) -> "a listener-only capture has zero peers" fails
@@ -17,6 +18,10 @@ probe="$root/scripts/probe-notes-mlx.sh"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ox-say-mlxgatetest.XXXXXX")
 trap 'find "$tmp" -depth -delete 2>/dev/null || true' EXIT
 fails=0
+# The probe makes its own mktemp dir under $TMPDIR (and keeps it when the daemon never came up): point TMPDIR at a scratch
+# directory inside this test's own, so the trap below removes whatever the runs leave.
+mkdir -p "$tmp/scratch"
+export TMPDIR="$tmp/scratch"
 pass() { printf 'ok   %s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 

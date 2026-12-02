@@ -26,6 +26,9 @@ type HTTPChat struct {
 	// local server's key file on every spawn.
 	Key    func() (string, error)
 	Client *http.Client
+	// Extra is a set of top-level request fields the engine needs to honour "no thinking" (the backend decides them: see
+	// notesBackend.ThinkingOff). They are added to every body and never override a field the body already has.
+	Extra map[string]any
 }
 
 // ErrTruncated: the model stopped at the token limit, so its answer, structured
@@ -117,10 +120,33 @@ func newChatBody(r Request, model string) chatBody {
 	return body
 }
 
+// marshalChatBody is the wire JSON of body plus the engine's extra top-level fields (a field of body wins).
+func marshalChatBody(body chatBody, extra map[string]any) ([]byte, error) {
+	raw, err := json.Marshal(body)
+	if err != nil || len(extra) == 0 {
+		return raw, err
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	for k, v := range extra {
+		if _, taken := m[k]; taken {
+			continue
+		}
+		enc, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		m[k] = enc
+	}
+	return json.Marshal(m)
+}
+
 // Complete sends one system+user exchange. Thinking is switched off: the
 // notes spike measured Qwen3.5 without it (chat_template_kwargs).
 func (h HTTPChat) Complete(ctx context.Context, r Request) (string, error) {
-	raw, err := json.Marshal(newChatBody(r, h.Model))
+	raw, err := marshalChatBody(newChatBody(r, h.Model), h.Extra)
 	if err != nil {
 		return "", err
 	}

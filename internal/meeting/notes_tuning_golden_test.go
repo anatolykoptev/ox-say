@@ -96,7 +96,7 @@ func goldenReply(kind string, n int, body []byte) (string, int) {
 	case "pair":
 		return `{"settles":[]}`, 0
 	}
-	return "One merged summary.", 0
+	return `{"summary":"One merged summary."}`, 0
 }
 
 // The default pipeline's request bytes are pinned for a whole run, so a prompt or schema change is deliberate
