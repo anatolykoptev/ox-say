@@ -13,6 +13,7 @@
 # HF_ENDPOINT (default https://huggingface.co) is the API/download host; tests point it at a local fake.
 # Hash long local trees with `nice -n 19`. Needs curl, jq and shasum or sha256sum. Compatible with /bin/bash 3.2.
 set -eu
+set -o pipefail # a failed digest command must not hide behind the cut that follows it
 
 usage() {
     echo "usage: $0 <hf-repo> [--local <dir>]" >&2
@@ -57,6 +58,13 @@ else
     sha() { sha256sum "$1" | cut -d' ' -f1; }
 fi
 size_of() { wc -c <"$1" | tr -d ' '; }
+# check_digest <name> <digest>: a row is never emitted with anything but 64 lowercase hex.
+check_digest() {
+    case $2 in
+    *[!0-9a-f]* | "") echo "pin: $1: the digest is not 64 lowercase hex chars ('$2')" >&2; exit 1 ;;
+    esac
+    [ ${#2} -eq 64 ] || { echo "pin: $1: the digest is not 64 lowercase hex chars ('$2')" >&2; exit 1; }
+}
 # The status line must not hide a failure: -f turns an HTTP error into a non-zero exit.
 get() { curl -fsSL --retry 3 --retry-delay 2 "$@"; }
 
@@ -97,6 +105,7 @@ while IFS="$(printf '\t')" read -r name api_size oid; do
         rm -f "$file"
         get -o "$file" "$base/$name" || { echo "pin: cannot download $name at $commit" >&2; exit 1; }
         hash=$(sha "$file")
+        check_digest "$name" "$hash"
         src=download
         if [ "$oid" != "-" ] && [ "$hash" != "$oid" ]; then
             echo "pin: $name: the download hashes to ${hash%"${hash#????????}"}, the API's LFS oid starts ${oid%"${oid#????????}"}" >&2

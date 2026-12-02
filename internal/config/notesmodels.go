@@ -47,8 +47,8 @@ type NotesModelEntry struct {
 	MinMemoryGB   int    // the smallest Mac this model is offered on
 	MinMacOS      int    // the oldest macOS major version this row runs on; 0 = no row-specific floor
 	Arch          string // the one host architecture this row serves; "" = the legacy llama.cpp rule
-	// ModelType is the model family an MLX row declares: the model_type of its config.json. A user's own model
-	// directory must match one of the declared families (NotesMLXModelTypeAllowed).
+	// ModelType is the model_type the row's config.json declares. Documentation of the pin only: it does not gate a
+	// user's own model folder (NotesMLXModelTypeAllowed).
 	ModelType string
 }
 
@@ -60,6 +60,10 @@ const (
 	// the user's own GGUF (OX_SAY_NOTES_MODEL or a saved {"path"} choice).
 	NotesCustomID = "custom"
 )
+
+// notesInklingRevision is the one place the Inkling row's commit is written: Revision and the URL both derive from it
+// (scripts/pin-notes-mlx-row.sh prints the value; the Files block below was computed at this commit).
+const notesInklingRevision = "3eea042751cd296b7266628a8342c1749242e1fe"
 
 // NotesCatalog is ordered for the automatic choice: the standard model first,
 // the compact one as its lighter fallback. The uncensored entry is offered to
@@ -195,25 +199,12 @@ var NotesMLXPacks = []NotesMLXPack{
 	},
 }
 
-// NotesMLXModelTypeAllowed reports whether a user's own MLX directory with this config.json model_type is a family
-// the notes engine serves. The catalog's MLX rows declare the families; before any row does there is no family to
-// match against and any non-empty model_type passes (the load itself is the next check).
+// NotesMLXModelTypeAllowed reports whether a user's own MLX directory with this config.json model_type is admitted:
+// any non-empty one. It is deliberately independent of the catalog: a row declaring its ModelType must not turn into an
+// allowlist that refuses a custom folder the engine could load (the load itself is the next check). A catalog-owned
+// folder is checked by its manifest instead.
 func NotesMLXModelTypeAllowed(modelType string) bool {
-	if modelType == "" {
-		return false
-	}
-	declared := false
-	for i := range NotesCatalog {
-		e := &NotesCatalog[i]
-		if e.Engine != NotesEngineMLX || e.ModelType == "" {
-			continue
-		}
-		declared = true
-		if e.ModelType == modelType {
-			return true
-		}
-	}
-	return !declared
+	return modelType != ""
 }
 
 // NotesMLXPackFor is the pack variant this host runs: of the packs whose OS

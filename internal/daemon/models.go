@@ -65,6 +65,9 @@ type modelRemoval struct {
 	// pinned name is the resolved model's catalog file); "" answers never
 	// removable, the user's own file.
 	pinnedFor func(d *Daemon) string
+	// dirEntry, when set, names the catalog row whose model is a DIRECTORY (an MLX row): the removal then follows the
+	// installer's ownership rule (notesOwnedDir) instead of the plain-file rule, and removes the whole owned tree.
+	dirEntry func(d *Daemon) *config.NotesModelEntry
 	// busy is the plain-words reason the model is in use right now, or "".
 	busy func(d *Daemon) string
 	// engine is the supervisor whose child has the file open; nil when nothing resident does (whisper runs per call).
@@ -117,12 +120,13 @@ func (d *Daemon) notesModelDefs() []modelDef {
 		file: func(d *Daemon) string { return d.notesResolve().Path },
 		pinnedFor: func(d *Daemon) string {
 			if e := d.notesResolve().Entry; e != nil {
-				return e.Files[0].Name
+				return notesPinnedName(e)
 			}
 			return ""
 		},
-		busy:   (*Daemon).notesModelBusy,
-		engine: func(d *Daemon) *engine.Supervisor { return d.LLMSup },
+		dirEntry: func(d *Daemon) *config.NotesModelEntry { return d.notesResolve().Entry },
+		busy:     (*Daemon).notesModelBusy,
+		engine:   func(d *Daemon) *engine.Supervisor { return d.LLMSup },
 	}}}
 	for i := range config.NotesCatalog {
 		e := &config.NotesCatalog[i]
@@ -130,9 +134,10 @@ func (d *Daemon) notesModelDefs() []modelDef {
 			id:    "notes:" + e.ID,
 			entry: func(d *Daemon) modelEntry { return d.notesCatalogEntry(e) },
 			removal: &modelRemoval{
-				file:   func(d *Daemon) string { return e.Path(d.Cfg.ModelsDir()) },
-				pinned: e.Files[0].Name,
-				busy:   (*Daemon).notesModelBusy,
+				file:     func(d *Daemon) string { return e.Path(d.Cfg.ModelsDir()) },
+				pinned:   notesPinnedName(e),
+				dirEntry: func(*Daemon) *config.NotesModelEntry { return e },
+				busy:     (*Daemon).notesModelBusy,
 				engine: func(d *Daemon) *engine.Supervisor {
 					if res := d.notesResolve(); res.Entry != nil && res.Entry.ID == e.ID {
 						return d.LLMSup
@@ -272,12 +277,13 @@ func (d *Daemon) whisperModelEntry() modelEntry {
 // entry's, or the user's own file's.
 func (d *Daemon) notesModelEntry() modelEntry {
 	res := d.notesResolve()
-	size, ok := fileSize(res.Path)
+	size, _ := fileSize(res.Path)
+	ok := res.Installed // the resolver's own check: the whole manifest of a model directory, one file of a GGUF
 	name, bytes := "your own model", size
 	if res.Entry != nil {
 		name = res.Entry.Name
-		if !ok {
-			bytes = res.Entry.TotalBytes()
+		if !ok || res.Entry.Dir != "" {
+			bytes = res.Entry.TotalBytes() // a directory model is measured by its pinned manifest, never walked
 		}
 	}
 	automatic := d.Cfg.NotesAutomaticDefault()
@@ -299,7 +305,8 @@ func (d *Daemon) notesModelEntry() modelEntry {
 // it is the resolved one.
 func (d *Daemon) notesCatalogEntry(entry *config.NotesModelEntry) modelEntry {
 	path := entry.Path(d.Cfg.ModelsDir())
-	size, ok := fileSize(path)
+	size, _ := fileSize(path)
+	ok := notesInstalledEntry(d.Cfg.ModelsDir(), entry) // the whole manifest of a model directory, one file of a GGUF
 	res := d.notesResolve()
 	automatic := d.Cfg.NotesAutomaticDefault()
 	e := modelEntry{
@@ -310,7 +317,7 @@ func (d *Daemon) notesCatalogEntry(entry *config.NotesModelEntry) modelEntry {
 		Selected:  res.Entry != nil && res.Entry.ID == entry.ID,
 		Upstream:  d.notesUpstream(entry, ok),
 	}
-	if !ok {
+	if !ok || entry.Dir != "" {
 		e.Bytes = entry.TotalBytes()
 	}
 	if file, _, _ := d.notes.target(); file == path && d.notesInstalling() > 0 {
@@ -465,7 +472,13 @@ func (d *Daemon) removeModel(ctx context.Context, id string) error {
 			return &modelError{http.StatusConflict, why}
 		}
 	}
-	if err := os.Remove(path); err != nil {
+	remove := os.Remove
+	if rm.dirEntry != nil {
+		if e := rm.dirEntry(d); e != nil && e.Dir != "" {
+			remove = os.RemoveAll // checkRemovableDir verified the tree is the installer's own
+		}
+	}
+	if err := remove(path); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return &modelError{http.StatusNotFound, "this model is not installed"}
 		}
@@ -511,6 +524,11 @@ func (d *Daemon) stopModelEngine(ctx context.Context, sup *engine.Supervisor) er
 // *modelError (400 for a file ox-say does not own, 404 when not installed), or a plain error when the file cannot be
 // inspected.
 func (d *Daemon) checkRemovable(rm *modelRemoval) (path string, size int64, err error) {
+	if rm.dirEntry != nil {
+		if e := rm.dirEntry(d); e != nil && e.Dir != "" {
+			return d.checkRemovableDir(rm.file(d), e)
+		}
+	}
 	path = rm.file(d)
 	pinned := rm.pinned
 	if rm.pinnedFor != nil {
@@ -535,6 +553,44 @@ func (d *Daemon) checkRemovable(rm *modelRemoval) (path string, size int64, err 
 		return "", 0, &modelError{http.StatusBadRequest, "this model is a link or a folder, not a file ox-say downloaded; remove it yourself"}
 	}
 	return path, st.Size(), nil
+}
+
+// notesPinnedName is the name ox-say downloads a catalog row under: the directory of an MLX row, the file of a GGUF.
+func notesPinnedName(e *config.NotesModelEntry) string {
+	if e.Dir != "" {
+		return e.Dir
+	}
+	return e.Files[0].Name
+}
+
+// checkRemovableDir is checkRemovable for an MLX catalog model: the directory has the row's name, sits in
+// <home>/models, is a real directory (never a link) and is the installer's own (notesOwnedDir: it carries the install
+// marker). A folder without the marker is the user's and is refused; an empty one is not an install. The size is the
+// pinned manifest's.
+func (d *Daemon) checkRemovableDir(path string, e *config.NotesModelEntry) (string, int64, error) {
+	if path == "" || !filepath.IsAbs(path) || filepath.Base(path) != e.Dir {
+		return "", 0, &modelError{http.StatusBadRequest, "this model is your own folder; remove it yourself"}
+	}
+	if !d.inModelsDir(path) {
+		return "", 0, &modelError{http.StatusBadRequest, "This model is managed outside OxSay; remove it yourself."}
+	}
+	st, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", 0, &modelError{http.StatusNotFound, "this model is not installed"}
+	}
+	if err != nil {
+		return "", 0, fmt.Errorf("cannot inspect the model folder: %w", err)
+	}
+	if !st.IsDir() {
+		return "", 0, &modelError{http.StatusBadRequest, "this model is a link or a file, not a folder ox-say downloaded; remove it yourself"}
+	}
+	if m, merr := os.Lstat(filepath.Join(path, notesInstallMarker)); merr != nil || !m.Mode().IsRegular() {
+		if entries, rerr := os.ReadDir(path); rerr == nil && len(entries) == 0 {
+			return "", 0, &modelError{http.StatusNotFound, "this model is not installed"}
+		}
+		return "", 0, &modelError{http.StatusBadRequest, "this model folder was not created by ox-say; remove it yourself"}
+	}
+	return path, e.TotalBytes(), nil
 }
 
 // inModelsDir reports whether path sits directly in <home>/models, comparing the folders after resolving symlinks so a

@@ -1034,3 +1034,30 @@ func TestConcurrentNotesModelChoicesKeepAWholeFile(t *testing.T) {
 		t.Fatal("two switches held the critical section at once")
 	}
 }
+
+// With memory that could not be read, an explicit install of a row above the lowest tier is refused in words that say
+// so, and nothing is fetched: automatic selection and admission share one rule (review of #708).
+// Mutation: NotesBlock, drop the unknown-memory branch -> RED (the 16.9 GB download starts).
+func TestInstallRefusesALargeRowWhenMemoryIsUnknown(t *testing.T) {
+	d := installFixtureConfig(t, "#!/bin/sh\nexit 0\n", func(c *config.Config) {
+		c.HostMemoryBytes = 0
+		c.HostArch = "arm64"
+		c.HostMacOSMajor = 15
+		c.NotesMLXPackDir = filepath.Join(t.TempDir(), "pack")
+		py := c.NotesMLXPython()
+		if err := os.MkdirAll(filepath.Dir(py), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(py, []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	})
+	withFreeBytes(t, func(string) (int64, error) { return 1 << 40, nil })
+	err := d.InstallNotesModel("inkling-2-mini-oq4e")
+	if err == nil || !strings.Contains(err.Error(), "memory could not be read") {
+		t.Fatalf("err = %v, want the unreadable-memory refusal", err)
+	}
+	if d.notesInstalling() != 0 {
+		t.Fatal("a download started on a guess about the Mac's memory")
+	}
+}

@@ -673,6 +673,12 @@ func (c *Config) NotesBlock(res NotesResolution) (code, reason string) {
 		}
 		return NotesReasonUnsupportedOS, fmt.Sprintf("Meeting notes need macOS %d or later on Apple Silicon.", minMacOS)
 	}
+	// Memory that could not be read counts as the smallest Mac (notesFits, the predicate automatic selection uses): a
+	// catalog row above that tier is not downloaded on a guess, however it was chosen (an id, a pin, a saved pick).
+	if res.Entry != nil && host.HostMem == 0 && !notesFits(res.Entry, host.HostMem) {
+		return NotesReasonUnsupported, fmt.Sprintf("This Mac's memory could not be read, and %s needs at least %d GB. Restart ox-say, or choose a smaller notes model.",
+			res.Entry.Name, res.Entry.MinMemoryGB)
+	}
 	if res.Entry != nil && host.HostMem != 0 && host.HostMem < uint64(res.Entry.MinMemoryGB)*bytesPerGB {
 		return NotesReasonUnsupported, fmt.Sprintf("%s needs at least %d GB of memory; this Mac has %d GB.",
 			res.Entry.Name, res.Entry.MinMemoryGB, host.HostMem/bytesPerGB)

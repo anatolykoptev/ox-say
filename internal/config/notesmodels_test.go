@@ -675,6 +675,10 @@ func notesMLXRowProblems(catalog []NotesModelEntry) []string {
 		if len(e.Revision) != 40 || !notesLowerHex(e.Revision) {
 			out = append(out, fmt.Sprintf("%s: revision %q is not a 40-hex pin", e.ID, e.Revision))
 		}
+		// One source for the commit: the URL the installer fetches from names exactly the pinned Revision.
+		if !strings.HasPrefix(e.URL, "https://huggingface.co/") || !strings.HasSuffix(e.URL, "/resolve/"+e.Revision) {
+			out = append(out, fmt.Sprintf("%s: URL %q does not end in /resolve/<Revision %s>", e.ID, e.URL, e.Revision))
+		}
 		if e.MinMacOS < 15 {
 			out = append(out, fmt.Sprintf("%s: MinMacOS = %d, want at least 15", e.ID, e.MinMacOS))
 		}
@@ -709,7 +713,7 @@ func TestNotesCatalogMLXRowsArePinned(t *testing.T) {
 func TestNotesCatalogMLXMemoryFloorUsesResidentBytes(t *testing.T) {
 	row := NotesModelEntry{
 		ID: "mlx-resident", Kind: NotesKindStandard, Name: "MLX resident",
-		Engine: NotesEngineMLX, Dir: "mlx-resident", Revision: strings.Repeat("a", 40),
+		Engine: NotesEngineMLX, Dir: "mlx-resident", Revision: strings.Repeat("a", 40), URL: "https://huggingface.co/x/y/resolve/" + strings.Repeat("a", 40),
 		Files: []NotesFile{
 			{Name: "weights.safetensors", Bytes: 1<<30 - 100, SHA256: strings.Repeat("b", 64)},
 			{Name: "config.json", Bytes: 100, SHA256: strings.Repeat("c", 64)},
@@ -729,6 +733,28 @@ func TestNotesCatalogMLXMemoryFloorUsesResidentBytes(t *testing.T) {
 	}
 }
 
+// A repin that updates only one of Revision and URL leaves both well-formed but pointing at different commits, and the
+// installer follows the URL. Mutation: change the revision in the URL of a row -> RED.
+func TestNotesCatalogMLXURLNamesTheRevision(t *testing.T) {
+	var ink NotesModelEntry
+	for _, e := range NotesCatalog {
+		if e.ID == "inkling-2-mini-oq4e" {
+			ink = e
+		}
+	}
+	if ink.ID == "" {
+		t.Fatal("the catalog has no Inkling-2-Mini oQ4e row")
+	}
+	if problems := notesMLXRowProblems([]NotesModelEntry{ink}); len(problems) != 0 {
+		t.Fatalf("the shipped row has problems: %v", problems)
+	}
+	drift := ink
+	drift.URL = strings.Replace(ink.URL, ink.Revision, strings.Repeat("0", 40), 1)
+	if problems := strings.Join(notesMLXRowProblems([]NotesModelEntry{drift}), "\n"); !strings.Contains(problems, "does not end in /resolve/") {
+		t.Fatalf("a URL at another commit than Revision: problems = %q, want the URL/Revision mismatch", problems)
+	}
+}
+
 // The F2 floor of the real MLX row is bound twice, because either bound alone lets a typo through: the resident rule
 // (floor >= ResidentBytes + 17 GB, the 9B precedent: ~7 GB resident needs 24 GB) and the plan's F2 download bound
 // (floor >= ceil(TotalBytes/GiB x 1.2) + 12). The Inkling row is 36 GB; its 31 typo (the F2 bound alone) and a 9B-sized
@@ -745,14 +771,14 @@ func TestNotesCatalogMLXFloorIsBoundByBothRules(t *testing.T) {
 	}
 	nine := NotesModelEntry{
 		ID: "mlx-9b-shaped", Kind: NotesKindStandard, Name: "MLX 9B shaped",
-		Engine: NotesEngineMLX, Dir: "nine", Revision: strings.Repeat("a", 40),
+		Engine: NotesEngineMLX, Dir: "nine", Revision: strings.Repeat("a", 40), URL: "https://huggingface.co/x/y/resolve/" + strings.Repeat("a", 40),
 		Files:         []NotesFile{{Name: "w.safetensors", Bytes: 5_680_522_464, SHA256: strings.Repeat("b", 64)}},
 		ResidentBytes: 7 << 30, MinMemoryGB: 24, MinMacOS: 15, Arch: "arm64",
 	}
 	// Small resident, big download: only the F2 download bound can fail it (20 GiB x 1.2 = 24, + 12 = 36).
 	big := NotesModelEntry{
 		ID: "mlx-big-download", Kind: NotesKindStandard, Name: "MLX big download",
-		Engine: NotesEngineMLX, Dir: "big", Revision: strings.Repeat("a", 40),
+		Engine: NotesEngineMLX, Dir: "big", Revision: strings.Repeat("a", 40), URL: "https://huggingface.co/x/y/resolve/" + strings.Repeat("a", 40),
 		Files:         []NotesFile{{Name: "w.safetensors", Bytes: 20 << 30, SHA256: strings.Repeat("b", 64)}},
 		ResidentBytes: 1 << 30, MinMemoryGB: 36, MinMacOS: 15, Arch: "arm64",
 	}
@@ -855,6 +881,45 @@ func TestNotesUnknownMemoryNeverPicksALargeModel(t *testing.T) {
 			}
 			if code, reason := cfg.NotesBlock(got); code != NotesReasonModelMissing || strings.Contains(reason, "Inkling") {
 				t.Fatalf("NotesBlock = %q (%s), want model_missing for the low-tier row", code, reason)
+			}
+		})
+	}
+}
+
+// The same predicate gates admission: an explicit id, a pin or a saved pick of a row above the lowest tier is refused
+// while the memory is unreadable, in words that say so, so no 16.87 GB download starts on a guess. The 4B (16 GB) is
+// not refused. Mutation: NotesBlock, drop the unknown-memory branch -> the Inkling rows go RED (no verdict).
+func TestNotesBlockRefusesALargeRowWhenMemoryIsUnknown(t *testing.T) {
+	cfg := &Config{NotesBin: writeFakeExe(t, filepath.Join(t.TempDir(), "ox-llm")), NotesMLXPackDir: filepath.Join(t.TempDir(), "pack")}
+	if err := os.MkdirAll(filepath.Dir(cfg.NotesMLXPython()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.NotesMLXPython(), []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]*NotesModelEntry{}
+	for i := range NotesCatalog {
+		byID[NotesCatalog[i].ID] = &NotesCatalog[i]
+	}
+	host := notesHost(0, "arm64", 15, true)
+	for _, tc := range []struct {
+		name      string
+		id        string
+		installed bool
+		want      string
+	}{
+		{"an explicit Inkling install", "inkling-2-mini-oq4e", true, NotesReasonUnsupported}, // admission passes Installed: true
+		{"a saved Inkling, not installed", "inkling-2-mini-oq4e", false, NotesReasonUnsupported},
+		{"the 4B is the lowest tier", "qwen3.5-4b", false, NotesReasonModelMissing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := byID[tc.id]
+			code, reason := cfg.NotesBlock(NotesResolution{Source: NotesSourceSaved, ID: e.ID, Entry: e, Installed: tc.installed, Host: host})
+			if code != tc.want {
+				t.Fatalf("NotesBlock = %q (%s), want %q", code, reason, tc.want)
+			}
+			if tc.want == NotesReasonUnsupported && !strings.Contains(reason, "memory could not be read") {
+				t.Fatalf("the reason %q does not say the memory could not be read", reason)
 			}
 		})
 	}

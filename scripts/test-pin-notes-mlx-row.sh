@@ -15,6 +15,7 @@
 #   * pin: take the bytes from the API size instead of the file -> "a non-LFS file's bytes come from the file" fails
 #   * pin: take the sha256 of an LFS download from the API oid instead of the file -> "a download that is not the LFS
 #     object is an error" fails
+#   * pin: drop `set -o pipefail` and the 64-hex check -> "a failing digest command is an error" fails
 #   * pin: build the URL from the branch name instead of $commit -> "the URL is pinned to the commit" fails
 set -u
 
@@ -126,6 +127,18 @@ run FAKE_TREE=tree-bad.json bash "$pin" acme/model
 # A local file with the API's size but a wrong oid is reported, then downloaded.
 run bash "$pin" acme/model --local "$loc"
 grep -q 'mid.safetensors: the local file has the API.s size but not its LFS oid' "$tmp/err" && pass "a size-equal, oid-different local file is reported" || fail "a size-equal, oid-different local file is reported"
+
+# A digest command that fails (or prints junk) must stop the run, never emit an empty or short sha256.
+# Only a non-LFS file: the API's oid cannot catch an empty digest there, so only pipefail and the hex check can.
+printf '[%s]' "$(plain config.json)" >"$fx/tree-plain.json"
+mkdir -p "$tmp/badsha"
+printf '#!/bin/sh\nexit 1\n' >"$tmp/badsha/shasum"
+chmod +x "$tmp/badsha/shasum"
+run FAKE_TREE=tree-plain.json PATH="$tmp/badsha:$tmp/bin:$PATH" bash "$pin" acme/model
+[ "$rc" != 0 ] && ! has 'Files:' && pass "a failing digest command is an error" || fail "a failing digest command is an error (rc=$rc)"
+printf '#!/bin/sh\necho nothex\n' >"$tmp/badsha/shasum"
+run FAKE_TREE=tree-plain.json PATH="$tmp/badsha:$tmp/bin:$PATH" bash "$pin" acme/model
+[ "$rc" != 0 ] && ! has 'Files:' && grep -q '64 lowercase hex' "$tmp/err" && pass "a digest that is not 64 hex is refused" || fail "a digest that is not 64 hex is refused (rc=$rc)"
 
 printf '{"id":"acme/model","sha":"main"}' >"$fx/model-bad.json"
 run FAKE_MODEL=model-bad.json bash "$pin" acme/model

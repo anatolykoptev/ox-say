@@ -804,3 +804,77 @@ func TestDeleteLogsItsRefusals(t *testing.T) {
 		t.Fatalf("a path reached the log: %q", out)
 	}
 }
+
+// An MLX catalog model is a directory: GET /v1/models must call it installed when its whole manifest is there (not
+// "uninstalled" because a directory is not a regular file), and DELETE follows the installer's ownership rule: an
+// installer-made directory (it carries the install marker) is removed whole, a foreign one with the same name is refused
+// and left alone (review of #708).
+// Mutations: notesCatalogEntry, back to fileSize(path) for the installed bit -> the first row goes RED; checkRemovable,
+// drop the dirEntry branch -> the delete rows go RED (the basename check compares the folder with Files[0].Name); drop the
+// marker test in checkRemovableDir -> the foreign-folder row goes RED.
+func TestMLXCatalogModelIsInstalledAndRemovableByOwnership(t *testing.T) {
+	const rev = "0123456789abcdef0123456789abcdef01234567"
+	row := config.NotesModelEntry{
+		ID: "mlx-test", Kind: config.NotesKindStandard, Name: "MLX test",
+		Engine: config.NotesEngineMLX, Dir: "mlx-test-dir", Revision: rev,
+		URL:         "https://huggingface.co/x/y/resolve/" + rev,
+		Files:       []config.NotesFile{{Name: ".gitattributes", Bytes: 3, SHA256: strings.Repeat("a", 64)}, {Name: "w.safetensors", Bytes: 7, SHA256: strings.Repeat("b", 64)}},
+		MinMemoryGB: 16, MinMacOS: 15, Arch: "arm64",
+	}
+	old := config.NotesCatalog
+	config.NotesCatalog = append([]config.NotesModelEntry{row}, old...)
+	t.Cleanup(func() { config.NotesCatalog = old })
+	d, base, models := modelsServer(t)
+	d.Cfg.HostArch, d.Cfg.HostMacOSMajor, d.Cfg.HostMemoryBytes = "arm64", 15, 64<<30
+	if err := os.WriteFile(filepath.Join(d.Cfg.Home, notesChoiceFile), []byte(`{"id":"mlx-test"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(models, row.Dir)
+	fill := func(marker bool) {
+		put(t, filepath.Join(dir, ".gitattributes"), 3)
+		put(t, filepath.Join(dir, "w.safetensors"), 7)
+		if marker {
+			put(t, filepath.Join(dir, notesInstallMarker), 0)
+		}
+	}
+	rowOf := func() *modelEntry { return find(listModels(t, base), "notes:mlx-test") }
+
+	fill(true)
+	if e := rowOf(); e == nil || !e.Installed || e.Bytes != row.TotalBytes() || !e.Removable {
+		t.Fatalf("a complete installer-made folder: %+v, want installed, the manifest's bytes, removable", e)
+	}
+	// The effective notes row (the saved choice resolves to this folder) says the same and removes the same way.
+	if n := find(listModels(t, base), "notes"); n == nil || !n.Installed || n.Bytes != row.TotalBytes() || !n.Removable {
+		t.Fatalf("the effective notes row of a complete folder: %+v, want installed, the manifest's bytes, removable", n)
+	}
+	if code, body := doJSON(t, http.MethodDelete, base+"/v1/models/notes:mlx-test", ""); code != http.StatusNoContent {
+		t.Fatalf("DELETE of an owned folder = %d %s, want 204", code, body)
+	}
+	if exists(dir) {
+		t.Fatal("the owned folder is still there")
+	}
+	if e := rowOf(); e.Installed {
+		t.Fatalf("the list still says installed after the delete: %+v", e)
+	}
+
+	// The same name, but not made by the installer (no marker): complete, installed, never removed by ox-say.
+	fill(false)
+	if e := rowOf(); !e.Installed || e.Removable {
+		t.Fatalf("a complete foreign folder: %+v, want installed and not removable", e)
+	}
+	if code, _ := doJSON(t, http.MethodDelete, base+"/v1/models/notes:mlx-test", ""); code != http.StatusBadRequest {
+		t.Fatalf("DELETE of a foreign folder = %d, want 400", code)
+	}
+	if !exists(filepath.Join(dir, "w.safetensors")) {
+		t.Fatal("a foreign folder's file was removed")
+	}
+
+	// A partial folder is not an install, marker or not.
+	put(t, filepath.Join(dir, notesInstallMarker), 0)
+	if err := os.Remove(filepath.Join(dir, "w.safetensors")); err != nil {
+		t.Fatal(err)
+	}
+	if e := rowOf(); e.Installed {
+		t.Fatalf("a folder missing a manifest file reads installed: %+v", e)
+	}
+}
