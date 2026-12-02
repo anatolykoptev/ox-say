@@ -947,3 +947,24 @@ func TestNotesBlockAppliesOneFloorToCatalogAndCustomGGUF(t *testing.T) {
 		}
 	}
 }
+
+// The Download offer is for catalog models, which the installer can fetch. A user's own MLX folder has no catalog entry to
+// install, so with no engine pack its verdict stays engine_missing — never a Download that the installer would refuse.
+// Mutation: NotesBlock, offer model_missing for a resolution with no entry -> RED.
+func TestNotesBlockKeepsEngineMissingForACustomMLXFolder(t *testing.T) {
+	dir := t.TempDir()
+	folder := filepath.Join(dir, "own")
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	host := NotesHost{HostMem: 32 << 30, Arch: "arm64", MacOSMajor: 26, MacOSMinor: 2}
+	res := NotesResolution{Source: NotesSourceSaved, ID: NotesCustomID, Path: folder, Host: host, Installed: true}
+	if NotesEngineOf(res) != NotesEngineMLX {
+		t.Fatal("setup: a directory is an MLX model")
+	}
+	c := &Config{NotesMLXPackDir: filepath.Join(dir, "pack")}
+	code, reason := c.NotesBlock(res)
+	if code != NotesReasonEngineMissing || reason == "" {
+		t.Fatalf("custom MLX folder, no pack: %q %q, want engine_missing with a reason", code, reason)
+	}
+}

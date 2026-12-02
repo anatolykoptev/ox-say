@@ -85,16 +85,17 @@ final class MeetingMenuTests: XCTestCase {
         XCTAssertEqual(titles, [L10nKey.menuMeetingInstallModel.rawValue])
     }
 
-    /// Apple Silicon below macOS 15 has no notes engine: the daemon says unsupported_os and the menu says why, in a row
-    /// that cannot be clicked, instead of showing nothing.
+    /// A Mac whose macOS is too old for notes: the daemon says unsupported_os and the menu says why, in a row that cannot
+    /// be clicked, instead of showing nothing. The row names no version — the floor is the daemon's to derive (the host's
+    /// and the model's), and its own reason text carries the number.
     /// Mutation: MeetingMenu.unavailableKey, drop the "unsupported_os" case -> RED.
     func testUnsupportedOSShowsAnExplainingRow() {
         let r = MeetingMenu.rows(state(notes: NotesStatus(available: false, reasonCode: "unsupported_os")), text: { $0.rawValue })
         let shown = r.compactMap { row -> (String, Bool)? in
-            if case .item(let title, _, let enabled, _) = row, title == L10nKey.menuMeetingNotesNeedMacOS.rawValue { return (title, enabled) }
+            if case .item(let title, _, let enabled, _) = row, title == L10nKey.menuMeetingNotesNeedNewerMacOS.rawValue { return (title, enabled) }
             return nil
         }
-        XCTAssertEqual(shown.count, 1, "one row naming the macOS requirement")
+        XCTAssertEqual(shown.count, 1, "one row saying macOS must be newer")
         XCTAssertEqual(shown.first?.1, false, "it is not clickable")
         XCTAssertFalse(actions(r).contains(.installNotesModel), "no install action for a Mac that cannot run notes")
     }

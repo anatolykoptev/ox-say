@@ -5,8 +5,10 @@ package daemon
 // kind; and none of it downloads anything unasked.
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -114,5 +116,47 @@ func TestNotesStatusOffersTheDownloadWhenBothArtifactsAreMissing(t *testing.T) {
 	st = m.d.notesStatus()
 	if st.ReasonCode != config.NotesReasonEngineMissing || st.InstallBytes != 0 {
 		t.Fatalf("no pack fits this Mac: reason=%q install_bytes=%d, want engine_missing and no offer", st.ReasonCode, st.InstallBytes)
+	}
+}
+
+// A custom MLX folder with no engine pack is neither offered a Download nor admitted: the installer fetches catalog
+// models, and the folder's own verdict says why.
+// Mutation: config.NotesBlock, model_missing for a custom folder -> the status row RED; notesMLXDirVerdict, no engine_missing refusal -> the PUT row RED.
+func TestACustomMLXFolderWithoutAPackIsNotOfferedADownload(t *testing.T) {
+	d, mux, dir := startMLXFake(t, true, func(c *config.Config) { c.NotesMLXPackDir = filepath.Join(c.Home, "no-pack") })
+	folder := filepath.Join(dir, "own", "m")
+	mlxModelDir(t, folder, "qwen3_5")
+	if rec := call(t, mux, http.MethodPut, "/v1/meetings/notes-model", `{"path":`+strconv.Quote(folder)+`}`); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "engine") {
+		t.Fatalf("PUT of a custom folder with no pack -> %d %s, want 400 naming the engine", rec.Code, rec.Body)
+	}
+	// A folder already chosen (before the pack went missing) is not a Download either.
+	saveNotesCustomChoice(t, d.Cfg.Home, folder)
+	st := d.notesStatus()
+	if st.ReasonCode != config.NotesReasonEngineMissing || st.InstallBytes != 0 {
+		t.Fatalf("status reason=%q install_bytes=%d, want engine_missing and no offer", st.ReasonCode, st.InstallBytes)
+	}
+}
+
+func saveNotesCustomChoice(t *testing.T, home, path string) {
+	t.Helper()
+	if err := writeNotesChoice(home, config.NotesChoice{Path: path}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// One evaluation of NotesBlock serves a status response: availability, reason and the offered size all come from it.
+// Mutation: notesStatus, evaluate NotesBlock a second time for the reason -> RED.
+func TestNotesStatusEvaluatesTheBlockOnce(t *testing.T) {
+	m := startMLXInstall(t, nil)
+	calls := 0
+	old := notesBlockOf
+	notesBlockOf = func(cfg *config.Config, res config.NotesResolution) (string, string) {
+		calls++
+		return old(cfg, res)
+	}
+	t.Cleanup(func() { notesBlockOf = old })
+	_ = m.d.notesStatus()
+	if calls != 1 {
+		t.Fatalf("notesStatus evaluated NotesBlock %d times, want 1", calls)
 	}
 }

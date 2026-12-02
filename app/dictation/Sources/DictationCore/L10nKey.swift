@@ -88,7 +88,7 @@ public enum L10nKey: String, CaseIterable {
     case menuMeetingDownloading = "menu.meeting.downloading"
     case menuMeetingNotesNeedUpdate = "menu.meeting.notes_need_update"
     case menuMeetingNotesUnsupported = "menu.meeting.notes_unsupported"
-    case menuMeetingNotesNeedMacOS = "menu.meeting.notes_need_macos"
+    case menuMeetingNotesNeedNewerMacOS = "menu.meeting.notes_need_newer_macos"
     case badgeRec = "badge.rec"
     case badgeStop = "badge.stop"
     case badgeDontRecord = "badge.dont_record"

@@ -1268,7 +1268,8 @@ func (d *Daemon) notesStatus() notesStatus {
 	out := notesStatus{Installing: running, InstallErr: ierr, InstallCode: icode,
 		Model: res.ID, Source: res.Source, Fallback: d.notesFallback(res), FallbackCause: res.FallbackCause,
 		Engine: config.NotesEngineOf(res), EngineFallbacks: d.notesEngineFallbacks.Load()}
-	blockCode, _ := d.Cfg.NotesBlock(res)
+	// One evaluation serves availability, reason and the offered size: the installer can finish between two of them.
+	blockCode, blockReason := notesBlockOf(d.Cfg, res)
 	out.InstallBytes = d.notesOfferBytes(res, blockCode)
 	if d.fitDescribes(out.Engine) {
 		out.Fit, out.FitReason = d.fitSnapshot()
@@ -1281,8 +1282,8 @@ func (d *Daemon) notesStatus() notesStatus {
 			}
 		}
 	}
-	if code, reason := d.Cfg.NotesBlock(res); reason != "" {
-		out.State, out.Reason, out.ReasonCode = stateNotesUnavailable, reason, code
+	if blockReason != "" {
+		out.State, out.Reason, out.ReasonCode = stateNotesUnavailable, blockReason, blockCode
 		return out
 	}
 	out.Available, out.State = true, engine.StateStopped
@@ -1309,6 +1310,9 @@ func (d *Daemon) notesStatus() notesStatus {
 	}
 	return out
 }
+
+// notesBlockOf is NotesBlock; a variable so a test can count its evaluations.
+var notesBlockOf = func(cfg *config.Config, res config.NotesResolution) (string, string) { return cfg.NotesBlock(res) }
 
 // notesOfferBytes is what the install on offer would download, or 0 when none is: the Download of a fresh MLX install
 // (the model is missing, and the pack with it when it is) or the upgrade from an installed legacy engine to the MLX

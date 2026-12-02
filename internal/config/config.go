@@ -693,6 +693,10 @@ func (c *Config) NotesBlock(res NotesResolution) (code, reason string) {
 			if pack == nil {
 				return NotesReasonEngineMissing, "There is no notes engine for this version of macOS."
 			}
+			if res.Entry == nil {
+				// The installer fetches catalog models, with their pack: a folder of the user's own is not one it can install.
+				return NotesReasonEngineMissing, "The notes engine is not installed yet. It comes with a notes model from the list; download one first."
+			}
 			size := pack.Bytes
 			if !res.Installed && res.Entry != nil {
 				size += res.Entry.TotalBytes()
