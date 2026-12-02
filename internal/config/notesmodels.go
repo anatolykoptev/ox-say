@@ -313,6 +313,10 @@ type NotesHost struct {
 	// MacOSMinor is the minor version (26.2 → 2), 0 when unread. Only a pack's finer OS floor reads it.
 	MacOSMinor int
 	Transition bool
+	// NoMLX is set when this process is not on macOS (oMLX is macOS-only): an arm64 Linux CI runner or container is not
+	// Apple Silicon, so no MLX row is offered, preferred or named as the blocked target. The zero value keeps the
+	// literal hosts of the tests (and every Mac) as they were.
+	NoMLX bool
 }
 
 // NotesResolveInput is what ResolveNotesModel needs; the caller gathers the
@@ -459,7 +463,7 @@ func notesEngineArchSupported(engine, entryArch string, h NotesHost) bool {
 	}
 	switch engine {
 	case NotesEngineMLX:
-		return arch == "arm64"
+		return arch == "arm64" && !h.NoMLX
 	case NotesEngineLlamaCpp:
 		return arch == "amd64" || (arch == "arm64" && h.Transition)
 	default:
@@ -773,6 +777,9 @@ func (c *Config) NotesEnvPath() string {
 	}
 }
 
+// notesGOOS is runtime.GOOS; a test replaces it to stand in for a Linux CI runner.
+var notesGOOS = runtime.GOOS
+
 // hostMacOSMajor is the running macOS's major version, 0 off macOS or when
 // the system version cannot be read. It is a variable so tests can pin the
 // host without needing a Darwin build.
@@ -828,6 +835,9 @@ func (c *Config) NotesHost() NotesHost {
 		macOS, minor = hostMacOSMajor(), hostMacOSMinor()
 	}
 	return NotesHost{
+		// A host that reports no macOS version while this process is not on macOS (and no test simulates one through
+		// HostMacOSMajor) cannot run oMLX, whatever its architecture says.
+		NoMLX:      notesGOOS != "darwin" && c.HostMacOSMajor == 0,
 		HostMem:    c.HostMemoryBytes,
 		Arch:       arch,
 		MacOSMajor: macOS,

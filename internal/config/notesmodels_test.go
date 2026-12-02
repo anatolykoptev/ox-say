@@ -944,6 +944,51 @@ func TestUnknownMemoryBlocksDownloadsNotInstalledModels(t *testing.T) {
 	}
 }
 
+// An arm64 host that is not macOS (a Linux CI runner, a container) has no MLX: no row is offered, preferred or named as
+// the blocked target, so notes there answer engine_missing like any host without an engine, never unsupported_os for a
+// row that can never run (#708 CI).
+// Mutation: notesEngineArchSupported, drop `&& !h.NoMLX` -> RED (the Inkling row resolves and is blocked by the OS).
+func TestNotesNonMacOSHostHasNoMLX(t *testing.T) {
+	host := notesHost(64, "arm64", 0, false)
+	host.NoMLX = true
+	got := ResolveNotesModel(NotesResolveInput{ModelsDir: "/models", Host: host, Catalog: NotesCatalog, Installed: notesHave()})
+	if got.Entry != nil && got.Entry.Engine == NotesEngineMLX {
+		t.Fatalf("a non-macOS arm64 host resolved the MLX row %s", got.ID)
+	}
+	if e := NotesAutomaticEntry(NotesCatalog, host); e != nil && e.Engine == NotesEngineMLX {
+		t.Fatalf("the automatic entry of a non-macOS host is the MLX row %s", e.ID)
+	}
+	if notesPreferredEngine(host) == NotesEngineMLX {
+		t.Fatal("a non-macOS host prefers MLX")
+	}
+	cfg := &Config{NotesBin: filepath.Join(t.TempDir(), "missing")}
+	if code, _ := cfg.NotesBlock(got); code == NotesReasonUnsupportedOS {
+		t.Fatalf("NotesBlock = %q for a host with no MLX, want an engine verdict", code)
+	}
+	// The same host with macOS 15 and no flag is Apple Silicon again.
+	host.NoMLX = false
+	host.MacOSMajor = 15
+	if e := NotesAutomaticEntry(NotesCatalog, host); e == nil || e.Engine != NotesEngineMLX {
+		t.Fatalf("an arm64 Mac on macOS 15 lost its MLX row: %+v", e)
+	}
+}
+
+// The #708 CI failure end to end: a Linux arm64 runner (no macOS version, no ox-llm) must answer engine_missing from
+// NotesBlock for the real catalog, as a daemon without an engine does, not unsupported_os for the Inkling row.
+func TestNotesLinuxArm64RunnerReportsNoEngineNotUnsupportedOS(t *testing.T) {
+	old := notesGOOS
+	notesGOOS = "linux"
+	t.Cleanup(func() { notesGOOS = old })
+	cfg := &Config{HostArch: "arm64", HostMemoryBytes: 64 << 30, NotesBin: filepath.Join(t.TempDir(), "missing-ox-llm")}
+	res := cfg.ResolveNotes(nil, func(string) bool { return false })
+	if res.Entry != nil && res.Entry.Engine == NotesEngineMLX {
+		t.Fatalf("a Linux arm64 runner resolved %s", res.ID)
+	}
+	if code, reason := cfg.NotesBlock(res); code != NotesReasonEngineMissing {
+		t.Fatalf("NotesBlock = %q (%s), want engine_missing", code, reason)
+	}
+}
+
 // pinsEnvValue reads one KEY=value line of engine/pins.env.
 func pinsEnvValue(t *testing.T, key string) string {
 	t.Helper()
