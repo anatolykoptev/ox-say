@@ -33,7 +33,11 @@ func mlxTestRows() []config.NotesModelEntry {
 	row := func(id, dir, kind string) config.NotesModelEntry {
 		return config.NotesModelEntry{
 			ID: id, Kind: kind, Name: id, Engine: config.NotesEngineMLX, Dir: dir,
-			Files:       []config.NotesFile{{Name: "model.safetensors", Bytes: 1000}, {Name: "config.json", Bytes: 200}},
+			Files: []config.NotesFile{
+				{Name: "model.safetensors", Bytes: mlxWeightsSize, SHA256: strings.Repeat("a", 64)},
+				{Name: "config.json", Bytes: int64(len(mlxConfigJSON("qwen3_5"))), SHA256: strings.Repeat("b", 64)},
+			},
+			URL:         "https://huggingface.co/example/" + dir + "/resolve/0123456789abcdef0123456789abcdef01234567",
 			MinMemoryGB: 16, MinMacOS: 15, Arch: "arm64",
 		}
 	}
@@ -124,16 +128,22 @@ func startMLXFake(t *testing.T, withModels bool, edits ...func(*config.Config)) 
 	return d, mux, dir
 }
 
+// mlxWeightsSize is the size of the test models' weights file; the catalog rows pin it, so a directory made by
+// mlxModelDir is a complete install of its row.
+const mlxWeightsSize = 64
+
+func mlxConfigJSON(modelType string) string { return `{"model_type":"` + modelType + `"}` }
+
 // mlxModelDir makes a model directory with a config.json of the given model_type and one weights file.
 func mlxModelDir(t *testing.T, dir, modelType string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"model_type":"`+modelType+`"}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(mlxConfigJSON(modelType)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "model.safetensors"), make([]byte, 64), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "model.safetensors"), make([]byte, mlxWeightsSize), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -314,8 +324,8 @@ func TestNotesBackendMLXWeightsAreTheManifestSum(t *testing.T) {
 	}
 	row := mlxTestRows()[0]
 	cat := config.NotesResolution{Source: config.NotesSourceSaved, ID: row.ID, Entry: &row, Path: dir, Installed: true}
-	if got := notesBackendFor(cat).Weights(cat); got != 1200 {
-		t.Fatalf("catalog row weights = %d, want its manifest sum 1200 whatever is on disk", got)
+	if got := notesBackendFor(cat).Weights(cat); got != 88 {
+		t.Fatalf("catalog row weights = %d, want its manifest sum 88 whatever is on disk", got)
 	}
 }
 
@@ -772,16 +782,6 @@ func TestNotesModelPathAcceptsAnMLXFolderByItsModelType(t *testing.T) {
 	}
 }
 
-// An MLX model whose pack is not installed stays refused at install until the installer can fetch the pack too.
-// Mutation: InstallNotesModel, let engine_missing pass for an MLX target -> RED.
-func TestInstallRefusesAnMLXModelWhilePackIsMissing(t *testing.T) {
-	d, _, _ := startMLXFake(t, false, func(c *config.Config) { c.NotesMLXPackDir = filepath.Join(c.Home, "no-pack") })
-	err := d.InstallNotesModel("mlx-a")
-	if err == nil || !errors.Is(err, ErrNotesInstall) || !strings.Contains(err.Error(), "not installed") {
-		t.Fatalf("InstallNotesModel(mlx-a) = %v, want a refusal that names the missing engine", err)
-	}
-}
-
 // ---- re-review of round 1 ----
 
 // A folder whose weights are missing, or whose index lists shards that are not there, is refused before the PUT saves
@@ -968,15 +968,20 @@ func TestNotesMLXMetadataSwappedForAFIFOBeforeOpenDoesNotBlock(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"model_type":"qwen3_5"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	var swapped atomic.Bool
 	mlxMetaBeforeOpen = func(p string) {
-		if p == path {
-			_ = os.Remove(p)
-			_ = syscall.Mkfifo(p, 0o600) // the swap, after whatever look came before
+		if p == path && mkfifoOver(t, p) { // the swap, after whatever look came before
+			swapped.Store(true)
 		}
 	}
 	t.Cleanup(func() { mlxMetaBeforeOpen = nil })
 	done := make(chan error, 1)
 	go func() { _, err := readMLXMeta(path); done <- err }()
+	defer func() {
+		if !swapped.Load() {
+			t.Error("the swap never happened: the test did not exercise the FIFO")
+		}
+	}()
 	select {
 	case err := <-done:
 		if err == nil {

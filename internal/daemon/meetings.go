@@ -801,6 +801,9 @@ type notesInstall struct {
 	file     string // the model file being fetched, absolute
 	bytes    int64  // its pinned size
 	fallback string
+	// progressFn, when set, is the bytes the whole install has fetched so far (an MLX install spans the engine pack and
+	// the model directory); nil means the model's single .part file is the measure.
+	progressFn func() int64
 	// ctx ends the download with the daemon: Shutdown cancels it and waits on wg.
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -812,6 +815,22 @@ func (n *notesInstall) state() (running bool, err, code string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.running, n.err, n.code
+}
+
+// progress is the bytes the running download has fetched: the install's own measure when it has one (an MLX install
+// spans the pack and the model directory), else the size of the model's .part file.
+func (n *notesInstall) progress(file string) (int64, bool) {
+	n.mu.Lock()
+	fn := n.progressFn
+	n.mu.Unlock()
+	if fn != nil {
+		return fn(), true
+	}
+	st, err := os.Stat(file + ".part")
+	if err != nil {
+		return 0, false
+	}
+	return st.Size(), true
 }
 
 // target is the download's file fields; "" when idle.
@@ -927,6 +946,20 @@ func removePartLock(path string) {
 	_ = f.Close()
 }
 
+// notesPackMissing reports whether a NotesBlock verdict only asks for the MLX engine pack. The install of an MLX model
+// fetches the pack first, so that verdict must not refuse the model that brings it; a missing ox-llm still does.
+func notesPackMissing(code string, res config.NotesResolution) bool {
+	return code == config.NotesReasonEngineMissing && config.NotesEngineOf(res) == config.NotesEngineMLX
+}
+
+// notesEntryName is the name a catalog entry has on disk under the models dir: its directory, or its one file.
+func notesEntryName(e *config.NotesModelEntry) string {
+	if e.Dir != "" {
+		return e.Dir
+	}
+	return e.Files[0].Name
+}
+
 // InstallNotesModel downloads a notes model by running the installed
 // fetch-models.sh --notes <file> <sha256> <url>: the one place that knows the
 // download protocol; the catalog entry supplies the pinned URL and SHA-256.
@@ -956,30 +989,38 @@ func (d *Daemon) InstallNotesModel(id string) error {
 		if target == nil {
 			return fmt.Errorf("%w: unknown notes model %q", ErrNotesInstall, id)
 		}
-		if envPath != "" && filepath.Base(envPath) != target.Files[0].Name {
+		if envPath != "" && filepath.Base(envPath) != notesEntryName(target) {
 			return fmt.Errorf("%w: OX_SAY_NOTES_MODEL names a different file; place the model there yourself", ErrNotesInstall)
 		}
 		// Installed suppresses only the model-missing verdict: the entry's
 		// floor, the port and the engine still gate the download.
-		if code, reason := d.Cfg.NotesBlock(config.NotesResolution{Entry: target, Installed: true}); code != "" {
+		tres := config.NotesResolution{Entry: target, Installed: true}
+		if code, reason := d.Cfg.NotesBlock(tres); code != "" && !notesPackMissing(code, tres) {
 			return fmt.Errorf("%w: %s", ErrNotesInstall, reason)
 		}
 	case envPath != "":
-		if code, reason := d.Cfg.NotesBlock(res); notesUnsupportedHostCode(code) || code == config.NotesReasonEngineMissing {
+		if code, reason := d.Cfg.NotesBlock(res); notesUnsupportedHostCode(code) || (code == config.NotesReasonEngineMissing && !notesPackMissing(code, res)) {
 			return fmt.Errorf("%w: %s", ErrNotesInstall, reason)
 		}
 		if target = config.NotesEntryForPath(config.NotesCatalog, envPath); target == nil {
 			return fmt.Errorf("%w: OX_SAY_NOTES_MODEL names a different file; place the model there yourself", ErrNotesInstall)
 		}
 	default:
-		if code, reason := d.Cfg.NotesBlock(res); notesUnsupportedHostCode(code) || code == config.NotesReasonEngineMissing {
+		if code, reason := d.Cfg.NotesBlock(res); notesUnsupportedHostCode(code) || (code == config.NotesReasonEngineMissing && !notesPackMissing(code, res)) {
 			return fmt.Errorf("%w: %s", ErrNotesInstall, reason)
 		}
-		if res.Installed {
+		// A legacy GGUF that stands in for the MLX default is installed, but the default is not: the install targets the
+		// default itself.
+		if res.Installed && res.Fallback != config.NotesFallbackLegacyEngine {
 			return fmt.Errorf("%w: the notes model is already installed", ErrNotesInstall)
 		}
 		if target = res.Entry; target == nil {
 			return fmt.Errorf("%w: Your own model file is in use; OxSay does not download it. Choose a model from the list to download one.", ErrNotesInstall)
+		}
+		if res.Fallback == config.NotesFallbackLegacyEngine {
+			if def := config.NotesAutomaticEntry(config.NotesCatalog, res.Host); def != nil && def.Engine == config.NotesEngineMLX {
+				target = def
+			}
 		}
 	}
 	// Where the fetch puts the file. The env pin names the path the engine
@@ -1006,7 +1047,11 @@ func (d *Daemon) InstallNotesModel(id string) error {
 	// failure instead: silently fetching a different file leaves the
 	// resolution pointing at the missing one.
 	fallback := ""
-	if err := d.checkNotesDisk(dest, file, target.TotalBytes()); err != nil {
+	need, perr := d.notesInstallBytes(target)
+	if perr != nil {
+		return perr
+	}
+	if err := d.checkNotesDisk(dest, file, need); err != nil {
 		fb := config.NotesDiskFallback(config.NotesCatalog, target, res.Host)
 		if fb == nil || id != "" || res.Source != config.NotesSourceAutomatic {
 			return err
@@ -1015,7 +1060,11 @@ func (d *Daemon) InstallNotesModel(id string) error {
 		if notesInstalled(fbFile) {
 			return fmt.Errorf("%w: the notes model is already installed", ErrNotesInstall)
 		}
-		if ferr := d.checkNotesDisk(d.Cfg.ModelsDir(), fbFile, fb.TotalBytes()); ferr != nil {
+		fbNeed, fperr := d.notesInstallBytes(fb)
+		if fperr != nil {
+			return fperr
+		}
+		if ferr := d.checkNotesDisk(d.Cfg.ModelsDir(), fbFile, fbNeed); ferr != nil {
 			return err // even the fallback does not fit: name the first failure
 		}
 		target, file, fallback = fb, fbFile, config.NotesFallbackDisk
@@ -1036,6 +1085,17 @@ func (d *Daemon) InstallNotesModel(id string) error {
 	}
 	if d.notes.ctx == nil {
 		d.notes.ctx, d.notes.cancel = context.WithCancel(context.Background())
+	}
+	// The target decides the fetch, whichever way it was chosen (id, pin, automatic pick or disk fallback): an MLX
+	// model is a directory with a manifest and an engine pack, and never goes through the single-file command.
+	if target.Engine == config.NotesEngineMLX {
+		pack, err := d.notesPackToFetch()
+		if err != nil {
+			_ = lock.Close()
+			return err
+		}
+		d.startMLXInstall(target, file, dest, fallback, script, pack, lock)
+		return nil
 	}
 	cmd := exec.CommandContext(d.notes.ctx, script, "--notes", target.Files[0].Name, target.Files[0].SHA256, target.URL, dest)
 	var tail bytes.Buffer
@@ -1079,10 +1139,27 @@ func (d *Daemon) checkNotesDisk(dest, file string, want int64) error {
 // from an earlier try already holds.
 func notesDiskNeed(file string, want int64) int64 {
 	need := want + notesDiskMargin
-	if st, err := os.Stat(file + ".part"); err == nil {
-		need -= min(st.Size(), want)
+	if part := notesPartBytes(file + ".part"); part > 0 {
+		need -= min(part, want)
 	}
 	return need
+}
+
+// notesInstallBytes is what an install of target has to fetch: its files, and — for an MLX model — the engine pack when
+// it is not installed yet. An MLX model on a Mac no pack fits is refused here, before any disk is spent.
+func (d *Daemon) notesInstallBytes(target *config.NotesModelEntry) (int64, error) {
+	need := target.TotalBytes()
+	if target.Engine != config.NotesEngineMLX {
+		return need, nil
+	}
+	pack, err := d.notesPackToFetch()
+	if err != nil {
+		return 0, err
+	}
+	if pack != nil {
+		need += pack.Bytes
+	}
+	return need, nil
 }
 
 // dirWritable reports whether a file can be created in dir. Only a permission refusal says no: any other error (the disk
@@ -1192,8 +1269,8 @@ func (d *Daemon) notesStatus() notesStatus {
 	}
 	if running {
 		if file, want, _ := d.notes.target(); file != "" && want > 0 {
-			if st, err := os.Stat(file + ".part"); err == nil {
-				out.ProgressPct = int(min(99, st.Size()*100/want))
+			if got, ok := d.notes.progress(file); ok {
+				out.ProgressPct = int(min(99, got*100/want))
 			}
 		}
 	}

@@ -420,18 +420,24 @@ func inspectMLXFolder(path string) (mlxFolder, string) {
 		return out, "The model folder has no .safetensors weights."
 	}
 	out.Bytes = total
-	idx, err := readMLXMeta(filepath.Join(path, "model.safetensors.index.json"))
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		// A single-file model has no index.
-	case err != nil:
-		return out, "The model folder's weights index cannot be read."
-	default:
+	// A catalog model must be the catalog's own: the manifest the install checks, file by file and byte by byte.
+	if e := config.NotesEntryForPath(config.NotesCatalog, path); e != nil && e.Dir != "" && !notesManifestComplete(path, e) {
+		return out, "The model folder is not a complete copy of the catalog model it is named after."
+	}
+	indexPath := filepath.Join(path, "model.safetensors.index.json")
+	if _, err := os.Lstat(indexPath); err == nil { // present, whatever it points at: a dangling link is an unusable index
+		idx, err := readMLXMeta(indexPath)
+		if err != nil {
+			return out, "The model folder's weights index cannot be read."
+		}
 		var index struct {
 			WeightMap map[string]string `json:"weight_map"`
 		}
 		if json.Unmarshal(idx, &index) != nil {
 			return out, "The model folder's weights index is not valid."
+		}
+		if len(index.WeightMap) == 0 {
+			return out, "The model folder's weights index lists no files."
 		}
 		for _, shard := range index.WeightMap {
 			if shard != filepath.Base(shard) || shard == "." || shard == ".." {
