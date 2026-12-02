@@ -654,9 +654,14 @@ func (c *Config) NotesBlock(res NotesResolution) (code, reason string) {
 	minMacOS := 0
 	if res.Entry != nil {
 		entryArch = res.Entry.Arch
-		minMacOS = notesEntryMinMacOS(res.Entry)
-	} else if engineName == NotesEngineMLX {
-		minMacOS = notesMLXMinMacOS
+		minMacOS = notesMinMacOSFor(res.Entry, host)
+	} else {
+		if engineName == NotesEngineMLX {
+			minMacOS = notesMLXMinMacOS
+		}
+		if notesNormalizedArch(host.Arch) == "arm64" && host.MacOSMajor != 0 {
+			minMacOS = max(minMacOS, notesMLXMinMacOS) // a custom GGUF on Apple Silicon below macOS 15 has no engine either
+		}
 	}
 	if engineName != "" && !notesEngineArchSupported(engineName, entryArch, host) {
 		if engineName == NotesEngineLlamaCpp {

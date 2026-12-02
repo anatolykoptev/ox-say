@@ -424,6 +424,17 @@ func notesEngineArchSupported(engine, entryArch string, h NotesHost) bool {
 	}
 }
 
+// notesMinMacOSFor is the oldest macOS this row runs on for this host: the row's own floor, and on Apple Silicon at least
+// macOS 15 whatever the engine — ox-llm is no longer an arm64 notes engine below it, so the transition's installed GGUF
+// must not keep notes running there. A macOS version that could not be read raises no floor of its own.
+func notesMinMacOSFor(e *NotesModelEntry, h NotesHost) int {
+	floor := notesEntryMinMacOS(e)
+	if notesNormalizedArch(h.Arch) == "arm64" && h.MacOSMajor != 0 {
+		floor = max(floor, notesMLXMinMacOS)
+	}
+	return floor
+}
+
 func notesOSCompatible(minMacOS int, h NotesHost) bool {
 	return minMacOS == 0 || (h.MacOSMajor != 0 && h.MacOSMajor >= minMacOS)
 }
@@ -434,7 +445,7 @@ func notesOSCompatible(minMacOS int, h NotesHost) bool {
 func notesEngineCompatible(e *NotesModelEntry, h NotesHost) bool {
 	return e != nil && len(e.Files) > 0 && notesKnownEngine(e.Engine) &&
 		notesEngineArchSupported(e.Engine, e.Arch, h) &&
-		notesOSCompatible(notesEntryMinMacOS(e), h)
+		notesOSCompatible(notesMinMacOSFor(e, h), h)
 }
 
 // NotesOffered reports whether this host can run the entry: engine,
@@ -482,7 +493,7 @@ func notesAutomaticCandidates(catalog []NotesModelEntry, h NotesHost, requireOS 
 		if !notesEngineArchSupported(e.Engine, e.Arch, h) {
 			continue
 		}
-		if requireOS && !notesOSCompatible(notesEntryMinMacOS(e), h) {
+		if requireOS && !notesOSCompatible(notesMinMacOSFor(e, h), h) {
 			continue
 		}
 		out = append(out, notesAutomaticCandidate{entry: e, index: i})
@@ -505,7 +516,7 @@ func notesAutomaticOSBlocked(catalog []NotesModelEntry, h NotesHost) []notesAuto
 	all := notesAutomaticCandidates(catalog, h, false)
 	out := all[:0]
 	for _, c := range all {
-		if !notesOSCompatible(notesEntryMinMacOS(c.entry), h) {
+		if !notesOSCompatible(notesMinMacOSFor(c.entry, h), h) {
 			out = append(out, c)
 		}
 	}

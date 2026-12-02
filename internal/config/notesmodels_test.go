@@ -773,3 +773,85 @@ func TestNotesMLXPacksPinInvariants(t *testing.T) {
 		}
 	}
 }
+
+// Apple Silicon on macOS 14 has no notes engine: with the transition open an installed GGUF must not keep notes
+// running on a Mac whose OS floor says no (ox-llm is not the engine any more on arm64 below macOS 15). Intel on macOS 14
+// is untouched, and a macOS version that could not be read blocks nothing on its own.
+// Mutation: notesMinMacOSFor, drop the arm64 floor for non-MLX rows -> the GGUF rows go RED.
+func TestNotesTransitionOnMacOS14IsUnsupportedOS(t *testing.T) {
+	dir := "/models"
+	catalog := notesMigrationCatalog()
+	gguf := catalog[0]
+	ggufPath := gguf.Path(dir)
+	for _, tc := range []struct {
+		name string
+		host NotesHost
+		env  string
+		want string
+	}{
+		{"an installed catalog GGUF on arm64 macOS 14, transition open", notesHost(32, "arm64", 14, true), "", NotesReasonUnsupportedOS},
+		{"a custom GGUF pin on arm64 macOS 14, transition open", notesHost(32, "arm64", 14, true), "/own/model.gguf", NotesReasonUnsupportedOS},
+		{"the same GGUF on arm64 macOS 15", notesHost(32, "arm64", 15, true), "", ""},
+		{"the same GGUF on Intel macOS 14", notesHost(32, "x86_64", 14, false), "", ""},
+		{"an unreadable macOS version blocks nothing by itself", notesHost(32, "arm64", 0, true), "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := filepath.Join(t.TempDir(), "ox-llm")
+			if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			installed := notesHave(ggufPath, "/own/model.gguf")
+			got := ResolveNotesModel(NotesResolveInput{EnvPath: tc.env, ModelsDir: dir, Host: tc.host, Catalog: catalog, Installed: installed})
+			code, reason := (&Config{NotesBin: bin}).NotesBlock(got)
+			if code != tc.want {
+				t.Fatalf("NotesBlock = %q (%s) for %+v, want %q", code, reason, got, tc.want)
+			}
+			if tc.want == NotesReasonUnsupportedOS && !strings.Contains(reason, "macOS 15") {
+				t.Fatalf("the sentence %q does not name macOS 15", reason)
+			}
+		})
+	}
+}
+
+// The ranking on arm64 while the transition is open: an installed MLX row, else an installed legacy GGUF (marked
+// legacy_engine so the app can offer the upgrade), else the MLX default reported as missing. Nothing in the resolution
+// downloads anything.
+func TestNotesTransitionRanking(t *testing.T) {
+	dir := "/models"
+	catalog := notesMigrationCatalog()
+	gguf, mlx := catalog[0], catalog[1]
+	host := notesHost(32, "arm64", 26, true)
+	bin := filepath.Join(t.TempDir(), "ox-llm")
+	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pack := filepath.Join(t.TempDir(), "pack")
+	cfg := &Config{NotesBin: bin, NotesMLXPackDir: pack}
+	if err := os.MkdirAll(filepath.Dir(cfg.NotesMLXPython()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.NotesMLXPython(), []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name         string
+		have         []string
+		wantID, code string
+		fallback     string
+		installed    bool
+	}{
+		{"both installed: the MLX row", []string{gguf.Path(dir), mlx.Path(dir)}, mlx.ID, "", "", true},
+		{"only the legacy GGUF: it keeps notes running, marked for the upgrade", []string{gguf.Path(dir)}, gguf.ID, "", NotesFallbackLegacyEngine, true},
+		{"nothing installed: the MLX default, model_missing", nil, mlx.ID, NotesReasonModelMissing, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ResolveNotesModel(NotesResolveInput{ModelsDir: dir, Host: host, Catalog: catalog, Installed: notesHave(tc.have...)})
+			if got.ID != tc.wantID || got.Fallback != tc.fallback || got.Installed != tc.installed {
+				t.Fatalf("resolved %s fallback %q installed %v; want %s %q %v", got.ID, got.Fallback, got.Installed, tc.wantID, tc.fallback, tc.installed)
+			}
+			if code, _ := cfg.NotesBlock(got); code != tc.code {
+				t.Fatalf("NotesBlock = %q, want %q", code, tc.code)
+			}
+		})
+	}
+}
