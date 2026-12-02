@@ -213,6 +213,13 @@ const notesInstallMarker = ".ox-say-install"
 // notesRename is os.Rename; a test replaces it to fail a publication.
 var notesRename = os.Rename
 
+// notesHasMarker is the one test for the ownership marker: a regular file (never a link or a folder) named
+// notesInstallMarker inside dir. Installing (notesOwnedDir) and removing (checkRemovableDir) both ask it.
+func notesHasMarker(dir string) bool {
+	m, err := os.Lstat(filepath.Join(dir, notesInstallMarker))
+	return err == nil && m.Mode().IsRegular()
+}
+
 // notesOwnedDir reports whether dir is a real directory the installer may replace: it carries the marker as a regular
 // file, or it is empty (nothing of anybody's to lose). The fetch script applies the same rule.
 func notesOwnedDir(dir string) bool {
@@ -220,8 +227,8 @@ func notesOwnedDir(dir string) bool {
 	if err != nil || !st.IsDir() {
 		return false
 	}
-	if m, err := os.Lstat(filepath.Join(dir, notesInstallMarker)); err == nil {
-		return m.Mode().IsRegular()
+	if _, err := os.Lstat(filepath.Join(dir, notesInstallMarker)); err == nil {
+		return notesHasMarker(dir)
 	}
 	entries, err := os.ReadDir(dir)
 	return err == nil && len(entries) == 0

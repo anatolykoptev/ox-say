@@ -517,9 +517,14 @@ func TestInstallFallsBackToThe4BWhenThe9BCannotFit(t *testing.T) {
 // before the eligible one (an MLX row needing a newer macOS on Apple Silicon;
 // a row pinned to arm64 on Intel), so the same-engine filter alone cannot hide
 // a dropped host check.
-// Mutations: NotesDiskFallback, drop the same-engine filter -> RED (the wrong
-// engine's compact file is fetched); drop the host gate (the candidate set's
-// arch/OS filter) -> RED (the gated same-engine row is fetched); notesFallback, drop the fallback-row
+// The third case is the one that sees the same-engine filter (#689): on Apple Silicon the candidate order puts the
+// MLX rows first, so in the two cases above a GGUF compact row ahead of the MLX one is never reached even without the
+// filter. Here the target's own engine has NO eligible compact row (its only one needs a newer macOS) while the other
+// engine's compact row is host-eligible and sorts first in the catalog: the answer must be "no fallback" (the disk
+// refusal), never the GGUF file.
+// Mutations: NotesDiskFallback, drop the same-engine filter -> RED in the third case only (the GGUF compact is fetched
+// instead of the refusal; the first two cases still pass, which is why #689 asked for it); drop the host gate (the
+// candidate set's arch/OS filter) -> RED (the gated same-engine row is fetched); notesFallback, drop the fallback-row
 // comparison -> RED (the wrong compact row still reports "disk").
 func TestInstallDiskFallbackUsesTheTargetEngineAndHostGate(t *testing.T) {
 	sha := strings.Repeat("a", 64)
@@ -563,12 +568,18 @@ func TestInstallDiskFallbackUsesTheTargetEngineAndHostGate(t *testing.T) {
 		wantID     string
 		wrongID    string
 		wantTarget string
+		catalog    []config.NotesModelEntry // when set, the whole catalog; the third case has its own shape
 	}{
-		{"arm64", "arm64", mlxGated, [2]config.NotesModelEntry{ggufCompact, mlxCompact}, "mlx-compact", "gguf-compact", "mlx-standard"},
-		{"Intel", "x86_64", ggufGated, [2]config.NotesModelEntry{mlxCompact, ggufCompact}, "gguf-compact", "mlx-compact", "gguf-standard"},
+		{"arm64", "arm64", mlxGated, [2]config.NotesModelEntry{ggufCompact, mlxCompact}, "mlx-compact", "gguf-compact", "mlx-standard", nil},
+		{"Intel", "x86_64", ggufGated, [2]config.NotesModelEntry{mlxCompact, ggufCompact}, "gguf-compact", "mlx-compact", "gguf-standard", nil},
+		{"arm64, no eligible compact of the target's engine", "arm64", mlxGated, [2]config.NotesModelEntry{}, "", "gguf-compact", "mlx-standard",
+			[]config.NotesModelEntry{ggufStandard, ggufCompact, mlxStandard, mlxGated}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			catalog := []config.NotesModelEntry{ggufStandard, mlxStandard, tc.gated, tc.compacts[0], tc.compacts[1]}
+			if tc.catalog != nil {
+				catalog = tc.catalog
+			}
 			oldCatalog := config.NotesCatalog
 			config.NotesCatalog = catalog
 			t.Cleanup(func() { config.NotesCatalog = oldCatalog })
@@ -590,6 +601,24 @@ func TestInstallDiskFallbackUsesTheTargetEngineAndHostGate(t *testing.T) {
 			})
 			room := int64(1<<30) + notesDiskMargin
 			withFreeBytes(t, func(string) (int64, error) { return room, nil })
+			if tc.wantID == "" {
+				// No eligible compact row of the target's engine: the disk refusal stands and nothing is fetched. The
+				// GGUF compact is host-eligible and would fit, which is exactly what must not be taken.
+				err := d.InstallNotesModel("")
+				if err == nil || !strings.Contains(err.Error(), "free disk space") {
+					t.Fatalf("err = %v, want the disk refusal (the other engine's compact row is not a fallback)", err)
+				}
+				if d.notesInstalling() != 0 {
+					t.Fatal("a download started: the other engine's compact row was taken as a fallback")
+				}
+				host := config.NotesHost{HostMem: 64 << 30, Arch: tc.arch, MacOSMajor: 15, Transition: true}
+				wrong := config.NotesModelByID(catalog, tc.wrongID)
+				bad := config.NotesResolution{Source: config.NotesSourceAutomatic, ID: wrong.ID, Entry: wrong, Host: host}
+				if got := d.notesFallback(bad); got != "" {
+					t.Fatalf("status fallback for the other engine's compact = %q, want none", got)
+				}
+				return
+			}
 			if err := d.InstallNotesModel(""); err != nil {
 				t.Fatal(err)
 			}
@@ -1003,5 +1032,32 @@ func TestConcurrentNotesModelChoicesKeepAWholeFile(t *testing.T) {
 	}
 	if overlap.Load() != 0 {
 		t.Fatal("two switches held the critical section at once")
+	}
+}
+
+// With memory that could not be read, an explicit install of a row above the lowest tier is refused in words that say
+// so, and nothing is fetched: automatic selection and admission share one rule (review of #708).
+// Mutation: InstallNotesModel, drop the NotesInstallMemoryBlock call -> RED (the 16.9 GB download starts).
+func TestInstallRefusesALargeRowWhenMemoryIsUnknown(t *testing.T) {
+	d := installFixtureConfig(t, "#!/bin/sh\nexit 0\n", func(c *config.Config) {
+		c.HostMemoryBytes = 0
+		c.HostArch = "arm64"
+		c.HostMacOSMajor = 15
+		c.NotesMLXPackDir = filepath.Join(t.TempDir(), "pack")
+		py := c.NotesMLXPython()
+		if err := os.MkdirAll(filepath.Dir(py), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(py, []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	})
+	withFreeBytes(t, func(string) (int64, error) { return 1 << 40, nil })
+	err := d.InstallNotesModel("inkling-2-mini-oq4e")
+	if err == nil || !strings.Contains(err.Error(), "memory could not be read") {
+		t.Fatalf("err = %v, want the unreadable-memory refusal", err)
+	}
+	if d.notesInstalling() != 0 {
+		t.Fatal("a download started on a guess about the Mac's memory")
 	}
 }

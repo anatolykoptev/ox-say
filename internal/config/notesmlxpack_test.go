@@ -78,19 +78,21 @@ func TestNotesBlockChecksThePackForAnMLXResolution(t *testing.T) {
 	}
 }
 
-// A user's own MLX directory must be a family the catalog serves, once the catalog names its families.
-// Mutation: NotesMLXModelTypeAllowed, return true whenever the model_type is non-empty -> the mismatch row goes RED.
-func TestNotesMLXModelTypeAllowedFollowsTheCatalogFamilies(t *testing.T) {
+// A user's own MLX directory is admitted on any non-empty model_type, whatever families the catalog's rows declare:
+// declaring Inkling's "inkling2_loop" must not refuse a custom folder the engine could load (review of #708).
+// Mutation: NotesMLXModelTypeAllowed, match the declared catalog families again -> the "llama"/"other" rows go RED.
+func TestNotesMLXModelTypeAllowedIgnoresTheCatalogFamilies(t *testing.T) {
 	old := NotesCatalog
 	t.Cleanup(func() { NotesCatalog = old })
 	NotesCatalog = []NotesModelEntry{{ID: "m", Engine: NotesEngineMLX, ModelType: "qwen3_5"}, {ID: "g", Engine: NotesEngineLlamaCpp, ModelType: "llama"}}
-	for modelType, want := range map[string]bool{"qwen3_5": true, "llama": false, "": false, "other": false} {
+	for modelType, want := range map[string]bool{"qwen3_5": true, "llama": true, "": false, "other": true} {
 		if got := NotesMLXModelTypeAllowed(modelType); got != want {
 			t.Errorf("model_type %q: allowed = %v, want %v", modelType, got, want)
 		}
 	}
-	NotesCatalog = []NotesModelEntry{{ID: "m", Engine: NotesEngineMLX}} // no family declared yet
-	if !NotesMLXModelTypeAllowed("anything") || NotesMLXModelTypeAllowed("") {
-		t.Error("with no declared family a non-empty model_type passes and an empty one never does")
+	// And with the real catalog: a family no row declares is still admitted.
+	NotesCatalog = old
+	if !NotesMLXModelTypeAllowed("qwen3_5") {
+		t.Error("the real catalog's one declared family must not refuse another")
 	}
 }
