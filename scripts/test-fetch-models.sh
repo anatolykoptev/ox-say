@@ -150,7 +150,7 @@ if [ ! -e "$tmp/nonet-calls" ]; then pass "a refused --notes never reached the n
 rel=Embedding.mlmodelc/analytics/coremldata.bin
 mkdir -p "$tmp/dfrom/diar/speaker-diarization/Embedding.mlmodelc/analytics" "$tmp/ddest"
 echo "not a model" > "$tmp/dfrom/diar/speaker-diarization/$rel"
-out=$(OX_SAY_MODELS_FROM="$tmp/dfrom" bash "$root/scripts/fetch-models.sh" --diar-only "$tmp/ddest" 2>&1)
+out=$(OX_SAY_NEMOTRON=1 OX_SAY_MODELS_FROM="$tmp/dfrom" bash "$root/scripts/fetch-models.sh" --diar-only "$tmp/ddest" 2>&1)
 rc=$?
 if [ "$rc" -ne 0 ]; then pass "a wrong diarization file is refused (exit $rc)"; else fail "a wrong diarization file was accepted"; fi
 case $out in *"checksum mismatch for diar/speaker-diarization/$rel"*) pass "the mismatch names the diarization file" ;; *) fail "no mismatch message: $out" ;; esac
@@ -192,7 +192,7 @@ fi
 # half-replaced set would tell the loader the models are all there.
 mkdir -p "$tmp/ddest2/diar/speaker-diarization"
 echo "$diar_rev" > "$tmp/ddest2/diar/speaker-diarization/.fluidaudio-revision"
-OX_SAY_MODELS_FROM="$tmp/dfrom" bash "$root/scripts/fetch-models.sh" --diar-only "$tmp/ddest2" > /dev/null 2>&1
+OX_SAY_NEMOTRON=1 OX_SAY_MODELS_FROM="$tmp/dfrom" bash "$root/scripts/fetch-models.sh" --diar-only "$tmp/ddest2" > /dev/null 2>&1
 if [ ! -e "$tmp/ddest2/diar/speaker-diarization/.fluidaudio-revision" ]; then
     pass "a failed fetch removes the marker of an earlier one"
 else
