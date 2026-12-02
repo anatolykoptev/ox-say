@@ -496,6 +496,40 @@ func TestNotesProductionRequestCarriesTheEnginesThinkingOffFields(t *testing.T) 
 	}
 }
 
+// F1's body is the production request: the release gate's chunk body (meeting.ChunkProbeBody with the MLX backend's
+// fields, as cmd/ox-say-gate-info prints it) equals, byte for byte, what the production path sends the MLX child.
+// Mutation: ChunkProbeBody, serialize without the extras (or with a different serializer than HTTPChat.Body) -> RED.
+func TestGateBodyIsTheProductionMLXChunkRequest(t *testing.T) {
+	d, _, dir := startMLXFake(t, true)
+	req := meeting.ChunkProbeRequest()
+	if _, err := (llmChat{d: d}).Complete(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "mlx-req.log"))
+	var sent string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if body, ok := strings.CutPrefix(line, "chat body="); ok && strings.Contains(body, "Dana will update the changelog") {
+			sent = body
+		}
+	}
+	if sent == "" {
+		t.Fatal("the fake saw no chunk request")
+	}
+	var model struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal([]byte(sent), &model); err != nil {
+		t.Fatal(err)
+	}
+	gate, err := meeting.ChunkProbeBody(model.Model, NotesThinkingOff(config.NotesEngineMLX))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gate) != sent {
+		t.Fatalf("the gate's F1 body differs from the production request:\n gate: %.400s\n sent: %.400s", gate, sent)
+	}
+}
+
 func TestThinkingOffFieldsComeFromTheBackend(t *testing.T) {
 	if got := (llamaBackend{}).ThinkingOff(); got != nil {
 		t.Fatalf("llama.cpp adds %v: the Qwen rows were measured with enable_thinking alone", got)

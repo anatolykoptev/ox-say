@@ -174,14 +174,9 @@ func (mlxBackend) ThinkingOff() map[string]any { return mlxThinkingOffFields() }
 // mlxCheckThinkingOff asks for one short completion with the same thinking-off fields production sends and refuses a
 // server whose answer still carries reasoning: a separate reasoning block, or a think tag in the text.
 func mlxCheckThinkingOff(ctx context.Context, base, key, id string) error {
-	body := map[string]any{
-		"model": id, "max_tokens": notesMLXProbeTokens, "temperature": 0,
-		"messages":             []map[string]string{{"role": "user", "content": "Reply with one word: ok"}},
-		"chat_template_kwargs": map[string]any{"enable_thinking": false},
-	}
-	for k, v := range mlxThinkingOffFields() {
-		body[k] = v
-	}
+	body := meeting.ThinkingOffFields(mlxThinkingOffFields()) // the same builder production's request uses
+	body["model"], body["max_tokens"], body["temperature"] = id, notesMLXProbeTokens, 0
+	body["messages"] = []map[string]string{{"role": "user", "content": "Reply with one word: ok"}}
 	req, err := json.Marshal(body)
 	if err != nil {
 		return err
@@ -320,11 +315,9 @@ func (d *Daemon) notesAnswers(ctx context.Context, base, model string) bool {
 	if err != nil {
 		return false
 	}
-	body := map[string]any{
-		"max_tokens": 1, "temperature": 0,
-		"messages":             []map[string]string{{"role": "user", "content": "ok"}},
-		"chat_template_kwargs": map[string]any{"enable_thinking": false},
-	}
+	body := meeting.ThinkingOffFields(mlxThinkingOffFields())
+	body["max_tokens"], body["temperature"] = 1, 0
+	body["messages"] = []map[string]string{{"role": "user", "content": "ok"}}
 	if model != "" {
 		body["model"] = model
 	}

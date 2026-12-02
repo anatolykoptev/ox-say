@@ -11,12 +11,13 @@ import (
 	"os"
 
 	"github.com/anatolykoptev/ox-say/internal/config"
+	"github.com/anatolykoptev/ox-say/internal/daemon"
 	"github.com/anatolykoptev/ox-say/internal/meeting"
 )
 
 func main() {
 	if len(os.Args) == 3 && os.Args[1] == "body" {
-		raw, err := meeting.ChunkProbeBody(os.Args[2])
+		raw, err := meeting.ChunkProbeBody(os.Args[2], daemon.NotesThinkingOff(config.NotesEngineMLX))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

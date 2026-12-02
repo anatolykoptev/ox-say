@@ -49,6 +49,10 @@ type notesBackend interface {
 	ThinkingOff() map[string]any
 }
 
+// NotesThinkingOff is the extra top-level request fields the named engine (mlx or llamacpp) needs to honour "no thinking":
+// what production sends and the release gate's F1 body must carry.
+func NotesThinkingOff(engine string) map[string]any { return notesBackendByName(engine).ThinkingOff() }
+
 // notesBackendByName is the backend a spawn record names. The classification of a resolution (notesBackendFor) is
 // made once, with the spawn plan; everything after reads the recorded name instead of classifying again.
 func notesBackendByName(name string) notesBackend {
