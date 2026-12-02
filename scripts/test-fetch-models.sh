@@ -927,6 +927,43 @@ d=$tmp/nd-size; mkdir -p "$d"
 out=$(PATH="$nd/bin:$PATH" bash "$root/scripts/fetch-models.sh" --notes-dir mdl "$nd_url" "model.safetensors:$nd_w_sha:$((nd_w_size + 1))" "config.json:$nd_c_sha:$nd_c_size" "$d" 2>&1); rc=$?
 if [ "$rc" -ne 0 ] && [ ! -e "$d/mdl" ]; then pass "a file of the wrong size is refused"; else fail "size: exit $rc, $out"; fi
 
+# SEC-CR-001: a directory at the final path that the installer did not create is never replaced or deleted. It is
+# refused before anything is downloaded; one the installer made (it carries the marker) is swapped by rename, the old
+# one deleted only after the new one is in place, and brought back when the rename fails.
+# Mutations that must turn this RED:
+#   * fetch-models.sh: delete the `! -f "$dest/$notes_dir/$install_marker"` refusal (the early one) -> "a foreign
+#     directory is refused before any download" and "the user's file is untouched" fail
+#   * fetch-models.sh: `rm -rf` the final directory before the mv -> "the user's file is untouched" fails
+#   * fetch-models.sh: delete the `mv "$aside" "$final"` restore -> "a failed rename brings the old model back" fails
+d=$tmp/nd-foreign; mkdir -p "$d/mdl"
+echo "my notes" > "$d/mdl/mine.txt"
+: > "$nd/urls"
+out=$(run_nd "$d"); rc=$?
+if [ "$rc" -ne 0 ]; then pass "a foreign directory at the final path is refused (exit $rc)"; else fail "a foreign directory was replaced: $out"; fi
+case $out in *"was not created by ox-say"*) pass "the refusal says why" ;; *) fail "no reason in: $out" ;; esac
+if [ ! -s "$nd/urls" ]; then pass "a foreign directory is refused before any download"; else fail "it downloaded first: $(cat "$nd/urls")"; fi
+if [ "$(cat "$d/mdl/mine.txt" 2>/dev/null)" = "my notes" ] && [ ! -e "$d/mdl.part" ]; then pass "the user's file is untouched"; else fail "the user's directory was touched: $(ls -A "$d" "$d/mdl")"; fi
+# ours: a complete install, then a second install over it
+d=$tmp/nd-ours; mkdir -p "$d"
+out=$(run_nd "$d"); rc=$?
+if [ "$rc" -eq 0 ] && [ -f "$d/mdl/.ox-say-install" ]; then pass "an install writes its marker"; else fail "no marker after an install: $rc $out $(ls -A "$d/mdl" 2>&1)"; fi
+echo "from the first install" > "$d/mdl/old-extra.txt"
+out=$(run_nd "$d"); rc=$?
+if [ "$rc" -eq 0 ] && [ ! -e "$d/mdl/old-extra.txt" ] && [ ! -e "$d/mdl.old" ] && [ -f "$d/mdl/config.json" ]; then pass "an installer-made directory is replaced and the old copy removed"; else fail "replace ours: $rc $out $(ls -A "$d" "$d/mdl" 2>&1)"; fi
+# the rename into place fails: the old one is back
+echo "keep me" > "$d/mdl/old-extra.txt"
+mkdir -p "$nd/failmv"
+cat > "$nd/failmv/mv" <<'FAKE'
+#!/bin/bash
+case "$1" in
+    *.part) [ "$FAIL_MV_TO" = "${!#}" ] && exit 1 ;;
+esac
+exec /bin/mv "$@"
+FAKE
+chmod +x "$nd/failmv/mv"
+out=$(PATH="$nd/failmv:$nd/bin:$PATH" FAIL_MV_TO="$d/mdl" OX_SAY_RETRY_SLEEP_UNIT=0 bash "$root/scripts/fetch-models.sh" "${nd_args[@]}" "$d" 2>&1); rc=$?
+if [ "$rc" -ne 0 ] && [ "$(cat "$d/mdl/old-extra.txt" 2>/dev/null)" = "keep me" ]; then pass "a failed rename brings the old model back"; else fail "restore: $rc $out $(ls -A "$d" "$d/mdl" 2>&1)"; fi
+
 if [ -e "$tmp/nonet-calls" ]; then fail "the no-network curl stub was reached: $(cat "$tmp/nonet-calls")"; else pass "no test reached the network"; fi
 
 echo

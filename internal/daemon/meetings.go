@@ -1011,7 +1011,8 @@ func (d *Daemon) InstallNotesModel(id string) error {
 		}
 		// A legacy GGUF that stands in for the MLX default is installed, but the default is not: the install targets the
 		// default itself.
-		if res.Installed && res.Fallback != config.NotesFallbackLegacyEngine {
+		packWanted := res.Entry != nil && res.Entry.Engine == config.NotesEngineMLX && !notesPackInstalled(d.Cfg)
+		if res.Installed && res.Fallback != config.NotesFallbackLegacyEngine && !packWanted {
 			return fmt.Errorf("%w: the notes model is already installed", ErrNotesInstall)
 		}
 		if target = res.Entry; target == nil {
@@ -1031,8 +1032,11 @@ func (d *Daemon) InstallNotesModel(id string) error {
 	if envPath != "" {
 		file, dest = envPath, filepath.Dir(envPath)
 	}
-	if notesInstalled(file) {
-		return fmt.Errorf("%w: the notes model is already installed", ErrNotesInstall)
+	// The model's and the engine pack's readiness are separate questions: a complete MLX model whose pack is missing
+	// (restored from a backup, copied into place) runs a pack-only install, never "already installed".
+	fetchModel, pack, perr := d.planNotesInstall(target, file)
+	if perr != nil {
+		return perr
 	}
 	script := filepath.Join(d.Cfg.Home, fetchModelsScript)
 	if _, err := os.Stat(script); err != nil {
@@ -1047,27 +1051,20 @@ func (d *Daemon) InstallNotesModel(id string) error {
 	// failure instead: silently fetching a different file leaves the
 	// resolution pointing at the missing one.
 	fallback := ""
-	need, perr := d.notesInstallBytes(target)
-	if perr != nil {
-		return perr
-	}
-	if err := d.checkNotesDisk(dest, file, need); err != nil {
+	if err := d.checkNotesInstallDisk(dest, file, target, fetchModel, pack); err != nil {
 		fb := config.NotesDiskFallback(config.NotesCatalog, target, res.Host)
 		if fb == nil || id != "" || res.Source != config.NotesSourceAutomatic {
 			return err
 		}
 		fbFile := fb.Path(d.Cfg.ModelsDir())
-		if notesInstalled(fbFile) {
-			return fmt.Errorf("%w: the notes model is already installed", ErrNotesInstall)
-		}
-		fbNeed, fperr := d.notesInstallBytes(fb)
+		fbFetch, fbPack, fperr := d.planNotesInstall(fb, fbFile)
 		if fperr != nil {
 			return fperr
 		}
-		if ferr := d.checkNotesDisk(d.Cfg.ModelsDir(), fbFile, fbNeed); ferr != nil {
+		if ferr := d.checkNotesInstallDisk(d.Cfg.ModelsDir(), fbFile, fb, fbFetch, fbPack); ferr != nil {
 			return err // even the fallback does not fit: name the first failure
 		}
-		target, file, fallback = fb, fbFile, config.NotesFallbackDisk
+		target, file, fallback, fetchModel, pack = fb, fbFile, config.NotesFallbackDisk, fbFetch, fbPack
 	}
 	// Single-flight under the lock (#225): two concurrent requests must not
 	// run two fetch processes appending to the same .part file.
@@ -1089,12 +1086,7 @@ func (d *Daemon) InstallNotesModel(id string) error {
 	// The target decides the fetch, whichever way it was chosen (id, pin, automatic pick or disk fallback): an MLX
 	// model is a directory with a manifest and an engine pack, and never goes through the single-file command.
 	if target.Engine == config.NotesEngineMLX {
-		pack, err := d.notesPackToFetch()
-		if err != nil {
-			_ = lock.Close()
-			return err
-		}
-		d.startMLXInstall(target, file, dest, fallback, script, pack, lock)
+		d.startMLXInstall(target, file, dest, fallback, script, pack, fetchModel, lock)
 		return nil
 	}
 	cmd := exec.CommandContext(d.notes.ctx, script, "--notes", target.Files[0].Name, target.Files[0].SHA256, target.URL, dest)
@@ -1145,21 +1137,29 @@ func notesDiskNeed(file string, want int64) int64 {
 	return need
 }
 
-// notesInstallBytes is what an install of target has to fetch: its files, and — for an MLX model — the engine pack when
-// it is not installed yet. An MLX model on a Mac no pack fits is refused here, before any disk is spent.
-func (d *Daemon) notesInstallBytes(target *config.NotesModelEntry) (int64, error) {
-	need := target.TotalBytes()
-	if target.Engine != config.NotesEngineMLX {
-		return need, nil
+// planNotesInstall decides what an install of target has to do: fetch the model (not installed yet) and, for an MLX
+// model, fetch the engine pack (not installed). "Already installed" is only the answer when neither is needed. An MLX
+// model on a Mac no pack fits is refused here, before any disk is spent.
+func (d *Daemon) planNotesInstall(target *config.NotesModelEntry, file string) (fetchModel bool, pack *config.NotesMLXPack, err error) {
+	fetchModel = !notesInstalled(file)
+	if target.Engine == config.NotesEngineMLX {
+		if pack, err = d.notesPackToFetch(); err != nil {
+			return false, nil, err
+		}
 	}
-	pack, err := d.notesPackToFetch()
-	if err != nil {
-		return 0, err
+	if !fetchModel && pack == nil {
+		return false, nil, fmt.Errorf("%w: the notes model is already installed", ErrNotesInstall)
 	}
-	if pack != nil {
-		need += pack.Bytes
+	return fetchModel, pack, nil
+}
+
+// checkNotesInstallDisk is the disk admission of an install: the GGUF's single file on the models volume, or an MLX
+// install's model and pack on their own volumes (checkMLXInstallDisk).
+func (d *Daemon) checkNotesInstallDisk(dest, file string, target *config.NotesModelEntry, fetchModel bool, pack *config.NotesMLXPack) error {
+	if target.Engine == config.NotesEngineMLX {
+		return d.checkMLXInstallDisk(dest, file, target, pack, fetchModel)
 	}
-	return need, nil
+	return d.checkNotesDisk(dest, file, target.TotalBytes())
 }
 
 // dirWritable reports whether a file can be created in dir. Only a permission refusal says no: any other error (the disk

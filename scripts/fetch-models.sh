@@ -185,6 +185,14 @@ fi
 home=${OX_SAY_HOME:-"$HOME/Library/Application Support/ox-say"}
 dest=${dest:-"$home/models"}
 
+# A directory this script made carries this marker. One at the final path without it is somebody's own — a model copied
+# in by hand, with files of theirs — and is never replaced or deleted: --notes-dir refuses before it downloads anything.
+install_marker=.ox-say-install
+if [ "$notes_dir_only" = 1 ] && [ -e "$dest/$notes_dir" ] && [ ! -f "$dest/$notes_dir/$install_marker" ]; then
+    echo "refusing to replace $dest/$notes_dir: it exists and was not created by ox-say (no $install_marker marker); move it away, or complete it by hand" >&2
+    exit 1
+fi
+
 # Pinned to the commit each repo's main resolved to on 2026-11-05 (x-repo-commit of a HEAD on the file URL), so a user
 # installs the bytes we tested even when upstream moves main. At each commit the LFS SHA-256 (x-linked-etag) of every file
 # below equals the hash in the list, and so does x-linked-size at main. A bump means new hashes. A test fails if a
@@ -543,9 +551,10 @@ for entry in "${models[@]}"; do
     echo "ok      $name"
 done
 
-# --notes-dir: every file passed its checksum. Sizes are checked against the manifest too, then the staging directory
-# takes the final name in one rename. An older, incomplete directory at the final path is replaced (the daemon runs
-# this only for a model it found not installed).
+# --notes-dir: every file passed its checksum. Sizes are checked against the manifest too, the installer marker is
+# written, and the staging directory takes the final name in one rename. A directory already there is ours only with the
+# marker (it is checked again here: it may have appeared during the download); then it is moved aside, the new one renamed
+# in — the old one comes back if that fails — and the old one deleted only after the new one is in place.
 if [ "$notes_dir_only" = 1 ]; then
     for spec in "${notes_dir_specs[@]}"; do
         rest=${spec#*:}
@@ -556,10 +565,31 @@ if [ "$notes_dir_only" = 1 ]; then
             exit 1
         fi
     done
-    if [ -e "$dest/$notes_dir" ]; then
-        rm -rf "$dest/${notes_dir:?}"
+    : > "$dest/$notes_dir.part/$install_marker"
+    final="$dest/$notes_dir"
+    if [ -e "$final" ]; then
+        if [ ! -f "$final/$install_marker" ]; then
+            echo "refusing to replace $final: it exists and was not created by ox-say" >&2
+            exit 1
+        fi
+        aside="$final.old"
+        if [ -e "$aside" ]; then
+            if [ ! -f "$aside/$install_marker" ]; then
+                echo "refusing to replace $aside: it exists and was not created by ox-say" >&2
+                exit 1
+            fi
+            rm -rf "${aside:?}"
+        fi
+        mv "$final" "$aside"
+        if ! mv "$dest/$notes_dir.part" "$final"; then
+            mv "$aside" "$final"
+            echo "could not move the new model into place; the old one is back" >&2
+            exit 1
+        fi
+        rm -rf "${aside:?}"
+    else
+        mv "$dest/$notes_dir.part" "$final"
     fi
-    mv "$dest/$notes_dir.part" "$dest/$notes_dir"
     exit 0
 fi
 

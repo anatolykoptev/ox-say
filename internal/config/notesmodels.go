@@ -124,6 +124,10 @@ type NotesMLXPack struct {
 	Bytes    int64
 	SHA256   string
 	MinMacOS int
+	// UnpackedBytes is the pack's size once unpacked: the sum of the regular files' sizes in the tarball's own listing
+	// (python tarfile over the published asset). The installer needs the archive and the unpacked tree on disk together
+	// at its peak, so its disk check adds this to the remaining download.
+	UnpackedBytes int64
 	// MinMinor is the minor floor within MinMacOS (26.2 → MinMacOS 26, MinMinor 2): the one place the pack's
 	// deployment target is written. NotesMLXPackFor picks from it; no second constant names 26.2.
 	MinMinor int
@@ -139,6 +143,8 @@ var NotesMLXPacks = []NotesMLXPack{
 		Bytes:    372546663,
 		SHA256:   "76ac980bb43550ec1629fab6ca933d698a197914a7ccbae354eb862fd54def87",
 		MinMacOS: 15,
+		// 31697 tar entries; the regular files' sizes summed over the published asset (python tarfile, r2 release).
+		UnpackedBytes: 1176351152,
 	},
 	{
 		Variant:  "macos26",
@@ -146,7 +152,9 @@ var NotesMLXPacks = []NotesMLXPack{
 		Bytes:    407072891,
 		SHA256:   "8464f3784e4216b1275bd86c1c815b98421c7acfdd6044061cc57b9bd14e4ecb",
 		MinMacOS: 26,
-		MinMinor: 2, // the macosx_26_0 mlx wheels carry minos 26.2 (libmlx.dylib, mlx/core.so)
+		// 31697 tar entries; the regular files' sizes summed over the published asset (python tarfile, r2 release).
+		UnpackedBytes: 1248066474,
+		MinMinor:      2, // the macosx_26_0 mlx wheels carry minos 26.2 (libmlx.dylib, mlx/core.so)
 	},
 }
 

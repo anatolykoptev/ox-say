@@ -67,7 +67,13 @@ type packFixture struct {
 	paths  []string
 	ranges []string
 	hold   chan struct{} // when set, the pack body stops halfway until it is closed
+	// badRange makes a Range request answer 206 with a Content-Range that does not start where it was asked to;
+	// oversize makes the body longer than the pinned size.
+	badRange, oversize bool
 }
+
+// packUnpackedFactor is how much bigger the fixture's pins say a pack is once unpacked.
+const packUnpackedFactor = 4
 
 func (p *packFixture) hits() []string {
 	p.mu.Lock()
@@ -90,6 +96,18 @@ func startPackServer(t *testing.T, tamper map[string]bool) *packFixture {
 					blob = bytes.Clone(blob)
 					blob[len(blob)/2] ^= 0xff // same length, wrong content
 				}
+				if p.badRange && r.Header.Get("Range") != "" {
+					w.Header().Set("Content-Range", "bytes 0-"+strconv.Itoa(len(blob)-1)+"/"+strconv.Itoa(len(blob)))
+					w.WriteHeader(http.StatusPartialContent)
+					_, _ = w.Write(bytes.Repeat([]byte("x"), len(blob)))
+					return
+				}
+				if p.oversize {
+					w.Header().Del("Content-Length")
+					_, _ = w.Write(blob)
+					_, _ = w.Write(bytes.Repeat([]byte("x"), 1<<20))
+					return
+				}
 				if hold != nil && r.Header.Get("Range") == "" {
 					w.Header().Set("Content-Length", strconv.Itoa(len(blob)))
 					_, _ = w.Write(blob[:len(blob)/2])
@@ -107,8 +125,8 @@ func startPackServer(t *testing.T, tamper map[string]bool) *packFixture {
 	t.Cleanup(srv.Close)
 	old := config.NotesMLXPacks
 	config.NotesMLXPacks = []config.NotesMLXPack{
-		{Variant: "macos15", URL: srv.URL + "/notes-mlx-macos15.tar.gz", Bytes: int64(len(p.blobs["macos15"])), SHA256: sha256Hex(p.blobs["macos15"]), MinMacOS: 15},
-		{Variant: "macos26", URL: srv.URL + "/notes-mlx-macos26.tar.gz", Bytes: int64(len(p.blobs["macos26"])), SHA256: sha256Hex(p.blobs["macos26"]), MinMacOS: 26, MinMinor: 2},
+		{Variant: "macos15", URL: srv.URL + "/notes-mlx-macos15.tar.gz", Bytes: int64(len(p.blobs["macos15"])), SHA256: sha256Hex(p.blobs["macos15"]), MinMacOS: 15, UnpackedBytes: packUnpackedFactor * int64(len(p.blobs["macos15"]))},
+		{Variant: "macos26", URL: srv.URL + "/notes-mlx-macos26.tar.gz", Bytes: int64(len(p.blobs["macos26"])), SHA256: sha256Hex(p.blobs["macos26"]), MinMacOS: 26, MinMinor: 2, UnpackedBytes: packUnpackedFactor * int64(len(p.blobs["macos26"]))},
 	}
 	t.Cleanup(func() { config.NotesMLXPacks = old })
 	return p
@@ -267,22 +285,97 @@ func TestNotesInstallPackChecksumMismatchLeavesNoPack(t *testing.T) {
 	}
 }
 
-// (4) The disk check covers the model, the pack and the 2 GB margin.
-// Mutation: InstallNotesModel, leave the pack out of the disk need -> the model-plus-pack-minus-one row passes -> RED.
+// (4) The disk check covers the model, the pack's archive and its unpacked tree (both are on disk at the peak) and the
+// 2 GB margin, on one volume.
+// Mutation: checkMLXInstallDisk, leave the unpacked size or the pack out of the need -> RED.
 func TestNotesInstallDiskCheckCoversModelAndPack(t *testing.T) {
 	packs := startPackServer(t, nil)
 	packBytes := int64(len(packs.blobs["macos26"]))
 	m := startMLXInstall(t, nil)
 	row := mlxTestRows()[0]
-	need := row.TotalBytes() + packBytes + notesDiskMargin
+	need := row.TotalBytes() + packBytes + packUnpackedFactor*packBytes + notesDiskMargin
 	withFreeBytes(t, func(string) (int64, error) { return need - 1, nil })
 	err := m.d.InstallNotesModel("")
 	if err == nil || !strings.Contains(err.Error(), "free disk space") {
-		t.Fatalf("with one byte less than model+pack+2GB free: %v, want the disk refusal", err)
+		t.Fatalf("with one byte less than model+pack+unpacked+2GB free: %v, want the disk refusal", err)
 	}
 	withFreeBytes(t, func(string) (int64, error) { return need, nil })
 	if err := m.d.InstallNotesModel(""); err != nil {
-		t.Fatalf("with exactly model+pack+2GB free: %v", err)
+		t.Fatalf("with exactly model+pack+unpacked+2GB free: %v", err)
+	}
+	m.waitDone(t)
+}
+
+// (4b) Reusable partial downloads are credited against their own artifact only: a resumable archive partial and a
+// verified staged model file shrink the need; nothing else does.
+// Mutation: notesPackRemaining/notesModelRemaining, no credit -> RED; credit another artifact's bytes -> RED.
+func TestNotesInstallDiskCheckCreditsReusablePartials(t *testing.T) {
+	packs := startPackServer(t, nil)
+	packBytes := int64(len(packs.blobs["macos26"]))
+	m := startMLXInstall(t, nil)
+	row := mlxTestRows()[0]
+	half := packs.blobs["macos26"][:packBytes/2]
+	if err := os.MkdirAll(filepath.Dir(m.pack), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.pack+".tar.gz.part", half, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(row.Path(m.d.Cfg.ModelsDir())+".part", "model.safetensors")
+	if err := os.MkdirAll(filepath.Dir(staged), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staged, make([]byte, mlxWeightsSize), 0o600); err != nil { // verified: the manifest's size
+		t.Fatal(err)
+	}
+	// A staged file of the wrong size is not a verified one: no credit.
+	if err := os.WriteFile(staged+".x", make([]byte, 1000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	need := (row.TotalBytes() - mlxWeightsSize) + (packBytes - int64(len(half))) + packUnpackedFactor*packBytes + notesDiskMargin
+	withFreeBytes(t, func(string) (int64, error) { return need - 1, nil })
+	if err := m.d.InstallNotesModel(""); err == nil {
+		t.Fatalf("one byte under the credited need was accepted")
+	}
+	withFreeBytes(t, func(string) (int64, error) { return need, nil })
+	if err := m.d.InstallNotesModel(""); err != nil {
+		t.Fatalf("exactly the credited need was refused: %v", err)
+	}
+	m.waitDone(t)
+}
+
+// (4c) The model and the pack are checked on their own volumes, each with its margin, when they are not on one.
+// Mutation: checkMLXInstallDisk, check the model volume only -> the pack-volume row goes RED.
+func TestNotesInstallDiskCheckIsPerVolume(t *testing.T) {
+	packs := startPackServer(t, nil)
+	packBytes := int64(len(packs.blobs["macos26"]))
+	m := startMLXInstall(t, nil)
+	old := notesSameVolume
+	notesSameVolume = func(string, string) bool { return false }
+	t.Cleanup(func() { notesSameVolume = old })
+	row := mlxTestRows()[0]
+	modelNeed := row.TotalBytes() + notesDiskMargin
+	packNeed := packBytes + packUnpackedFactor*packBytes + notesDiskMargin
+	home := m.d.Cfg.Home
+	free := func(model, pack int64) {
+		withFreeBytes(t, func(dir string) (int64, error) {
+			if strings.HasPrefix(dir, home) {
+				return model, nil
+			}
+			return pack, nil
+		})
+	}
+	free(modelNeed-1, packNeed*2)
+	if err := m.d.InstallNotesModel(""); err == nil {
+		t.Fatal("a model volume one byte short was accepted")
+	}
+	free(modelNeed*2, packNeed-1)
+	if err := m.d.InstallNotesModel(""); err == nil {
+		t.Fatal("a pack volume one byte short was accepted")
+	}
+	free(modelNeed, packNeed)
+	if err := m.d.InstallNotesModel(""); err != nil {
+		t.Fatalf("each volume with exactly its need was refused: %v", err)
 	}
 	m.waitDone(t)
 }
@@ -597,7 +690,7 @@ func TestNotesPackExtractionStaysInsideItsDirectory(t *testing.T) {
 	} {
 		root := t.TempDir()
 		dest := filepath.Join(root, "pack")
-		if err := extractNotesPack(build(h, "evil"), dest); err == nil {
+		if err := extractNotesPack(context.Background(), build(h, "evil"), dest); err == nil {
 			t.Fatalf("%s: the pack was accepted", name)
 		}
 		if _, err := os.Lstat(filepath.Join(root, "escaped")); err == nil {
@@ -622,4 +715,249 @@ func TestNotesInstallRefusesAnMLXModelWhenNoPackFitsThisMac(t *testing.T) {
 	if _, serr := os.Stat(filepath.Join(m.logDir, "argv")); serr == nil {
 		t.Fatal("the model was fetched although no engine can run it")
 	}
+}
+
+// ---- review round 1 ----
+
+// (1) A complete MLX model whose engine pack is missing runs a pack-only install — for an explicit id and for the
+// automatic route alike — and never answers "already installed"; the model fetch does not run.
+// Mutation: InstallNotesModel/planNotesInstall, refuse whenever the model is installed -> RED.
+func TestNotesInstallFetchesOnlyThePackForACompleteModel(t *testing.T) {
+	for name, id := range map[string]string{"an explicit id": "mlx-a", "the automatic route": ""} {
+		t.Run(name, func(t *testing.T) {
+			packs := startPackServer(t, nil)
+			m := startMLXInstall(t, nil)
+			mlxModelDir(t, mlxTestRows()[0].Path(m.d.Cfg.ModelsDir()), "qwen3_5")
+			if err := m.d.InstallNotesModel(id); err != nil {
+				t.Fatalf("a complete model with no pack was refused: %v", err)
+			}
+			m.waitDone(t)
+			if got := packs.hits(); !slices.Equal(got, []string{"/notes-mlx-macos26.tar.gz"}) {
+				t.Fatalf("pack requests = %v, want the pack fetched", got)
+			}
+			if _, err := os.Stat(filepath.Join(m.logDir, "argv")); err == nil {
+				t.Fatal("the model fetch ran for a model that is already complete")
+			}
+			if _, err := os.Stat(filepath.Join(m.pack, "python", "bin", "python3")); err != nil {
+				t.Fatalf("no pack after a pack-only install: %v", err)
+			}
+			if err := m.d.InstallNotesModel(id); err == nil || !strings.Contains(err.Error(), "already installed") {
+				t.Fatalf("with model and pack both there: %v, want already installed", err)
+			}
+		})
+	}
+}
+
+// (3) Hashing and extraction end on a cancelled context, and a cancelled install never publishes: the unpacked staging
+// directory goes, the archive stays for the next try.
+// Mutation: verifyNotesPack/extractNotesPack, ignore ctx -> the unit rows RED; installNotesPack, no check before the
+// publication -> the install row RED.
+func TestNotesPackWorkStopsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	big := filepath.Join(t.TempDir(), "big")
+	if err := os.WriteFile(big, make([]byte, 8<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := verifyNotesPack(ctx, f, config.NotesMLXPack{Bytes: 8 << 20, SHA256: strings.Repeat("0", 64)}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("verify on a cancelled context = %v, want context.Canceled", err)
+	}
+	if err := extractNotesPack(ctx, bytes.NewReader(packTarGz(t, "x")), filepath.Join(t.TempDir(), "p")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("extract on a cancelled context = %v, want context.Canceled", err)
+	}
+	// An install cancelled after the unpacking, right before the rename.
+	startPackServer(t, nil)
+	m := startMLXInstall(t, nil)
+	ictx, icancel := context.WithCancel(context.Background())
+	notesPackBeforeRename = func(string) { icancel() }
+	t.Cleanup(func() { notesPackBeforeRename = nil })
+	err = m.d.installNotesPack(ictx, config.NotesMLXPacks[1])
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cancelled install = %v, want context.Canceled", err)
+	}
+	for _, p := range []string{m.pack, m.pack + ".part"} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s exists after a cancelled install", p)
+		}
+	}
+	if st, err := os.Stat(m.pack + ".tar.gz.part"); err != nil || st.Size() != config.NotesMLXPacks[1].Bytes {
+		t.Fatalf("the resumable archive was not kept: %v", err)
+	}
+}
+
+// (4) A 206 must answer the range asked for; otherwise the partial is discarded and the file fetched whole. An
+// oversized body stops at the pinned size with an error.
+// Mutation: downloadNotesPack, append whatever a 206 sends -> the range row RED (checksum failure); write past the
+// pin -> the oversize row RED.
+func TestNotesPackDownloadValidatesTheRangeAndCapsTheBody(t *testing.T) {
+	t.Run("a 206 that starts elsewhere", func(t *testing.T) {
+		packs := startPackServer(t, nil)
+		packs.badRange = true
+		m := startMLXInstall(t, nil)
+		blob := packs.blobs["macos26"]
+		if err := os.MkdirAll(filepath.Dir(m.pack), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(m.pack+".tar.gz.part", blob[:len(blob)/2], 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.d.InstallNotesModel(""); err != nil {
+			t.Fatal(err)
+		}
+		m.waitDone(t)
+		if st := m.d.notesStatus(); st.InstallErr != "" {
+			t.Fatalf("install failed: %s (%s)", st.InstallErr, st.InstallCode)
+		}
+		if got := packs.ranges; len(got) != 2 || got[0] == "" || got[1] != "" {
+			t.Fatalf("requests carried ranges %q, want a Range then a plain restart", got)
+		}
+	})
+	t.Run("an oversized body", func(t *testing.T) {
+		packs := startPackServer(t, nil)
+		packs.oversize = true
+		m := startMLXInstall(t, nil)
+		err := fetchNotesPack(context.Background(), config.NotesMLXPacks[1], m.pack+".tar.gz.part")
+		if !errors.Is(err, errNotesPackOversize) {
+			t.Fatalf("an oversized body = %v, want errNotesPackOversize", err)
+		}
+		if st, serr := os.Stat(m.pack + ".tar.gz.part"); serr != nil || st.Size() > config.NotesMLXPacks[1].Bytes {
+			t.Fatalf("the oversized body filled the disk past the pin: %v %v", st, serr)
+		}
+	})
+}
+
+// (5) A directory at the final path that the installer did not create is never replaced; one that is ours is swapped by
+// rename, restored when that fails, and its old copy removed only after success.
+// Mutation: notesPublishDir, os.RemoveAll the existing directory -> the foreign row RED; no restore -> the restore row RED.
+func TestNotesPublishDirNeverReplacesAForeignDirectory(t *testing.T) {
+	root := t.TempDir()
+	mk := func(name string, marker bool, files ...string) string {
+		dir := filepath.Join(root, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if err := os.WriteFile(filepath.Join(dir, f), []byte(f), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if marker {
+			if err := os.WriteFile(filepath.Join(dir, notesInstallMarker), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	// foreign: a user's files, no marker
+	foreign := mk("foreign", false, "mine.txt")
+	if err := notesPublishDir(foreign, mk("foreign.part", true, "new.txt")); err == nil || !strings.Contains(err.Error(), "not created by ox-say") {
+		t.Fatalf("publishing over a foreign directory = %v, want a refusal", err)
+	}
+	if _, err := os.Stat(filepath.Join(foreign, "mine.txt")); err != nil {
+		t.Fatalf("the user's file is gone: %v", err)
+	}
+	// ours: replaced, old copy gone
+	ours := mk("ours", true, "old.txt")
+	if err := notesPublishDir(ours, mk("ours.part", true, "new.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(ours, "new.txt")); err != nil {
+		t.Fatalf("the new directory is not in place: %v", err)
+	}
+	if _, err := os.Stat(ours + ".old"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the old copy was not removed after success")
+	}
+	// ours, but the rename in fails: the old one comes back
+	again := mk("again", true, "old.txt")
+	keep := notesRename
+	calls := 0
+	notesRename = func(a, b string) error {
+		calls++
+		if calls == 2 { // the staging directory's rename into place
+			return errors.New("injected")
+		}
+		return keep(a, b)
+	}
+	t.Cleanup(func() { notesRename = keep })
+	if err := notesPublishDir(again, mk("again.part", true, "new.txt")); err == nil {
+		t.Fatal("a failed rename was reported as success")
+	}
+	if _, err := os.Stat(filepath.Join(again, "old.txt")); err != nil {
+		t.Fatalf("the old directory was not restored: %v", err)
+	}
+}
+
+// (6) Extraction goes through a root handle: a link created earlier in the archive cannot carry a later directory or
+// file outside the pack, and the verified bytes are the ones unpacked (the archive is not reopened by path).
+// Mutation: extractNotesPack, path-based MkdirAll for directories -> the chain row RED; installNotesPack, reopen the
+// archive by path -> the swap row RED.
+func TestNotesPackExtractionIsRootConfined(t *testing.T) {
+	t.Run("a link chain", func(t *testing.T) {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gz)
+		for _, h := range []*tar.Header{
+			{Name: "a", Linkname: ".", Typeflag: tar.TypeSymlink},
+			{Name: "a/up", Linkname: "..", Typeflag: tar.TypeSymlink}, // inside a link that points at the root: lexically fine
+			{Name: "a/up/evildir", Typeflag: tar.TypeDir, Mode: 0o755},
+		} {
+			if err := tw.WriteHeader(h); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_ = tw.Close()
+		_ = gz.Close()
+		parent := t.TempDir()
+		if err := extractNotesPack(context.Background(), bytes.NewReader(buf.Bytes()), filepath.Join(parent, "pack")); err == nil {
+			t.Fatal("a link chain through the pack was accepted")
+		}
+		if _, err := os.Lstat(filepath.Join(parent, "evildir")); err == nil {
+			t.Fatal("a directory was created outside the pack through a link chain")
+		}
+	})
+	t.Run("the archive is not reopened", func(t *testing.T) {
+		packs := startPackServer(t, nil)
+		m := startMLXInstall(t, nil)
+		evil := packTarGz(t, "evil")
+		notesPackAfterVerify = func(archive string) { // a later writer replaces the archive by path
+			tmp := archive + ".swap"
+			if err := os.WriteFile(tmp, evil, 0o600); err != nil {
+				t.Errorf("swap: %v", err)
+				return
+			}
+			if err := os.Rename(tmp, archive); err != nil {
+				t.Errorf("swap: %v", err)
+			}
+		}
+		t.Cleanup(func() { notesPackAfterVerify = nil })
+		if err := m.d.installNotesPack(context.Background(), config.NotesMLXPacks[1]); err != nil {
+			t.Fatal(err)
+		}
+		py, err := os.ReadFile(filepath.Join(m.pack, "python", "bin", "python3"))
+		if err != nil || string(py) != "macos26" {
+			t.Fatalf("unpacked interpreter = %q (%v), want the verified archive's %q", py, err, "macos26")
+		}
+		_ = packs
+	})
+	t.Run("an interpreter that leaves the pack", func(t *testing.T) {
+		staging := t.TempDir()
+		outside := filepath.Join(t.TempDir(), "elsewhere")
+		if err := os.WriteFile(outside, []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(staging, "python", "bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(staging, "python", "bin", "python3")); err != nil {
+			t.Fatal(err)
+		}
+		if err := notesPackInterpreterInside(staging); err == nil {
+			t.Fatal("an interpreter resolving outside the pack was accepted")
+		}
+	})
 }
