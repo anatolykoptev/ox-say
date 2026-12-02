@@ -44,6 +44,7 @@ public enum MeetingMenu {
         switch reasonCode {
         case "engine_missing": return .menuMeetingNotesNeedUpdate
         case "unsupported": return .menuMeetingNotesUnsupported
+        case "unsupported_os": return .menuMeetingNotesNeedNewerMacOS
         default: return nil
         }
     }
@@ -73,6 +74,10 @@ public enum MeetingMenu {
             }
             if s.notes.downloadWouldHelp {
                 rows.append(.item(title: text(.menuMeetingInstallModel), isOn: false, isEnabled: true, action: .installNotesModel))
+            } else if s.notes.upgradeWouldHelp {
+                // Notes keep working on the installed engine; this row moves them to the MLX one, and only when picked.
+                rows.append(.item(title: String(format: text(.menuMeetingUpgradeEngine), s.notes.upgradeSizeText()),
+                                  isOn: false, isEnabled: true, action: .installNotesModel))
             } else if !s.notes.available, let why = unavailableKey(s.notes.reasonCode) {
                 rows.append(.item(title: text(why), isOn: false, isEnabled: false, action: nil))
             }

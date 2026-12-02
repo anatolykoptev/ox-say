@@ -424,6 +424,22 @@ func notesEngineArchSupported(engine, entryArch string, h NotesHost) bool {
 	}
 }
 
+// notesMinMacOSFor is the oldest macOS this row runs on for this host: the row's own floor, and on Apple Silicon at least
+// macOS 15 whatever the engine — ox-llm is no longer an arm64 notes engine below it, so the transition's installed GGUF
+// must not keep notes running there. A macOS version that could not be read raises no floor of its own.
+func notesMinMacOSFor(e *NotesModelEntry, h NotesHost) int {
+	return max(notesEntryMinMacOS(e), notesHostMinMacOS(h))
+}
+
+// notesHostMinMacOS is the host's own floor, whatever the model: macOS 15 on Apple Silicon (when the version is known),
+// none elsewhere. The one place the arm64 floor is written; a custom model without a catalog row takes it directly.
+func notesHostMinMacOS(h NotesHost) int {
+	if notesNormalizedArch(h.Arch) == "arm64" && h.MacOSMajor != 0 {
+		return notesMLXMinMacOS
+	}
+	return 0
+}
+
 func notesOSCompatible(minMacOS int, h NotesHost) bool {
 	return minMacOS == 0 || (h.MacOSMajor != 0 && h.MacOSMajor >= minMacOS)
 }
@@ -434,7 +450,7 @@ func notesOSCompatible(minMacOS int, h NotesHost) bool {
 func notesEngineCompatible(e *NotesModelEntry, h NotesHost) bool {
 	return e != nil && len(e.Files) > 0 && notesKnownEngine(e.Engine) &&
 		notesEngineArchSupported(e.Engine, e.Arch, h) &&
-		notesOSCompatible(notesEntryMinMacOS(e), h)
+		notesOSCompatible(notesMinMacOSFor(e, h), h)
 }
 
 // NotesOffered reports whether this host can run the entry: engine,
@@ -482,7 +498,7 @@ func notesAutomaticCandidates(catalog []NotesModelEntry, h NotesHost, requireOS 
 		if !notesEngineArchSupported(e.Engine, e.Arch, h) {
 			continue
 		}
-		if requireOS && !notesOSCompatible(notesEntryMinMacOS(e), h) {
+		if requireOS && !notesOSCompatible(notesMinMacOSFor(e, h), h) {
 			continue
 		}
 		out = append(out, notesAutomaticCandidate{entry: e, index: i})
@@ -490,11 +506,13 @@ func notesAutomaticCandidates(catalog []NotesModelEntry, h NotesHost, requireOS 
 	preferred := notesPreferredEngine(h)
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
-		if ka, kb := notesAutomaticKindRank(a.entry.Kind), notesAutomaticKindRank(b.entry.Kind); ka != kb {
-			return ka < kb
-		}
+		// The host's preferred engine ranks first, the kind only within an engine: an installed compact MLX row beats an
+		// installed standard GGUF on a supported Apple Silicon Mac, and with nothing installed the target is the MLX row.
 		if a.entry.Engine != b.entry.Engine {
 			return a.entry.Engine == preferred
+		}
+		if ka, kb := notesAutomaticKindRank(a.entry.Kind), notesAutomaticKindRank(b.entry.Kind); ka != kb {
+			return ka < kb
 		}
 		return a.index < b.index
 	})
@@ -505,7 +523,7 @@ func notesAutomaticOSBlocked(catalog []NotesModelEntry, h NotesHost) []notesAuto
 	all := notesAutomaticCandidates(catalog, h, false)
 	out := all[:0]
 	for _, c := range all {
-		if !notesOSCompatible(notesEntryMinMacOS(c.entry), h) {
+		if !notesOSCompatible(notesMinMacOSFor(c.entry, h), h) {
 			out = append(out, c)
 		}
 	}
@@ -568,13 +586,15 @@ func NotesAutomaticEntry(catalog []NotesModelEntry, host NotesHost) *NotesModelE
 	return automaticEntry(catalog, host)
 }
 
-func notesCatalogHasAutomaticEngine(catalog []NotesModelEntry, kind, engine string) bool {
-	for i := range catalog {
-		if catalog[i].Kind == kind && catalog[i].Engine == engine {
-			return true
+// notesAutomaticMLXTarget is the MLX row an automatic choice on this host would download: the first eligible, fitting MLX
+// candidate, whatever its kind. nil when the host cannot run MLX or no row fits.
+func notesAutomaticMLXTarget(catalog []NotesModelEntry, h NotesHost) *NotesModelEntry {
+	for _, c := range notesAutomaticCandidates(catalog, h, true) {
+		if c.entry.Engine == NotesEngineMLX && notesFits(c.entry, h.HostMem) {
+			return c.entry
 		}
 	}
-	return false
+	return nil
 }
 
 // ResolveNotesModel is the one place the notes model file is chosen, in order:
@@ -668,7 +688,7 @@ func ResolveNotesModel(in NotesResolveInput) NotesResolution {
 			if !notesEngineArchSupported(incompatibleSaved.Engine, incompatibleSaved.Arch, in.Host) {
 				out.FallbackCause = NotesFallbackCauseUnsupportedArch
 			}
-		case notesPreferredEngine(in.Host) == NotesEngineMLX && notesCatalogHasAutomaticEngine(in.Catalog, out.Entry.Kind, NotesEngineMLX):
+		case notesPreferredEngine(in.Host) == NotesEngineMLX && notesAutomaticMLXTarget(in.Catalog, in.Host) != nil:
 			out.Fallback = NotesFallbackLegacyEngine
 		}
 	}

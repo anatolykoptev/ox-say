@@ -89,9 +89,11 @@
 "menu.meeting.keep_forever" = "Не удалять";
 "menu.meeting.your_name" = "Ваше имя в расшифровках…";
 "menu.meeting.install_model" = "Скачать модель для заметок (2,7 ГБ)…";
+"menu.meeting.upgrade_engine" = "Обновить движок заметок (%@ ГБ)…";
 "menu.meeting.downloading" = "Скачивание модели для заметок… %@";
 "menu.meeting.notes_need_update" = "Для заметок нужно обновить OxSay";
 "menu.meeting.notes_unsupported" = "Заметки недоступны на этом Mac";
+"menu.meeting.notes_need_newer_macos" = "Для заметок нужна более новая macOS";
 "badge.rec" = "ЗАПИСЬ %@";
 "badge.stop" = "Стоп";
 "badge.dont_record" = "Не записывать эту";

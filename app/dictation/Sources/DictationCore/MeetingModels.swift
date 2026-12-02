@@ -165,19 +165,42 @@ public struct NotesStatus: Equatable {
     public var installError: String?
     /// The stable code behind `installError` ("network", "disk_full", "checksum", "other"); nil from an older daemon.
     public var installErrorCode: String?
+    /// "legacy_engine" while an installed llama.cpp model stands in for the MLX default (Apple Silicon, engine transition):
+    /// notes keep working and an upgrade is on offer. Other values ("disk") and nil from an older daemon are not.
+    public var fallback: String?
+    /// What the upgrade would download, in bytes, as the daemon counts it (the MLX default's files and the engine pack
+    /// while it is missing); nil when the daemon names no upgrade. The app holds no catalog: this is its only size.
+    public var installBytes: Int64?
 
     public init(available: Bool = false, reasonCode: String? = nil, installing: Bool = false,
-                progressPercent: Int = 0, installError: String? = nil, installErrorCode: String? = nil) {
+                progressPercent: Int = 0, installError: String? = nil, installErrorCode: String? = nil,
+                fallback: String? = nil, installBytes: Int64? = nil) {
         self.available = available
         self.reasonCode = reasonCode
         self.installing = installing
         self.progressPercent = progressPercent
         self.installError = installError
         self.installErrorCode = installErrorCode
+        self.fallback = fallback
+        self.installBytes = installBytes
     }
 
     /// The download is what the daemon says would fix it.
     public var downloadWouldHelp: Bool { !available && !installing && reasonCode == "model_missing" }
+
+    /// Notes work on the legacy engine and the daemon offers the move to the MLX default: the menu says "Upgrade notes
+    /// engine (N GB)". Nothing is downloaded until the user picks it.
+    public var upgradeWouldHelp: Bool { available && !installing && fallback == "legacy_engine" && (installBytes ?? 0) > 0 }
+
+    /// The upgrade's size as the row shows it: gigabytes with one decimal ("2.7").
+    public func upgradeSizeText(locale: Locale = .current) -> String {
+        let f = NumberFormatter()
+        f.locale = locale
+        f.numberStyle = .decimal
+        f.minimumFractionDigits = 1
+        f.maximumFractionDigits = 1
+        return f.string(from: NSNumber(value: Double(installBytes ?? 0) / 1e9)) ?? ""
+    }
 
     static func decode(_ obj: [String: Any]?) -> NotesStatus {
         guard let obj else { return NotesStatus() }
@@ -187,6 +210,7 @@ public struct NotesStatus: Equatable {
         }
         return NotesStatus(available: obj["available"] as? Bool ?? false, reasonCode: text("reason_code"),
                            installing: obj["installing"] as? Bool ?? false,
-                           progressPercent: obj["progress_pct"] as? Int ?? 0, installError: text("install_error"), installErrorCode: text("install_error_code"))
+                           progressPercent: obj["progress_pct"] as? Int ?? 0, installError: text("install_error"), installErrorCode: text("install_error_code"),
+                           fallback: text("fallback"), installBytes: (obj["install_bytes"] as? NSNumber)?.int64Value)
     }
 }

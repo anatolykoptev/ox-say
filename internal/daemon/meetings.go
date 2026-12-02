@@ -103,6 +103,10 @@ type notesStatus struct {
 	// counts the starts that ran a substitute engine (the notes_engine_fallback log line).
 	Engine          string `json:"engine,omitempty"`
 	EngineFallbacks int64  `json:"engine_fallbacks,omitempty"`
+	// InstallBytes is what the install of the MLX default would download (its files, and the engine pack while it is
+	// missing) — reported while an installed legacy engine stands in for it, so the app can offer "Upgrade notes engine
+	// (N GB)" without a catalog of its own. Absent when there is nothing to upgrade to.
+	InstallBytes int64 `json:"install_bytes,omitempty"`
 	// Fit is how the last engine start landed in the free GPU budget:
 	// "full" — the plan is a full-offload fit; "fitted" — an out-of-memory
 	// start raised the fit target; "fallback_4b" — the compact model ran instead (an
@@ -995,7 +999,8 @@ func (d *Daemon) InstallNotesModel(id string) error {
 		// Installed suppresses only the model-missing verdict: the entry's
 		// floor, the port and the engine still gate the download.
 		tres := config.NotesResolution{Entry: target, Installed: true}
-		if code, reason := d.Cfg.NotesBlock(tres); code != "" && !notesPackMissing(code, tres) {
+		// model_missing here can only be the engine pack of an MLX model (the model counts as installed): the install fetches it.
+		if code, reason := d.Cfg.NotesBlock(tres); code != "" && code != config.NotesReasonModelMissing && !notesPackMissing(code, tres) {
 			return fmt.Errorf("%w: %s", ErrNotesInstall, reason)
 		}
 	case envPath != "":
@@ -1263,6 +1268,9 @@ func (d *Daemon) notesStatus() notesStatus {
 	out := notesStatus{Installing: running, InstallErr: ierr, InstallCode: icode,
 		Model: res.ID, Source: res.Source, Fallback: d.notesFallback(res), FallbackCause: res.FallbackCause,
 		Engine: config.NotesEngineOf(res), EngineFallbacks: d.notesEngineFallbacks.Load()}
+	// One evaluation serves availability, reason and the offered size: the installer can finish between two of them.
+	blockCode, blockReason := notesBlockOf(d.Cfg, res)
+	out.InstallBytes = d.notesOfferBytes(res, blockCode)
 	if d.fitDescribes(out.Engine) {
 		out.Fit, out.FitReason = d.fitSnapshot()
 		out.Offload = d.offloadSnapshot()
@@ -1274,8 +1282,8 @@ func (d *Daemon) notesStatus() notesStatus {
 			}
 		}
 	}
-	if code, reason := d.Cfg.NotesBlock(res); reason != "" {
-		out.State, out.Reason, out.ReasonCode = stateNotesUnavailable, reason, code
+	if blockReason != "" {
+		out.State, out.Reason, out.ReasonCode = stateNotesUnavailable, blockReason, blockCode
 		return out
 	}
 	out.Available, out.State = true, engine.StateStopped
@@ -1301,6 +1309,42 @@ func (d *Daemon) notesStatus() notesStatus {
 		out.ReasonCode, out.Reason = notesReasonWaitingForMemory, notesWaitingForMemory
 	}
 	return out
+}
+
+// notesBlockOf is NotesBlock; a variable so a test can count its evaluations.
+var notesBlockOf = func(cfg *config.Config, res config.NotesResolution) (string, string) { return cfg.NotesBlock(res) }
+
+// notesOfferBytes is what the install on offer would download, or 0 when none is: the Download of a fresh MLX install
+// (the model is missing, and the pack with it when it is) or the upgrade from an installed legacy engine to the MLX
+// default (its files not yet on disk, plus the pack while it is missing). The app holds no catalog; this is its only size.
+func (d *Daemon) notesOfferBytes(res config.NotesResolution, blockCode string) int64 {
+	var target *config.NotesModelEntry
+	switch {
+	case res.Fallback == config.NotesFallbackLegacyEngine:
+		target = config.NotesAutomaticEntry(config.NotesCatalog, res.Host)
+		if target == nil || target.Engine != config.NotesEngineMLX {
+			return 0
+		}
+		if code, _ := d.Cfg.NotesBlock(config.NotesResolution{Entry: target, Host: res.Host, Installed: true}); code != "" && code != config.NotesReasonModelMissing {
+			return 0
+		}
+	case blockCode == config.NotesReasonModelMissing && res.Entry != nil && res.Entry.Engine == config.NotesEngineMLX:
+		target = res.Entry
+	default:
+		return 0
+	}
+	fetchModel, pack, err := d.planNotesInstall(target, target.Path(d.Cfg.ModelsDir()))
+	if err != nil {
+		return 0
+	}
+	var n int64
+	if fetchModel {
+		n += target.TotalBytes()
+	}
+	if pack != nil {
+		n += pack.Bytes
+	}
+	return n
 }
 
 // notesFallback is why the resolved model is not the automatic default:
