@@ -189,8 +189,11 @@ new_version=$(cat "$new/VERSION")
 if [ -z "$prev_tag" ]; then
     fetch "https://api.github.com/repos/$repo/releases?per_page=100" "$root/dl/releases.json" \
         -H 'Accept: application/vnd.github+json' ${api_auth[@]+"${api_auth[@]}"} || exit 1
-    # published, non-prerelease tags that sort strictly below the new version (a dev build sorts above all of them)
-    tags=$(jq -r '.[] | select(.draft == false and .prerelease == false) | .tag_name' "$root/dl/releases.json")
+    # published, non-prerelease APP tags (vX.Y.Z) that sort strictly below the new version (a dev build sorts above all
+    # of them). The repo also publishes asset-only releases (the notes MLX pack, notes-mlx-omlx-*) that carry no app
+    # package; picking one as the baseline 404s on the download.
+    tags=$(jq -r '.[] | select(.draft == false and .prerelease == false)
+        | select(.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")) | .tag_name' "$root/dl/releases.json")
     prev_tag=
     for t in $(printf '%s\n' "$tags" | sed 's/^v//' | sort -t. -k1,1nr -k2,2nr -k3,3nr); do
         case $new_version in
