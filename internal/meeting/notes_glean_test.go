@@ -1,0 +1,219 @@
+package meeting
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+)
+
+const gleanTranscript = "[0:01] Me: let us review the budget for the next quarter and the hiring plan for the team\n" +
+	"[0:02] Them: the budget for the next quarter is fixed at 150,000 dollars for the whole team this year\n"
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// The line filter, on the ADDENDUM13 examples: a Details line is rendered only with more than six words and when less
+// than 0.6 of its tokens sit in any one main line. Lines the audit read as trivia or restatements (short ones, and the
+// contained ones) go; a line with a fact the main sections lack stays.
+// Mutations: keepDetail, drop the word-count test -> the short rows RED; drop the containment test -> the contained row RED;
+// change the threshold to 0.9 -> the borderline row RED.
+func TestKeepDetailFollowsTheEvaluatedFilter(t *testing.T) {
+	main := []string{
+		"apple banana cherry damson elderberry fig grape",
+		"Mintrud pays a one-off payment to SVO veterans via a social contract from 2027",
+		"The city budget for 2027 was approved at 3 sessions",
+	}
+	var mt []map[string]struct{}
+	for _, m := range main {
+		mt = append(mt, detailTokens(m))
+	}
+	for _, tc := range []struct {
+		line string
+		keep bool
+		why  string
+	}{
+		{"3 вида спорта из 6", false, "six words or fewer (a restatement)"},
+		{"90% of businesses saw increased sales", false, "exactly six words is not more than six"},
+		{"2027 city budget", false, "bare fragment"},
+		{"Speaker 2 thanks Jennifer and Jordan", false, "six words, trivia"},
+		{"Mintrud one-off payment to SVO veterans via social contract", false, "contained in a main line (all tokens present)"},
+		{"the four reasons behind citizens attitude: staff shortage, weak process management, resources, infrastructure", true, "a fact the main sections lack"},
+		{"The 1 Jan 2019 law after the North-West Parliamentary Association meeting set a 3 percent cap", true, "new fact; shares only a number token with the main lines"},
+		{"apple banana cherry damson elderberry fig grape honey iguana jackfruit", false, "0.7 of its tokens sit in one main line: contained"},
+		{"apple banana cherry damson elderberry zucchini xigua yam wasabi vanilla", true, "0.5 of its tokens sit in one main line: below the threshold"},
+		{"The city budget for 2027 was approved with 14 amendments from the council in November", true, "borderline: shares less than 0.6 of its tokens with the budget line"},
+	} {
+		if got := keepDetail(tc.line, mt); got != tc.keep {
+			t.Errorf("keepDetail(%q) = %v, want %v (%s)", tc.line, got, tc.keep, tc.why)
+		}
+	}
+}
+
+// The token definition is the evaluation's: lower-cased words of three or more characters cut to five, and every number
+// as written, trailing separators included.
+func TestDetailTokensAreTheEvaluatedDefinition(t *testing.T) {
+	got := detailTokens("The Budget of 150,000. in Москве, 3.5% и 02.02.2022")
+	// "150,000." keeps its trailing full stop: the evaluation's number token is \d[\d.,]*, separators included.
+	for _, want := range []string{"the", "budge", "москв", "150,000.", "3.5", "02.02.2022", "150", "000", "2022"} {
+		if _, ok := got[want]; !ok {
+			t.Errorf("token %q missing from %v", want, got)
+		}
+	}
+	for _, not := range []string{"of", "in", "и", "Budget", "москве", "150,000"} {
+		if _, ok := got[not]; ok {
+			t.Errorf("token %q should not be there: %v", not, got)
+		}
+	}
+	if c := detailContainment(detailTokens("alpha beta gamma delta epsilon"), detailTokens("alpha beta gamma only")); c < 0.59 || c > 0.61 {
+		t.Errorf("containment = %v, want 3 of 5 tokens = 0.6", c)
+	}
+}
+
+// ---- default-on wiring ----
+
+func chunkOnlyAnswer(t *testing.T) string {
+	return mustJSON(t, chunkAnswer{Summary: "Budget review.", Points: []Point{{Text: "The team budget is fixed at 150,000 dollars", Status: "open"}}})
+}
+
+// With the zero-value Composer the second look runs: chunk, glean (the chunk request continued with the model's own answer
+// and the glean prompt, under the glean caps), dedup (the keep schema); what survives is the Details section, and the
+// first answer alone builds the main sections.
+// Mutations: Compose, run no glean by default (NoGlean semantics inverted) -> RED; setDetails not called -> RED.
+func TestDefaultComposerRunsTheSecondLookAndFillsDetails(t *testing.T) {
+	first := chunkOnlyAnswer(t)
+	glean := mustJSON(t, chunkAnswer{
+		Points:  []Point{{Text: "Hiring for the team waits until the budget for the next quarter is signed off by the board", Status: "open"}, {Text: "The team budget is fixed at 150,000 dollars", Status: "open"}},
+		Numbers: []string{"150,000"},
+	})
+	f := &fakeChat{replies: []string{first, glean, `{"keep":[1]}`}}
+	n, err := (Composer{Chat: f}).Compose(context.Background(), gleanTranscript, Labels{Me: "Me", Them: "Them"}, "en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.reqs) != 3 {
+		t.Fatalf("calls = %d, want 3 (chunk, glean, dedup)", len(f.reqs))
+	}
+	g := f.reqs[1]
+	if g.Then != gleanPrompt || g.Assistant != first || g.System != f.reqs[0].System || g.User != f.reqs[0].User {
+		t.Fatalf("the glean call is not the chunk request continued: %+v", g)
+	}
+	props := g.Schema["properties"].(map[string]any)
+	for name, want := range map[string]int{"points": 83, "action_items": 12, "numbers": 82} {
+		if got := props[name].(map[string]any)["maxItems"]; got != want {
+			t.Errorf("glean cap %s = %v, want %d", name, got, want)
+		}
+	}
+	mapProps := f.reqs[0].Schema["properties"].(map[string]any)
+	for name, want := range map[string]int{"points": 45, "action_items": 12, "numbers": 63} {
+		if got := mapProps[name].(map[string]any)["maxItems"]; got != want {
+			t.Errorf("map cap %s = %v, want %d", name, got, want)
+		}
+	}
+	if d := f.reqs[2]; d.MaxTokens != 4096 || !strings.Contains(d.User, "B1 [point] Hiring for the team") {
+		t.Fatalf("dedup request = %+v", d)
+	}
+	if len(n.Details) != 1 || !strings.HasPrefix(n.Details[0], "Hiring for the team waits") {
+		t.Fatalf("Details = %q, want the one kept glean line", n.Details)
+	}
+	if len(n.Decisions)+len(n.OpenQuestions) != 1 || n.OpenQuestions[0] != "The team budget is fixed at 150,000 dollars" {
+		t.Fatalf("the main sections changed: decisions %q open %q", n.Decisions, n.OpenQuestions)
+	}
+	md := NotesMarkdown(Manifest{}, n, "en")
+	if i := strings.Index(md, "## Details"); i < 0 || strings.Index(md, "## Open questions") > i || strings.Contains(md[i:], "## Key numbers") {
+		t.Fatalf("Details is not the last section:\n%s", md)
+	}
+}
+
+// The switch for an A/B turns the pass off; the shipped zero value has it on.
+func TestNoGleanLeavesTheFirstPassAlone(t *testing.T) {
+	f := &fakeChat{replies: []string{chunkOnlyAnswer(t)}}
+	n, err := (Composer{Chat: f, NoGlean: true}).Compose(context.Background(), gleanTranscript, Labels{Me: "Me", Them: "Them"}, "en")
+	if err != nil || len(f.reqs) != 1 || len(n.Details) != 0 {
+		t.Fatalf("calls %d details %q err %v, want one call and no Details", len(f.reqs), n.Details, err)
+	}
+}
+
+// If the glean call fails, hits its token limit, times out or answers nonsense, the first-pass notes ship unchanged. A
+// failed dedup call keeps every glean line (recall first); a malformed keep list counts as a failed call.
+// Mutation: glean, return the error to chunk -> the first rows go RED (the chunk is lost).
+func TestAFailedSecondLookShipsTheFirstPassUnchanged(t *testing.T) {
+	baseline := func() Notes {
+		f := &fakeChat{replies: []string{chunkOnlyAnswer(t)}}
+		n, err := (Composer{Chat: f, NoGlean: true}).Compose(context.Background(), gleanTranscript, Labels{Me: "Me", Them: "Them"}, "en")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}()
+	for name, tc := range map[string]struct {
+		reply string
+		err   error
+	}{
+		"an error":        {"", errors.New("engine fell over")},
+		"a cut-off":       {`{"summary":"x`, ErrTruncated},
+		"a timeout":       {"", context.DeadlineExceeded},
+		"unreadable":      {"not json at all", nil},
+		"an unenforced":   {"", ErrUnenforcedSchema},
+		"memory pressure": {"", ErrMemoryPressure},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeChat{replies: []string{chunkOnlyAnswer(t), tc.reply}, errs: []error{nil, tc.err}}
+			n, err := (Composer{Chat: f}).Compose(context.Background(), gleanTranscript, Labels{Me: "Me", Them: "Them"}, "en")
+			if err != nil {
+				t.Fatalf("the failed second look failed the notes: %v", err)
+			}
+			if len(n.Details) != 0 || strings.Join(n.OpenQuestions, "|") != strings.Join(baseline.OpenQuestions, "|") || n.Summary != baseline.Summary {
+				t.Fatalf("notes = %+v, want the first pass unchanged", n)
+			}
+		})
+	}
+	glean := mustJSON(t, chunkAnswer{Points: []Point{{Text: "Hiring for the team waits until the budget for the next quarter is signed off by the board", Status: "open"}}})
+	for name, dedup := range map[string]string{"unreadable": "nope", "out of range": `{"keep":[7]}`, "zero based": `{"keep":[0]}`, "repeats": `{"keep":[1,1]}`} {
+		t.Run("dedup "+name, func(t *testing.T) {
+			f := &fakeChat{replies: []string{chunkOnlyAnswer(t), glean, dedup}}
+			n, err := (Composer{Chat: f}).Compose(context.Background(), gleanTranscript, Labels{Me: "Me", Them: "Them"}, "en")
+			if err != nil || len(n.Details) != 1 {
+				t.Fatalf("details %q err %v, want the glean line kept when the dedup answer cannot be trusted", n.Details, err)
+			}
+		})
+	}
+}
+
+// The keep list is validated: only the schema's object with unique indices in 1..m.
+func TestParseGleanDedupAnswerRefusesAMalformedList(t *testing.T) {
+	for _, bad := range []string{``, `{}`, `{"keep":null}`, `{"keep":[0]}`, `{"keep":[-1]}`, `{"keep":[4]}`, `{"keep":[1,1]}`, `{"keep":[1],"x":2}`, `{"keep":[1]} {}`, `[1]`} {
+		if _, err := parseGleanDedupAnswer(bad, 3); err == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+	if got, err := parseGleanDedupAnswer(`{"keep":[3,1]}`, 3); err != nil || len(got) != 2 {
+		t.Errorf("a good list: %v %v", got, err)
+	}
+	if got, err := parseGleanDedupAnswer(`{"keep":[]}`, 3); err != nil || len(got) != 0 {
+		t.Errorf("an empty keep list (drop everything) is valid: %v %v", got, err)
+	}
+}
+
+// Details lines go through the same label rename as the other sections, and the Russian heading is "Подробности".
+func TestDetailsFollowLabelsAndLanguage(t *testing.T) {
+	n := Notes{ChunkNotes: ChunkNotes{Summary: "s", Details: []string{"Speaker 1 said the deadline is 1 March for the whole team"}}}
+	md := NotesMarkdown(Manifest{}, n, "ru")
+	if !strings.Contains(md, "## Подробности") {
+		t.Fatalf("no Russian Details heading:\n%s", md)
+	}
+	if got := notesStrings(n); len(got) == 0 || !strings.Contains(strings.Join(got, "|"), "Speaker 1 said") {
+		t.Fatalf("notesStrings omits the Details lines: %v", got)
+	}
+	changed := labelChanges{free: map[string]string{"Speaker 1": "Anna"}}.apply(n)
+	if !strings.Contains(changed.Details[0], "Anna") {
+		t.Fatalf("a rename did not reach Details: %q", changed.Details)
+	}
+}

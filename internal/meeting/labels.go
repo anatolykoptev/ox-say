@@ -297,6 +297,7 @@ func notesStrings(n Notes) []string {
 	out = append(out, n.Decisions...)
 	out = append(out, n.OpenQuestions...)
 	out = append(out, n.Numbers...)
+	out = append(out, n.Details...)
 	for _, a := range n.ActionItems {
 		out = append(out, a.Who, a.What, a.When, a.RequestedBy)
 	}
@@ -324,6 +325,7 @@ func (c labelChanges) apply(n Notes) Notes {
 	n.Decisions = mapStrings(n.Decisions, free)
 	n.OpenQuestions = mapStrings(n.OpenQuestions, free)
 	n.Numbers = mapStrings(n.Numbers, free)
+	n.Details = mapStrings(n.Details, free)
 	items := make([]ActionItem, len(n.ActionItems))
 	for i, a := range n.ActionItems {
 		if to, ok := c.exact[strings.TrimSpace(a.Who)]; ok {

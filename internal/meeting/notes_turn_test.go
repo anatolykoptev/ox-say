@@ -60,16 +60,18 @@ func TestComposeHoldsTheNotesTurnAcrossAllCalls(t *testing.T) {
 	text, n := multiChunkText(t)
 	probe := &turnProbe{}
 	chat := &heldChat{held: probe}
+	// Each chunk is two calls now (its notes, then the second look; an empty second answer needs no dedup call), then the
+	// summary merge: the turn must be held across all of them.
 	for i := 0; i < n; i++ {
-		chat.replies = append(chat.replies, replyJSON(t, ChunkNotes{Summary: "part"}))
+		chat.replies = append(chat.replies, replyJSON(t, ChunkNotes{Summary: "part"}), `{"summary":"","points":[],"action_items":[],"numbers":[]}`)
 	}
-	chat.replies = append(chat.replies, "The merged summary.")
+	chat.replies = append(chat.replies, summaryReply("The merged summary."))
 	r := &Runner{Deps: Deps{Chat: chat, NotesTurn: probe.claim}}
 	if _, err := r.compose(context.Background(), nil, text, Labels{}, "en"); err != nil {
 		t.Fatal(err)
 	}
-	if len(chat.at) != n+1 {
-		t.Fatalf("calls = %d, want %d", len(chat.at), n+1)
+	if len(chat.at) != 2*n+1 {
+		t.Fatalf("calls = %d, want %d", len(chat.at), 2*n+1)
 	}
 	for i, h := range chat.at {
 		if !h {

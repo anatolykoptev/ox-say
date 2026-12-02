@@ -111,6 +111,9 @@ func newChatBody(r Request, model string) chatBody {
 		MaxTokens:    r.MaxTokens,
 		TemplateArgs: ThinkingOffTemplateArgs(),
 	}
+	if r.Then != "" { // a continued exchange: the earlier messages stay byte-identical, so the prefix cache hits
+		body.Messages = append(body.Messages, chatMessage{"assistant", r.Assistant}, chatMessage{"user", r.Then})
+	}
 	if r.Schema != nil {
 		body.ResponseFormat = map[string]any{
 			"type":           jsonSchemaFormat,

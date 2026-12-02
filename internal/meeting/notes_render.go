@@ -8,11 +8,11 @@ import (
 // headings are the notes sections in the meeting's language. Languages
 // without a table use English: the model still writes the content in the
 // transcript's own language.
-var headings = map[string]struct{ summary, decisions, actions, questions, numbers, unstated, partial, short string }{
+var headings = map[string]struct{ summary, decisions, actions, questions, numbers, unstated, partial, short, details string }{
 	"en": {"Summary", "Decisions", "Action items", "Open questions", "Key numbers and dates", "not stated",
-		"Part %d of the transcript could not be summarized.", "The recording is too short to summarize."},
+		"Part %d of the transcript could not be summarized.", "The recording is too short to summarize.", "Details"},
 	"ru": {"Резюме", "Решения", "Задачи", "Открытые вопросы", "Ключевые цифры и даты", "не указано",
-		"Часть %d записи не удалось обработать.", "Запись слишком короткая для заметок."},
+		"Часть %d записи не удалось обработать.", "Запись слишком короткая для заметок.", "Подробности"},
 }
 
 // NotesMarkdown is notes.md.
@@ -43,6 +43,7 @@ func NotesMarkdown(m Manifest, n Notes, lang string) string {
 	}
 	section(h.questions, n.OpenQuestions)
 	section(h.numbers, n.Numbers)
+	section(h.details, n.Details)
 	for _, i := range n.SkippedChunks {
 		fmt.Fprintf(&b, "\n_%s_\n", fmt.Sprintf(h.partial, i+1))
 	}
