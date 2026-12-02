@@ -194,10 +194,6 @@ type notesModelChoice struct {
 	Bytes     int64  `json:"bytes"`
 	Installed bool   `json:"installed"`
 	Supported bool   `json:"supported"` // this Mac's memory runs it
-	// Upstream is the uncensored entry's "is the file still on its host"
-	// (available | gone | unknown) while it is not installed; the field is
-	// omitted for every other row and once the file is on disk.
-	Upstream string `json:"upstream,omitempty"`
 }
 
 func (d *Daemon) notesModelChoices() []notesModelChoice {
@@ -209,7 +205,6 @@ func (d *Daemon) notesModelChoices() []notesModelChoice {
 			ID: e.ID, Name: e.Name, Kind: e.Kind, Bytes: e.TotalBytes(),
 			Installed: installed,
 			Supported: config.NotesOffered(e, d.Cfg.NotesHost()),
-			Upstream:  d.notesUpstream(e, installed),
 		})
 	}
 	return out

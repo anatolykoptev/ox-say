@@ -155,30 +155,18 @@ func TestResolveNotesModel(t *testing.T) {
 			wantInstalled: false, wantCatalog: true,
 		},
 		{
-			name: "the uncensored model is never picked automatically",
-			in: NotesResolveInput{
-				ModelsDir: dir, Host: host(48), Catalog: NotesCatalog,
-				Installed: notesHave(filepath.Join(dir, "Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf")),
-			},
-			// Only the 27B is on disk; automatic still names the default (the
-			// MLX Inkling row on a 48 GB Apple Silicon Mac) — the uncensored
-			// file is used only when it is the saved pick.
-			wantID:        "inkling-2-mini-oq4e",
-			wantSrc:       NotesSourceAutomatic,
-			wantPath:      filepath.Join(dir, "Inkling-2-Mini-oQ4e-mtp"),
-			wantInstalled: false, wantCatalog: true,
-		},
-		{
-			name: "a saved pick of the uncensored model resolves to it",
+			// The removed Qwen3.8-27B row: a saved choice naming it (and its file still on disk) degrades to the
+			// automatic choice through the unknown-id path, never to the old file.
+			name: "a saved choice naming the removed 27B degrades to the automatic choice",
 			in: NotesResolveInput{
 				Choice:    &NotesChoice{ID: "qwen3.8-27b-uncensored"},
 				ModelsDir: dir, Host: host(48), Catalog: NotesCatalog,
 				Installed: notesHave(filepath.Join(dir, "Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf")),
 			},
-			wantID:        "qwen3.8-27b-uncensored",
-			wantSrc:       NotesSourceSaved,
-			wantPath:      filepath.Join(dir, "Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf"),
-			wantInstalled: true, wantCatalog: true,
+			wantID:        "inkling-2-mini-oq4e",
+			wantSrc:       NotesSourceAutomatic,
+			wantPath:      filepath.Join(dir, "Inkling-2-Mini-oQ4e-mtp"),
+			wantInstalled: false, wantCatalog: true,
 		},
 		{
 			// Mutation: internal/config/notesmodels.go qwen3.5-9b MinMemoryGB
@@ -501,9 +489,6 @@ func TestResolveNotesModelKeepsTodaysHostsOnTheSameRows(t *testing.T) {
 					ModelsDir: dir, Host: host, Catalog: NotesCatalog, Installed: notesHave(installed),
 				})
 				want := row.ID
-				if row.Kind == NotesKindUncensored {
-					want = "qwen3.5-9b" // opt-in rows are never automatic
-				}
 				if got.ID != want || got.Entry == nil || got.Fallback != "" {
 					t.Fatalf("only %s installed resolved to %+v, want %q with no fallback", row.ID, got, want)
 				}
@@ -594,7 +579,7 @@ func notesOneFile(t *testing.T, e NotesModelEntry) NotesFile {
 }
 
 // The catalog pins: the 9B is the automatic default, the 4B its compact
-// fallback with the unchanged pin, the 27B is opt-in only. A regressed pin is
+// fallback with the unchanged pin. A regressed pin is
 // what this table is for: the fetch downloads what these rows name.
 func TestNotesCatalogPins(t *testing.T) {
 	bin := writeFakeExe(t, filepath.Join(t.TempDir(), "ox-llm"))
@@ -622,10 +607,8 @@ func TestNotesCatalogPins(t *testing.T) {
 	if nine.Kind != NotesKindStandard || nineFile.Name != "Qwen3.5-9B-Q4_K_M.gguf" || nineFile.Bytes != 5680522464 {
 		t.Fatalf("the 9B row: %+v", nine)
 	}
-	unc := byID["qwen3.8-27b-uncensored"]
-	uncFile := notesOneFile(t, unc)
-	if unc.Kind != NotesKindUncensored || unc.MinMemoryGB != 32 || uncFile.Bytes != 20673612704 {
-		t.Fatalf("the uncensored row: %+v", unc)
+	if _, ok := byID["qwen3.8-27b-uncensored"]; ok {
+		t.Fatal("the removed Qwen3.8-27B row is back in the catalog")
 	}
 }
 

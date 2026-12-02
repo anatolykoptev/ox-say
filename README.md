@@ -171,7 +171,7 @@ example, points its OpenAI-compatible provider at it:
     "oxsay": {
       "npm": "@ai-sdk/openai-compatible",
       "options": { "baseURL": "http://127.0.0.1:8094/v1", "apiKey": "<key from Settings>" },
-      "models": { "qwen3.8-27b-uncensored": { "name": "OxSay notes model" } }
+      "models": { "qwen3.5-9b": { "name": "OxSay notes model" } }
     }
   }
 }
@@ -210,8 +210,7 @@ not measured.
 
 The notes model never starts below its floor, so the 9B does not squeeze the browser that runs your call on
 a 16 GB Mac. On 16 to 23 GB the large engines (fast voice, studio voice, notes) take turns instead of sharing the
-GPU. A Mac with 32 GB or more can also choose an optional uncensored 27B notes model (20.7 GB) through the
-API ([docs/meetings.md](docs/meetings.md)).
+GPU.
 
 On an Intel Mac, dictation, Transcribe, the fast voice and the meeting transcript work. The notes model runs on the
 CPU, and a notes run can take many minutes. The voices of a call are not told apart, and the studio voice is not available.

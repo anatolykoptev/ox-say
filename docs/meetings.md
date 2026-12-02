@@ -39,15 +39,12 @@ app can copy a sentence for that to the clipboard (**Copy consent phrase**).
   `OX_SAY_NOTES_IDLE_STOP_SECS` of idleness (120 s by default); it holds 4–7 GB while loaded.
   **The model is your choice.** The catalog: **Qwen3.5-9B Q4_K_M** (standard, the automatic default on a Mac with 24 GB or more, 5.7 GB; a 16–23 GB Mac keeps the room for the browser running the call and gets the 4B, and refuses an explicit pick of the 9B),
   **Qwen3.5-4B Q4_K_M** (the lighter compact model, 2.7 GB — the automatic choice on a 16–23 GB Mac, and the download falls back to it when the disk cannot
-  hold the 9B, and a Mac that already had it keeps running it after an update), and
-  **Qwen3.8-27B abliterated** (an optional uncensored model for a Mac with 32 GB or more, 20.7 GB — never picked
-  automatically). `PUT /v1/meetings/notes-model` switches: it saves the choice, refuses while a meeting needs the
+  hold the 9B, and a Mac that already had it keeps running it after an update).
+  `PUT /v1/meetings/notes-model` switches: it saves the choice, refuses while a meeting needs the
   model (`409`), and the next notes run loads the new file without a restart. `{"path":"…"}` names your own
   `.gguf`, which ox-say reports as `custom` and never downloads or deletes — and only saves once the file proves
   it really loads: a v2/v3 GGUF that fits this Mac's memory, loaded by a trial `ox-llm` and answering one
-  completion (`POST /v1/meetings/notes-model/validate` runs the same check without choosing). While the
-  uncensored model is not installed, its row says whether the file is still on its host (`upstream` — `gone` is
-  a clear 404/410 or a gated repo, `unknown` a network hiccup). A model over 12 GB is exclusive on a
+  completion (`POST /v1/meetings/notes-model/validate` runs the same check without choosing). A model over 12 GB is exclusive on a
   Mac under 48 GB of unified memory: the large engines take turns there (`/status` `memory_mode`).
 - **Live captions.** While a call records, the finished stretches of speech of each channel are recognized on the resident
   speech server and written to `live.jsonl` in the meeting's folder, so the window can show "Me" and "Others" lines a few

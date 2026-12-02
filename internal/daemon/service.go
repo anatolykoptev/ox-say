@@ -172,11 +172,6 @@ type Daemon struct {
 	// once would both stop the same engine and race on the same file.
 	modelMu sync.Mutex
 
-	// upstream is the single-flight cached answer to "is the uncensored
-	// model's download URL still on its host", read by its /v1/models row
-	// and the notes-model choices while that file is not installed.
-	upstream notesUpstreamProbe
-
 	// trialExclusive flips the residency condition while an own-model trial
 	// of a file over config.NotesExclusiveBytes runs: on a Mac where the
 	// large engines take turns only for a large notes model, a large trial

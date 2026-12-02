@@ -40,8 +40,6 @@ publisher's license:
 - Whisper large-v3-turbo (optional): MIT (OpenAI)
 - Qwen3.5-9B and Qwen3.5-4B Q4_K_M, the meeting-notes models (downloaded on first use of notes): Apache-2.0
   (Qwen team, Alibaba), the GGUF conversions by Unsloth
-- Huihui-Qwen3.8-27B-abliterated UD Q5_K_XL, the optional uncensored notes model: Apache-2.0, the GGUF conversion
-  by huihui-ai (an abliterated Qwen3.8 derivative)
 - Core ML speaker models for `ox-diar`: CC-BY-4.0. They are Fluid Inference's conversions of
   pyannote's speaker-diarization-community-1 pipeline (pyannote segmentation, WeSpeaker ResNet34-LM embeddings,
   PLDA parameters from BUT Speech@FIT); attribute pyannote, WeSpeaker, BUT Speech@FIT and Fluid Inference when you

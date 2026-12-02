@@ -500,37 +500,6 @@ func TestNotesInstallProgressSpansThePackAndTheModel(t *testing.T) {
 	}
 }
 
-// (6) The uncensored probe HEADs the manifest's first file, and an installed copy is never probed or marked gone.
-func TestNotesUpstreamProbeUsesTheFirstManifestFile(t *testing.T) {
-	withMLXCatalog(t)
-	row := config.NotesModelEntry{
-		ID: "mlx-unc", Kind: config.NotesKindUncensored, Name: "unc", Engine: config.NotesEngineMLX, Dir: "unc-dir",
-		Files: []config.NotesFile{{Name: "first.safetensors", Bytes: 1}, {Name: "config.json", Bytes: 1}},
-		URL:   "https://huggingface.co/example/unc/resolve/0123456789abcdef0123456789abcdef01234567",
-	}
-	var mu sync.Mutex
-	var urls []string
-	old := upstreamHEAD
-	upstreamHEAD = func(_ context.Context, url string) (int, error) {
-		mu.Lock()
-		urls = append(urls, url)
-		mu.Unlock()
-		return http.StatusNotFound, nil
-	}
-	t.Cleanup(func() { upstreamHEAD = old })
-	d := installFixtureConfig(t, "#!/bin/sh\n", nil)
-	if got := d.notesUpstream(&row, true); got != "" {
-		t.Fatalf("an installed copy reports upstream %q", got)
-	}
-	_ = d.notesUpstream(&row, false)
-	testutil.WaitFor(t, 5*time.Second, func() bool { mu.Lock(); defer mu.Unlock(); return len(urls) > 0 }, "the upstream probe")
-	mu.Lock()
-	defer mu.Unlock()
-	if want := row.URL + "/first.safetensors"; len(urls) != 1 || urls[0] != want {
-		t.Fatalf("probed %v, want exactly %s", urls, want)
-	}
-}
-
 // (#701-6) Custom-folder admission is not weaker than the install: a folder that is a catalog model must match its
 // manifest, a dangling index link is an unusable index, and an index that lists no files validates nothing.
 // Mutation: inspectMLXFolder, drop the manifest check / treat a dangling link as absent / skip an empty weight_map -> RED.

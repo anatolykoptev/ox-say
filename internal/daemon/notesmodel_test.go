@@ -167,12 +167,12 @@ func TestNotesModelGetAndPut(t *testing.T) {
 // A catalog model this Mac cannot run is refused before the choice is saved,
 // with NotesBlock's own verdict — the same unsupported sentence /status
 // gives — and the same refusal stands in front of an install that names it.
-// On the injected 16 GB Mac the 27B (floor 32 GB) is refused while the 9B
-// (floor 24 GB) is refused too, and the 4B (floor 16 GB) still switches. Mutations:
+// On the injected 16 GB Mac the 9B (floor 24 GB) is refused, and the 4B (floor
+// 16 GB) still switches. Mutations:
 // internal/daemon/notesmodel.go handleNotesModelPut, delete the
-// NotesReasonUnsupported arm -> RED (the 27B saves);
+// NotesReasonUnsupported arm -> RED (the 9B saves);
 // internal/daemon/meetings.go InstallNotesModel, delete the NotesBlock check
-// -> RED (the 27B download starts).
+// -> RED (the 9B download starts).
 func TestNotesModelPutRefusesAModelTheMacCannotRun(t *testing.T) {
 	d, mux := meetingFixture(t, func(c *config.Config) {
 		bin := filepath.Join(filepath.Dir(c.Home), "ox-llm")
@@ -185,11 +185,11 @@ func TestNotesModelPutRefusesAModelTheMacCannotRun(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(d.Cfg.ModelsDir(), config.NotesModelFile), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rec := call(t, mux, http.MethodPut, "/v1/meetings/notes-model", `{"id":"qwen3.8-27b-uncensored"}`)
+	rec := call(t, mux, http.MethodPut, "/v1/meetings/notes-model", `{"id":"qwen3.5-9b"}`)
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("PUT the 27B on 16 GB: %d %s, want 400", rec.Code, bodyText(rec))
+		t.Fatalf("PUT the 9B on 16 GB: %d %s, want 400", rec.Code, bodyText(rec))
 	}
-	if got := bodyText(rec); !strings.Contains(got, "needs at least 32 GB of memory; this Mac has 16 GB.") {
+	if got := bodyText(rec); !strings.Contains(got, "needs at least 24 GB of memory; this Mac has 16 GB.") {
 		t.Fatalf("PUT answer = %s, want NotesBlock's unsupported sentence", got)
 	}
 	if ch := readNotesChoice(d.Cfg.Home); ch != nil {
@@ -197,9 +197,9 @@ func TestNotesModelPutRefusesAModelTheMacCannotRun(t *testing.T) {
 	}
 	// The install of the same model refuses with the same words — before any
 	// download starts.
-	if err := d.InstallNotesModel("qwen3.8-27b-uncensored"); err == nil ||
-		!strings.Contains(err.Error(), "needs at least 32 GB of memory; this Mac has 16 GB.") {
-		t.Fatalf("install of the 27B on 16 GB: err = %v, want the unsupported refusal", err)
+	if err := d.InstallNotesModel("qwen3.5-9b"); err == nil ||
+		!strings.Contains(err.Error(), "needs at least 24 GB of memory; this Mac has 16 GB.") {
+		t.Fatalf("install of the 9B on 16 GB: err = %v, want the unsupported refusal", err)
 	}
 	if d.notesInstalling() != 0 {
 		t.Fatal("a download started for a model this Mac cannot run")
@@ -694,7 +694,7 @@ func TestModelsListCarriesTheCatalogRows(t *testing.T) {
 			ids[m.ID] = m.Installed
 		}
 	}
-	for _, want := range []string{"notes", "notes:qwen3.5-9b", "notes:qwen3.5-4b", "notes:qwen3.8-27b-uncensored"} {
+	for _, want := range []string{"notes", "notes:qwen3.5-9b", "notes:qwen3.5-4b"} {
 		if _, ok := ids[want]; !ok {
 			t.Fatalf("no %q row in %+v", want, ids)
 		}
@@ -744,7 +744,7 @@ func TestModelsListCarriesTheCatalogRows(t *testing.T) {
 // Mutation: internal/daemon/service.go newDaemon, delete `r.cond =
 // d.notesExclusive` -> RED.
 func TestALargeNotesModelIsExclusiveBelow48GB(t *testing.T) {
-	build := func(file string) *Daemon {
+	build := func(file string, size int64) *Daemon {
 		dir := t.TempDir()
 		fakeEnv(t, dir)
 		t.Setenv("OXSAY_FAKE_VOX", "1")
@@ -754,6 +754,11 @@ func TestALargeNotesModelIsExclusiveBelow48GB(t *testing.T) {
 		_ = os.MkdirAll(filepath.Dir(notes), 0o755)
 		for _, p := range []string{model, notes} {
 			if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if size > 0 { // the user's own model is measured on disk: a sparse file of that size
+			if err := os.Truncate(notes, size); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -768,14 +773,14 @@ func TestALargeNotesModelIsExclusiveBelow48GB(t *testing.T) {
 			c.AssumedMemoryBytes = 32 * gib
 		}, nil, nil, nil)
 	}
-	large := build("Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf")
+	large := build("own-large-model.gguf", 13<<30) // over NotesExclusiveBytes (12 GiB)
 	if large.mem == nil || !large.mem.managed(large.Sup) || !large.mem.managed(large.LLMSup) {
-		t.Fatal("a 20 GB notes model on a 32 GB Mac did not make the large engines take turns")
+		t.Fatal("a 13 GB notes model on a 32 GB Mac did not make the large engines take turns")
 	}
 	if got := large.Status().MemoryMode; got != memoryModeOneLarge {
 		t.Fatalf("memory_mode = %q, want %q", got, memoryModeOneLarge)
 	}
-	small := build(config.NotesModelFile)
+	small := build(config.NotesModelFile, 0)
 	if small.mem != nil && small.mem.managed(small.Sup) {
 		t.Fatal("the 4B notes model on the same Mac is exclusive")
 	}
@@ -915,26 +920,26 @@ func TestANotesJobRecyclesAnEngineSpawnedOnAnOlderModel(t *testing.T) {
 
 // The explicit-id install gates on the target — its memory floor, the port,
 // the engine — never on the selection: a saved choice this Mac cannot run
-// must not block the download of a model it can. On a 24 GB Mac with the 27B
+// must not block the download of a model it can. On a 16 GB Mac with the 9B
 // saved, installing the 4B proceeds.
 // Mutation: internal/daemon/meetings.go InstallNotesModel, gate the explicit
 // id on NotesBlock(res) (the selected model) -> RED (the 24 GB Mac refuses
-// the 4B for the 27B's 32 GB floor).
+// the 4B for the 9B's 24 GB floor).
 func TestAnExplicitInstallChecksTheTargetNotTheSelection(t *testing.T) {
 	d := installFixture(t, "#!/bin/sh\nexit 0\n")
-	d.Cfg.HostMemoryBytes = 24 * gib
-	if err := writeNotesChoice(d.Cfg.Home, config.NotesChoice{ID: "qwen3.8-27b-uncensored"}); err != nil {
+	d.Cfg.HostMemoryBytes = 16 * gib
+	if err := writeNotesChoice(d.Cfg.Home, config.NotesChoice{ID: "qwen3.5-9b"}); err != nil {
 		t.Fatal(err)
 	}
 	res := d.notesResolve()
-	if res.ID != "qwen3.8-27b-uncensored" || res.Source != config.NotesSourceSaved {
-		t.Fatalf("setup resolution = %+v, want the saved 27B", res)
+	if res.ID != "qwen3.5-9b" || res.Source != config.NotesSourceSaved {
+		t.Fatalf("setup resolution = %+v, want the saved 9B", res)
 	}
 	if code, _ := d.Cfg.NotesBlock(res); code != config.NotesReasonUnsupported {
-		t.Fatal("setup: the saved 27B should be unsupported on a 24 GB Mac")
+		t.Fatal("setup: the saved 9B should be unsupported on a 16 GB Mac")
 	}
 	if err := d.InstallNotesModel("qwen3.5-4b"); err != nil {
-		t.Fatalf("installing the 4B over a saved 27B: %v", err)
+		t.Fatalf("installing the 4B over a saved 9B: %v", err)
 	}
 	testutil.WaitFor(t, 5*time.Second, func() bool { return d.notesInstalling() == 0 }, "the download to end")
 	file, _, _ := d.notes.target()
@@ -1059,5 +1064,36 @@ func TestInstallRefusesALargeRowWhenMemoryIsUnknown(t *testing.T) {
 	}
 	if d.notesInstalling() != 0 {
 		t.Fatal("a download started on a guess about the Mac's memory")
+	}
+}
+
+// The Qwen3.8-27B row is gone. A choice saved while it existed (and the old GGUF still on disk) degrades to the
+// automatic choice, and picking the id now is the ordinary unknown-model refusal.
+// Mutation: put a catalog row with the id "qwen3.8-27b-uncensored" back -> RED.
+func TestSavedChoiceOfTheRemoved27BDegradesToTheAutomaticChoice(t *testing.T) {
+	d, mux := meetingFixture(t, func(c *config.Config) {
+		bin := filepath.Join(filepath.Dir(c.Home), "ox-llm")
+		_ = os.MkdirAll(filepath.Dir(bin), 0o755)
+		_ = os.WriteFile(bin, []byte("x"), 0o755)
+		c.NotesBin = bin
+		c.HostArch, c.HostMacOSMajor = "amd64", 15
+	})
+	if err := os.MkdirAll(d.Cfg.ModelsDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(d.Cfg.ModelsDir(), "Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf")
+	if err := os.WriteFile(old, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeNotesChoice(d.Cfg.Home, config.NotesChoice{ID: "qwen3.8-27b-uncensored"}); err != nil {
+		t.Fatal(err)
+	}
+	res := d.notesResolve()
+	if res.Source != config.NotesSourceAutomatic || res.ID != "qwen3.5-9b" || res.Path == old {
+		t.Fatalf("resolution = %+v, want the automatic 9B and never the old 27B file", res)
+	}
+	rec := call(t, mux, http.MethodPut, "/v1/meetings/notes-model", `{"id":"qwen3.8-27b-uncensored"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("PUT the removed id: %d %s, want 400", rec.Code, bodyText(rec))
 	}
 }

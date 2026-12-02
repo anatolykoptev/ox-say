@@ -28,12 +28,11 @@ type NotesFile struct {
 
 // The notes-model catalog: the one place that names the files the daemon can
 // download for meeting notes. Kind drives behaviour, not order: standard and
-// compact are the automatic choices (in this order); uncensored is offered
-// only where it fits and is never picked automatically. custom is not a row —
+// compact are the automatic choices (in this order). custom is not a row —
 // it is the user's own file, which ox-say never downloads and never deletes.
 type NotesModelEntry struct {
 	ID       string // catalog id, as PUT /v1/meetings/notes-model takes it
-	Kind     string // standard | compact | uncensored
+	Kind     string // standard | compact
 	Name     string // shown in the app's model list
 	Engine   string // mlx | llamacpp
 	Files    []NotesFile
@@ -53,9 +52,8 @@ type NotesModelEntry struct {
 }
 
 const (
-	NotesKindStandard   = "standard"
-	NotesKindCompact    = "compact"
-	NotesKindUncensored = "uncensored"
+	NotesKindStandard = "standard"
+	NotesKindCompact  = "compact"
 	// NotesCustomID is the resolved id of a model that is not in the catalog:
 	// the user's own GGUF (OX_SAY_NOTES_MODEL or a saved {"path"} choice).
 	NotesCustomID = "custom"
@@ -66,8 +64,7 @@ const (
 const notesInklingRevision = "3eea042751cd296b7266628a8342c1749242e1fe"
 
 // NotesCatalog is ordered for the automatic choice: the standard model first,
-// the compact one as its lighter fallback. The uncensored entry is offered to
-// a user who asks for it, never picked on its own. The GGUF rows serve Intel
+// the compact one as its lighter fallback. The GGUF rows serve Intel
 // Macs, and Apple Silicon Macs below 36 GB (and while the engine transition is
 // open); the MLX row serves Apple Silicon from 36 GB.
 var NotesCatalog = []NotesModelEntry{
@@ -136,19 +133,6 @@ var NotesCatalog = []NotesModelEntry{
 		URL: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523",
 		// NotesMinMemoryGB: the smallest Mac any catalog model is offered on.
 		MinMemoryGB: NotesMinMemoryGB,
-		Arch:        "",
-	},
-	{
-		ID: "qwen3.8-27b-uncensored", Kind: NotesKindUncensored, Name: "Qwen3.8-27B abliterated UD Q5_K_XL",
-		Engine: NotesEngineLlamaCpp,
-		Files: []NotesFile{
-			{
-				Name: "Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf", Bytes: 20673612704,
-				SHA256: "a6ff520853eba5cad302a2a16144b7fe683792cca7fb2830a08479e78ebe12b6",
-			},
-		},
-		URL:         "https://huggingface.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF/resolve/1c69098e9c32db6dc06fc48f1d6cc75ad07da89e",
-		MinMemoryGB: 32,
 		Arch:        "",
 	},
 }
@@ -539,7 +523,7 @@ func notesAutomaticCandidates(catalog []NotesModelEntry, h NotesHost, requireOS 
 	out := make([]notesAutomaticCandidate, 0, len(catalog))
 	for i := range catalog {
 		e := &catalog[i]
-		if e.Kind == NotesKindUncensored || len(e.Files) == 0 || !notesKnownEngine(e.Engine) {
+		if len(e.Files) == 0 || !notesKnownEngine(e.Engine) {
 			continue
 		}
 		if !notesEngineArchSupported(e.Engine, e.Arch, h) {

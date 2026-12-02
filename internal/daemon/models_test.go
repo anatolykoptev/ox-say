@@ -128,8 +128,8 @@ func TestModelsListReportsInstalledAndSizes(t *testing.T) {
 	if n := find(list, "notes:qwen3.5-4b"); n == nil || !n.Installed || n.Bytes != 4096 || n.Default {
 		t.Fatalf("notes 4B row: %+v", n)
 	}
-	if n := find(list, "notes:qwen3.8-27b-uncensored"); n == nil || n.Installed || n.Kind != "notes" {
-		t.Fatalf("notes uncensored row: %+v", n)
+	if n := find(list, "notes:qwen3.8-27b-uncensored"); n != nil {
+		t.Fatalf("the removed 27B still has a row: %+v", n)
 	}
 	// The fixed rows, the effective "notes" row and one row per catalog model.
 	if want := len(modelTable) + 1 + len(config.NotesCatalog); len(list) != want {
