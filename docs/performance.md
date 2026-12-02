@@ -195,7 +195,7 @@ llama.cpp.
 
 Both models below ran through the same notes pipeline on the same development set (2026-11-29).
 
-| | Qwen3.8-27B abliterated UD-Q5_K_XL (llama.cpp) | Inkling-2-Mini oQ4e (oMLX 0.8.4) |
+| | Qwen3.8-27B abliterated UD-Q5_K_XL (llama.cpp), the previous model, no longer offered | Inkling-2-Mini oQ4e (oMLX 0.8.4) |
 |---|---|---|
 | Coverage, Russian | 0.918 | 0.915 |
 | Coverage, English | 0.933 | 0.969 |
