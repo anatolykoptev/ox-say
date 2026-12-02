@@ -970,13 +970,37 @@ func notesEntryName(e *config.NotesModelEntry) string {
 	return e.Files[0].Name
 }
 
+// notesAutomaticUpgradeTarget is the row an id-less automatic install downloads when the serving row is a stand-in:
+// the MLX default behind a legacy GGUF, or the host's preferred MLX row behind a lower MLX tier a disk fallback left
+// installed. NotesAutomaticEntry already applies the host's engine, architecture, macOS and memory gates; the install
+// itself keeps the NotesBlock, memory and disk admissions. A lower tier is the row with the smaller memory floor, so an
+// unknown-memory host never downloads a smaller row over a larger installed one.
+func (d *Daemon) notesAutomaticUpgradeTarget(res config.NotesResolution) *config.NotesModelEntry {
+	if res.Source != config.NotesSourceAutomatic || res.Entry == nil {
+		return nil
+	}
+	preferred := config.NotesAutomaticEntry(config.NotesCatalog, res.Host)
+	if preferred == nil || preferred.Engine != config.NotesEngineMLX || preferred.ID == res.Entry.ID {
+		return nil
+	}
+	if notesInstalled(preferred.Path(d.Cfg.ModelsDir())) {
+		return nil
+	}
+	if res.Fallback == config.NotesFallbackLegacyEngine {
+		return preferred
+	}
+	if !res.Installed || res.Entry.Engine != config.NotesEngineMLX || res.Entry.MinMemoryGB >= preferred.MinMemoryGB {
+		return nil
+	}
+	return preferred
+}
+
 // InstallNotesModel downloads a notes model by running the installed
 // fetch-models.sh --notes <file> <sha256> <url>: the one place that knows the
 // download protocol; the catalog entry supplies the pinned URL and SHA-256.
 // With id "" the effective resolution is the target — a saved catalog
-// choice's own entry or the automatic pick — so the file that lands is the
-// one /status keeps reporting; the automatic pick drops to the compact model
-// when the disk holds only that (reported as fallback "disk"). It returns at
+// choice's own entry or the automatic pick — except that a serving stand-in climbs back to the preferred automatic row.
+// The automatic pick drops to the compact model when the disk holds only that (reported as fallback "disk"). It returns at
 // once; /status reports the progress. The download belongs to the daemon:
 // Shutdown kills it, and a lock next to the .part file keeps a second daemon
 // from starting a second writer on it.
@@ -986,8 +1010,8 @@ func (d *Daemon) InstallNotesModel(id string) error {
 	// THAT entry's memory floor — never the selected model's: a saved choice
 	// this Mac cannot run must not block a smaller download. With no id the
 	// target is the model the resolver says is effective — the saved or
-	// automatic resolution's own entry — gated on that model's own floor; a
-	// resolution on the user's own file is refused: there is nothing to
+	// automatic resolution's own entry, or the preferred automatic row a stand-in climbs to — gated on that model's own
+	// floor; a resolution on the user's own file is refused: there is nothing to
 	// download. OX_SAY_NOTES_MODEL pins the file name: an id that names
 	// another file is refused, and an env file the catalog does not know is
 	// the user's own — never downloaded over.
@@ -1020,19 +1044,18 @@ func (d *Daemon) InstallNotesModel(id string) error {
 		if code, reason := d.Cfg.NotesBlock(res); notesUnsupportedHostCode(code) || (code == config.NotesReasonEngineMissing && !notesPackMissing(code, res)) {
 			return fmt.Errorf("%w: %s", ErrNotesInstall, reason)
 		}
-		// A legacy GGUF that stands in for the MLX default is installed, but the default is not: the install targets the
-		// default itself.
+		// A legacy GGUF or a lower MLX tier left by the disk fallback can keep notes serving while the preferred MLX row
+		// is missing: the install targets that preferred row rather than calling the stand-in "already installed".
+		upgrade := d.notesAutomaticUpgradeTarget(res)
 		packWanted := res.Entry != nil && res.Entry.Engine == config.NotesEngineMLX && !notesPackInstalled(d.Cfg)
-		if res.Installed && res.Fallback != config.NotesFallbackLegacyEngine && !packWanted {
+		if res.Installed && upgrade == nil && !packWanted {
 			return fmt.Errorf("%w: the notes model is already installed", ErrNotesInstall)
 		}
 		if target = res.Entry; target == nil {
 			return fmt.Errorf("%w: Your own model file is in use; OxSay does not download it. Choose a model from the list to download one.", ErrNotesInstall)
 		}
-		if res.Fallback == config.NotesFallbackLegacyEngine {
-			if def := config.NotesAutomaticEntry(config.NotesCatalog, res.Host); def != nil && def.Engine == config.NotesEngineMLX {
-				target = def
-			}
+		if upgrade != nil {
+			target = upgrade
 		}
 	}
 	// Where the fetch puts the file. The env pin names the path the engine
@@ -1078,6 +1101,10 @@ func (d *Daemon) InstallNotesModel(id string) error {
 			return err
 		}
 		fbFile := fb.Path(d.Cfg.ModelsDir())
+		if notesInstalled(fbFile) {
+			// The fallback already serves: never download or replace it. The preferred row's disk failure is the truth.
+			return err
+		}
 		fbFetch, fbPack, fperr := d.planNotesInstall(fb, fbFile)
 		if fperr != nil {
 			return fperr
@@ -1336,22 +1363,19 @@ func (d *Daemon) notesStatus() notesStatus {
 var notesBlockOf = func(cfg *config.Config, res config.NotesResolution) (string, string) { return cfg.NotesBlock(res) }
 
 // notesOfferBytes is what the install on offer would download, or 0 when none is: the Download of a fresh MLX install
-// (the model is missing, and the pack with it when it is) or the upgrade from an installed legacy engine to the MLX
-// default (its files not yet on disk, plus the pack while it is missing). The app holds no catalog; this is its only size.
+// (the model is missing, and the pack with it when it is) or the upgrade from a stand-in — an installed legacy engine or
+// a lower MLX tier — to the preferred MLX row (its files not yet on disk, plus the pack while it is missing). The app
+// holds no catalog; this is its only size.
 func (d *Daemon) notesOfferBytes(res config.NotesResolution, blockCode string) int64 {
 	var target *config.NotesModelEntry
-	switch {
-	case res.Fallback == config.NotesFallbackLegacyEngine:
-		target = config.NotesAutomaticEntry(config.NotesCatalog, res.Host)
-		if target == nil || target.Engine != config.NotesEngineMLX {
-			return 0
-		}
+	if upgrade := d.notesAutomaticUpgradeTarget(res); upgrade != nil {
+		target = upgrade
 		if code, _ := d.Cfg.NotesBlock(config.NotesResolution{Entry: target, Host: res.Host, Installed: true}); code != "" && code != config.NotesReasonModelMissing {
 			return 0
 		}
-	case blockCode == config.NotesReasonModelMissing && res.Entry != nil && res.Entry.Engine == config.NotesEngineMLX:
+	} else if blockCode == config.NotesReasonModelMissing && res.Entry != nil && res.Entry.Engine == config.NotesEngineMLX {
 		target = res.Entry
-	default:
+	} else {
 		return 0
 	}
 	fetchModel, pack, err := d.planNotesInstall(target, target.Path(d.Cfg.ModelsDir()))
