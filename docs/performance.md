@@ -199,7 +199,7 @@ Both models below ran through the same notes pipeline on the same development se
 |---|---|---|
 | Coverage, Russian | 0.918 | 0.915 |
 | Coverage, English | 0.933 | 0.969 |
-| Hallucinations per 12 meetings | 1.0 | 2.0 ± 1.4 |
+| Hallucinations per 12 meetings (mean of 2 samples) | 1.0 | 2.0 ± 1.4 |
 | Notes for a 60-minute meeting | 9.47 min | 3.25 min (2.8–3.3 across runs) |
 | Generation speed | 13 tok/s | 48.5 tok/s |
 | Peak resident memory | 22.0–22.3 GB | 11.8–13.2 GB |
@@ -209,12 +209,13 @@ Inkling's download is 16.9 GB for the model plus 0.37–0.41 GB for the engine p
 
 Method and caveats:
 
-- Development set: 12 meetings (4 Russian, 8 English), 2 samples each, scored with scorer v2.1. That is a small
-  set: the coverage differences in Russian (0.918 vs 0.915) are within noise, and the English gain is the
-  clearer one.
+- Development set: 12 meetings (4 Russian, 8 English), 2 samples each, scored with scorer v2.1. The coverage figures
+  are the observed scores of those runs.
 - A hallucination is a distinct claim the transcript does not support, counted by one blind judge (a Claude
-  model, shown the outputs under blind letters per meeting). One judge and a small set make the counts coarse:
-  Inkling's 2.0 ± 1.4 is all English number-format slips (for example "$3,350" for $350) and none are in Russian.
+  model, shown the outputs under blind letters per meeting). The table's count is, for each of the 2 samples, the
+  total over the 12 meetings, then the mean of the 2 samples; the "±" is the standard deviation across those 2
+  samples. Inkling's 2.0 ± 1.4 is all English number-format slips (for example "$3,350" for $350) and none are in
+  Russian. One judge and two samples make the counts coarse.
 - The real-meeting check used 12 meetings recorded on 2026-11-30 and 2026-12-01: real-ASR transcripts of public
   hearings plus two of the owner's own recordings, 2 samples each, judged blind and pairwise. It checks
   numbers, not coverage.
@@ -224,6 +225,8 @@ Method and caveats:
   call's own memory, not from the RSS peak.
 - The Qwen3.5 9B and 4B rows that serve Macs below 36 GB were not part of this comparison; no numbers are
   given for them here.
-- Release builds are re-checked with `scripts/probe-notes-mlx.sh`, which runs a real meeting transcript through
-  an isolated daemon and fails if the notes take longer than its wall gate (240 s by default), if the engine
-  speaks to anything but the loopback address, or if its OpenAI contract changes.
+- Before a release, an operator can run `scripts/probe-notes-mlx.sh` on a real meeting transcript of about 60
+  minutes. It starts an isolated daemon, checks the engine's OpenAI contract with the production notes request,
+  and fails if the notes take longer than its wall gate (240 s by default) or if the TCP peers it samples from
+  the engine during the run include anything but loopback. It is a manual gate, not part of CI or of the release
+  workflow.
