@@ -125,6 +125,12 @@ type Daemon struct {
 	// NotesTurn, held for the whole job): while it is above zero a new
 	// endpoint request is refused at admission.
 	notesJobs atomic.Int64
+	// notesMemWait counts the notes chunks waiting for the notes server's memory (Deps.NotesMemoryWait);
+	// /status notes reports waiting_for_memory while it is above zero.
+	notesMemWait atomic.Int32
+	// notesEngineFallbacks counts the notes engine starts that ran a substitute engine (the notes_engine_fallback
+	// log line); /status notes reports it as engine_fallbacks.
+	notesEngineFallbacks atomic.Int64
 	// llmGate bounds the endpoint requests in the daemon at once — one
 	// running plus llmMaxWaiters queued — and is taken BEFORE a request
 	// body is read, so the bodies held in memory are bounded too.

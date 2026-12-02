@@ -67,6 +67,13 @@ const stateNotesUnavailable engine.State = "unavailable"
 // start was refused by the server check.
 const notesReasonEngineFailed = "notes_engine_failed"
 
+// notesReasonWaitingForMemory is the reason_code of /status notes while a notes chunk waits for the notes
+// server's memory (another app holds the Mac's RAM): the notes are paused, not failed.
+const notesReasonWaitingForMemory = "waiting_for_memory"
+
+// notesWaitingForMemory is the plain-words reason that goes with notesReasonWaitingForMemory.
+const notesWaitingForMemory = "Notes paused: another app is using the memory; retrying"
+
 // notesStatus is the /status "notes" value: whether meeting notes can run,
 // the model it runs on, and the model download's progress.
 type notesStatus struct {
@@ -89,6 +96,13 @@ type notesStatus struct {
 	// Fallback is why the model is not the automatic default: "disk" — the
 	// disk held the compact 4B but not the standard 9B.
 	Fallback string `json:"fallback,omitempty"`
+	// FallbackCause is why the row the fallback replaced could not run here (unsupported_arch: a saved MLX model on
+	// an Intel Mac). Empty when the cause is not known.
+	FallbackCause string `json:"fallback_cause,omitempty"`
+	// Engine is the notes engine the resolved model runs on: mlx (the oMLX pack) or llamacpp (ox-llm). EngineFallbacks
+	// counts the starts that ran a substitute engine (the notes_engine_fallback log line).
+	Engine          string `json:"engine,omitempty"`
+	EngineFallbacks int64  `json:"engine_fallbacks,omitempty"`
 	// Fit is how the last engine start landed in the free GPU budget:
 	// "full" — the plan is a full-offload fit; "fitted" — an out-of-memory
 	// start raised the fit target; "fallback_4b" — the compact model ran instead (an
@@ -364,36 +378,13 @@ func newLLMSupervisor(d *Daemon, tune func(*engine.Config)) (*engine.Supervisor,
 	if tune != nil {
 		tune(&ec)
 	}
-	return engine.New(ec)
-}
-
-// notesEngineConfig is the notes supervisor's configuration; tests tune it.
-// plan is the spawn-time GPU-fit decision; nil means the default argv
-// (tests that check the plain argv need no fit check).
-func notesEngineConfig(cfg *config.Config, logger *slog.Logger, plan func() notesPlan) engine.Config {
-	return engine.Config{
-		Name:           "notes",
-		Bin:            notesBinPath(cfg),
-		Port:           cfg.NotesPort,
-		StartupTimeout: notesStartupTimeout,
-		IdleStop:       cfg.NotesIdleStop,
-		LogName:        "notes.log",
-		LogDir:         cfg.EngineLogDir,
-		PidPath:        filepath.Join(cfg.RunDir(), "notes.pid"),
-		Logger:         logger,
-		// The model file and its offload are resolved per spawn: a switched
-		// choice is loaded by the next start without a daemon restart, and
-		// the fit check reads the budget actually free then (notesfit.go).
-		Args: func(port int) []string {
-			if plan == nil {
-				return notesServerArgs(cfg, port, notesModelPath(cfg))
-			}
-			return notesPlanArgs(cfg, port, plan())
-		},
-		Env:     notesServerEnv(cfg),
-		Prepare: func() error { return notesPrepare(cfg) },
-		Verify:  notesVerifyAuth,
+	sup, err := engine.New(ec)
+	if err != nil {
+		return nil, err
 	}
+	// New reaped any orphan of a crashed daemon; whatever runtime files it left under the MLX base path go with it.
+	removeNotesMLXBase(d.Cfg, d.log)
+	return sup, nil
 }
 
 // llmChat is the meeting.Chat over the supervised local server: it takes the
@@ -445,7 +436,8 @@ func (c llmChat) Complete(ctx context.Context, r meeting.Request) (string, error
 	// fit margin, then — an automatic choice with the compact model
 	// installed — on the 4B (notesfit.go). The mark is re-read before each
 	// attempt so the check sees only what that child wrote.
-	for err != nil && ctx.Err() == nil && c.d.notesStartOOMed(mark) && c.d.notesEscalate() {
+	backend, spawned := c.d.spawnedBackend()
+	for err != nil && ctx.Err() == nil && backend.OnStartFailure(c.d, mark) {
 		mark = notesLogMark(c.d.Cfg.EngineLogDir)
 		base, err = c.d.LLMSup.EnsureReady(ctx)
 	}
@@ -478,7 +470,7 @@ func (c llmChat) Complete(ctx context.Context, r meeting.Request) (string, error
 	}
 	callCtx, cancel := context.WithTimeout(ctx, notesCallTimeout)
 	defer cancel()
-	out, err := meeting.HTTPChat{BaseURL: base, Key: c.d.notesKey}.Complete(callCtx, r)
+	out, err := meeting.HTTPChat{BaseURL: base, Key: c.d.notesKey, Model: backend.Model(spawned)}.Complete(callCtx, r)
 	c.d.notesReqSlot.release()
 	if err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) || callCtx.Err() != context.DeadlineExceeded {
 		return out, err
@@ -530,13 +522,28 @@ type notesSlot struct {
 
 func (s notesSlot) decoded() int { return max(s.Decoded, s.NextToken.Decoded) }
 
-// notesProgressing asks the notes server that just timed out whether its
-// decode is moving: /slots is read twice, notesProgressProbe apart. A slot
-// that claims to process but whose decode counter does not grow is a
-// compute-wedged generation — /health would call it alive; an engine with
-// nothing in flight is alive too (the request simply ended), as is one
-// whose counter moved.
+// notesProgressing asks the notes server that just timed out whether it is
+// alive and working. The engine's own signal decides when it has one; an engine
+// with none (known=false) is judged by its child's CPU time and a one-token
+// probe — an unknown signal is never read as "engine down".
 func (d *Daemon) notesProgressing(ctx context.Context, base string) bool {
+	backend, spawned := d.spawnedBackend()
+	if moving, known := backend.Progress(ctx, d, base); known {
+		return moving
+	}
+	// The engine has no signal of its own. A CPU time that advanced is positive evidence of a decode still running; a
+	// flat sample is not evidence of a stall (the request may have ended on its cancel and left a healthy idle child),
+	// so it is settled by whether the child still answers a one-token request. Only a child that neither works nor
+	// answers is down.
+	return d.notesCPUTimeProgressing(ctx) || d.notesAnswers(ctx, base, backend.Model(spawned))
+}
+
+// notesSlotsProgressing is the llama.cpp backend's progress signal: /slots is
+// read twice, notesProgressProbe apart. A slot that claims to process but
+// whose decode counter does not grow is a compute-wedged generation — /health
+// would call it alive; an engine with nothing in flight is alive too (the
+// request simply ended), as is one whose counter moved.
+func (d *Daemon) notesSlotsProgressing(ctx context.Context, base string) bool {
 	a, ok := d.notesSlots(ctx, base)
 	if !ok || len(a) == 0 {
 		return false // no rows says nothing about the decode: inconclusive, never "alive and slow"
@@ -609,24 +616,27 @@ func (d *Daemon) notesStaleChild(ctx context.Context) error {
 		return nil
 	}
 	args := d.LLMSup.SpawnArgs()
-	running := notesFlagValue(args, "-m")
-	if args == nil || running == "" {
-		return nil
+	if args == nil {
+		return nil // no child lives: the next start resolves afresh
 	}
 	res := d.notesResolve()
-	d.fit.mu.Lock()
-	sp := d.fit.spawn
-	d.fit.mu.Unlock()
-	if sp.set {
-		// sp.model, not the resolution: a compact-fallback spawn runs a file of its own with its own ceiling.
-		if sp.resPath == res.Path && sp.want == d.notesCtxWantFor(sp.model) {
+	if sp := d.notesSpawnRecord(); sp.set {
+		// The spawn record, not the argv: an MLX argv names no -m. sp.model, not the resolution, carries the context
+		// ask: a compact-fallback spawn runs a file of its own with its own ceiling.
+		if sp.matches(res) && sp.want == d.notesCtxWantFor(sp.model) {
 			return nil
 		}
-	} else if running == res.Path || (res.Path == "" && running == d.Cfg.NotesModel) {
-		// An engine not planned by notesSpawnPlan: its own -m and -c are the
-		// record — a context ask that moved under it recycles it too.
-		if c := notesFlagValue(args, "-c"); c == "" || c == strconv.Itoa(d.notesCtxWantFor(running)) {
+	} else {
+		// An engine not planned by notesSpawnPlan: its own -m and -c are the record — a context ask that moved under
+		// it recycles it too.
+		running := notesFlagValue(args, "-m")
+		if running == "" {
 			return nil
+		}
+		if running == res.Path || (res.Path == "" && running == d.Cfg.NotesModel) {
+			if c := notesFlagValue(args, "-c"); c == "" || c == strconv.Itoa(d.notesCtxWantFor(running)) {
+				return nil
+			}
 		}
 	}
 	d.log.Info("notes model changed under the resident engine; recycling it")
@@ -650,8 +660,11 @@ func engineDownReason(err error) string {
 // notesKey reads the bearer the current spawn's --api-key-file names. The
 // file is rewritten per spawn; reading it per call always matches the live
 // child.
-func (d *Daemon) notesKey() (string, error) {
-	raw, err := os.ReadFile(filepath.Join(d.Cfg.RunDir(), notesKeyFile))
+func (d *Daemon) notesKey() (string, error) { return readNotesKeyFile(d.Cfg) }
+
+// readNotesKeyFile is notesKey from the config alone: the supervisor's per-spawn hooks have no daemon.
+func readNotesKeyFile(cfg *config.Config) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(cfg.RunDir(), notesKeyFile))
 	key := strings.TrimSpace(string(raw))
 	if err == nil && key == "" {
 		err = errors.New("the notes server key is empty")
@@ -681,6 +694,8 @@ func (d *Daemon) initMeetings() {
 		},
 		Before: func(ctx context.Context) error { return d.waitQuiet(ctx, func() {}) },
 		Log:    d.log,
+		// A notes chunk waiting for the notes server's memory shows in /status notes.
+		NotesMemoryWait: d.notesMemoryWait,
 		// The far side's voices (Task 20): ox-diar when this Mac can run it, one label and a reason when not.
 		Diarize:      d.diarizer,
 		DiarizeReady: d.diarReady,
@@ -704,6 +719,16 @@ func (d *Daemon) initMeetings() {
 			return func(s string) string { out, _ := glossary.Apply(s, pairs); return out }, ids
 		},
 	})
+}
+
+// notesMemoryWait is Deps.NotesMemoryWait: it counts the chunks waiting for the notes server's memory, which
+// notesStatus reports.
+func (d *Daemon) notesMemoryWait(waiting bool) {
+	if waiting {
+		d.notesMemWait.Add(1)
+	} else {
+		d.notesMemWait.Add(-1)
+	}
 }
 
 // notesJobTurn is Deps.NotesTurn: the turn for one whole notes job, counted in
@@ -931,7 +956,7 @@ func (d *Daemon) InstallNotesModel(id string) error {
 		if target == nil {
 			return fmt.Errorf("%w: unknown notes model %q", ErrNotesInstall, id)
 		}
-		if envPath != "" && filepath.Base(envPath) != target.File {
+		if envPath != "" && filepath.Base(envPath) != target.Files[0].Name {
 			return fmt.Errorf("%w: OX_SAY_NOTES_MODEL names a different file; place the model there yourself", ErrNotesInstall)
 		}
 		// Installed suppresses only the model-missing verdict: the entry's
@@ -940,14 +965,14 @@ func (d *Daemon) InstallNotesModel(id string) error {
 			return fmt.Errorf("%w: %s", ErrNotesInstall, reason)
 		}
 	case envPath != "":
-		if code, reason := d.Cfg.NotesBlock(res); code == config.NotesReasonUnsupported || code == config.NotesReasonEngineMissing {
+		if code, reason := d.Cfg.NotesBlock(res); notesUnsupportedHostCode(code) || code == config.NotesReasonEngineMissing {
 			return fmt.Errorf("%w: %s", ErrNotesInstall, reason)
 		}
-		if target = notesModelByFile(envPath); target == nil {
+		if target = config.NotesEntryForPath(config.NotesCatalog, envPath); target == nil {
 			return fmt.Errorf("%w: OX_SAY_NOTES_MODEL names a different file; place the model there yourself", ErrNotesInstall)
 		}
 	default:
-		if code, reason := d.Cfg.NotesBlock(res); code == config.NotesReasonUnsupported || code == config.NotesReasonEngineMissing {
+		if code, reason := d.Cfg.NotesBlock(res); notesUnsupportedHostCode(code) || code == config.NotesReasonEngineMissing {
 			return fmt.Errorf("%w: %s", ErrNotesInstall, reason)
 		}
 		if res.Installed {
@@ -960,7 +985,7 @@ func (d *Daemon) InstallNotesModel(id string) error {
 	// Where the fetch puts the file. The env pin names the path the engine
 	// reads, so a pin outside <home>/models is fetched into its own dir; every
 	// other target lives in the models dir.
-	file := filepath.Join(d.Cfg.ModelsDir(), target.File)
+	file := target.Path(d.Cfg.ModelsDir())
 	dest := d.Cfg.ModelsDir()
 	if envPath != "" {
 		file, dest = envPath, filepath.Dir(envPath)
@@ -981,19 +1006,19 @@ func (d *Daemon) InstallNotesModel(id string) error {
 	// failure instead: silently fetching a different file leaves the
 	// resolution pointing at the missing one.
 	fallback := ""
-	if err := d.checkNotesDisk(dest, file, target.Bytes); err != nil {
-		fb := notesDiskFallback(target)
+	if err := d.checkNotesDisk(dest, file, target.TotalBytes()); err != nil {
+		fb := config.NotesDiskFallback(config.NotesCatalog, target, res.Host)
 		if fb == nil || id != "" || res.Source != config.NotesSourceAutomatic {
 			return err
 		}
-		fbFile := filepath.Join(d.Cfg.ModelsDir(), fb.File)
+		fbFile := fb.Path(d.Cfg.ModelsDir())
 		if notesInstalled(fbFile) {
 			return fmt.Errorf("%w: the notes model is already installed", ErrNotesInstall)
 		}
-		if ferr := d.checkNotesDisk(d.Cfg.ModelsDir(), fbFile, fb.Bytes); ferr != nil {
+		if ferr := d.checkNotesDisk(d.Cfg.ModelsDir(), fbFile, fb.TotalBytes()); ferr != nil {
 			return err // even the fallback does not fit: name the first failure
 		}
-		target, file, fallback = fb, fbFile, "disk"
+		target, file, fallback = fb, fbFile, config.NotesFallbackDisk
 	}
 	// Single-flight under the lock (#225): two concurrent requests must not
 	// run two fetch processes appending to the same .part file.
@@ -1012,7 +1037,7 @@ func (d *Daemon) InstallNotesModel(id string) error {
 	if d.notes.ctx == nil {
 		d.notes.ctx, d.notes.cancel = context.WithCancel(context.Background())
 	}
-	cmd := exec.CommandContext(d.notes.ctx, script, "--notes", target.File, target.SHA256, target.URL, dest)
+	cmd := exec.CommandContext(d.notes.ctx, script, "--notes", target.Files[0].Name, target.Files[0].SHA256, target.URL, dest)
 	var tail bytes.Buffer
 	cmd.Stderr = &tail
 	// The fetch gets the lock as fd 3 and its own process group, so killing it
@@ -1026,32 +1051,9 @@ func (d *Daemon) InstallNotesModel(id string) error {
 	}
 	_ = lock.Close() // the child's copy keeps the lock
 	d.notes.running, d.notes.err, d.notes.code = true, "", ""
-	d.notes.file, d.notes.bytes, d.notes.fallback = file, target.Bytes, fallback
+	d.notes.file, d.notes.bytes, d.notes.fallback = file, target.TotalBytes(), fallback
 	d.notes.wg.Add(1)
 	go d.runNotesInstall(d.notes.ctx, cmd, &tail)
-	return nil
-}
-
-// notesModelByFile maps an OX_SAY_NOTES_MODEL path to its catalog entry by
-// file name; nil: the user's own file.
-func notesModelByFile(path string) *config.NotesModelEntry {
-	base := filepath.Base(path)
-	for i := range config.NotesCatalog {
-		if config.NotesCatalog[i].File == base {
-			return &config.NotesCatalog[i]
-		}
-	}
-	return nil
-}
-
-// notesDiskFallback is the model a no-id install drops to when the disk
-// cannot hold the target: the catalog's compact entry.
-func notesDiskFallback(target *config.NotesModelEntry) *config.NotesModelEntry {
-	for i := range config.NotesCatalog {
-		if e := &config.NotesCatalog[i]; e.Kind == config.NotesKindCompact && e.ID != target.ID {
-			return e
-		}
-	}
 	return nil
 }
 
@@ -1182,9 +1184,12 @@ func (d *Daemon) notesStatus() notesStatus {
 	}
 	res := d.notesResolve()
 	out := notesStatus{Installing: running, InstallErr: ierr, InstallCode: icode,
-		Model: res.ID, Source: res.Source, Fallback: d.notesFallback(res)}
-	out.Fit, out.FitReason = d.fitSnapshot()
-	out.Offload = d.offloadSnapshot()
+		Model: res.ID, Source: res.Source, Fallback: d.notesFallback(res), FallbackCause: res.FallbackCause,
+		Engine: config.NotesEngineOf(res), EngineFallbacks: d.notesEngineFallbacks.Load()}
+	if d.fitDescribes(out.Engine) {
+		out.Fit, out.FitReason = d.fitSnapshot()
+		out.Offload = d.offloadSnapshot()
+	}
 	if running {
 		if file, want, _ := d.notes.target(); file != "" && want > 0 {
 			if st, err := os.Stat(file + ".part"); err == nil {
@@ -1214,6 +1219,10 @@ func (d *Daemon) notesStatus() notesStatus {
 			out.Reason = fmt.Sprintf("The notes port %d is taken by another program; set OX_SAY_NOTES_PORT to a free port.", d.Cfg.NotesPort)
 		}
 	}
+	if out.Available && d.notesMemWait.Load() > 0 {
+		// Informational like notes_engine_failed: the notes can run, a chunk is waiting for the server's memory.
+		out.ReasonCode, out.Reason = notesReasonWaitingForMemory, notesWaitingForMemory
+	}
 	return out
 }
 
@@ -1227,30 +1236,31 @@ func (d *Daemon) notesFallback(res config.NotesResolution) string {
 			return fb
 		}
 	}
+	if res.Fallback != "" {
+		return res.Fallback
+	}
 	if res.Entry == nil || res.Entry.Kind != config.NotesKindCompact {
 		return ""
 	}
 	if res.Source != config.NotesSourceAutomatic {
 		return ""
 	}
-	var std *config.NotesModelEntry
-	for i := range config.NotesCatalog {
-		if config.NotesCatalog[i].Kind == config.NotesKindStandard {
-			std = &config.NotesCatalog[i]
-			break
-		}
+	target := config.NotesAutomaticEntry(config.NotesCatalog, res.Host)
+	if target == nil || target.Kind != config.NotesKindStandard {
+		return "" // a compact automatic target is a memory answer, not a disk fallback
 	}
-	if std == nil || notesInstalled(filepath.Join(d.Cfg.ModelsDir(), std.File)) {
+	fallback := config.NotesDiskFallback(config.NotesCatalog, target, res.Host)
+	if fallback == nil || fallback.ID != res.Entry.ID {
 		return ""
 	}
-	if d.Cfg.HostMemoryBytes != 0 && d.Cfg.HostMemoryBytes < uint64(std.MinMemoryGB)<<30 {
-		return "" // it is memory, not disk, that keeps the standard model out
+	if notesInstalled(target.Path(d.Cfg.ModelsDir())) {
+		return ""
 	}
 	free, err := freeBytes(d.Cfg.ModelsDir())
-	if err != nil || free >= notesDiskNeed(filepath.Join(d.Cfg.ModelsDir(), std.File), std.Bytes) {
+	if err != nil || free >= notesDiskNeed(target.Path(d.Cfg.ModelsDir()), target.TotalBytes()) {
 		return ""
 	}
-	return "disk"
+	return config.NotesFallbackDisk
 }
 
 // notesInstalling is 1 while the notes model downloads.

@@ -5,8 +5,8 @@ public struct RawSegment: Equatable {
     public var start: Double
     public var end: Double
     public var speaker: String
-    /// The cluster's embedding. The Nemotron engine has none, so this stays empty; the field is the contract's
-    /// (`embedding` in diarization.json), which the daemon still reads.
+    /// The speaker's centroid embedding (`embedding` in diarization.json, which the daemon reads for its cosine join).
+    /// Empty only for a speaker with nothing long enough to embed, or when the slot split was skipped.
     public var embedding: [Float]
 
     public init(start: Double, end: Double, speaker: String, embedding: [Float] = []) {

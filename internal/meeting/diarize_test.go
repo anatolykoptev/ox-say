@@ -100,9 +100,10 @@ func TestDecideOnTheSpikeChannels(t *testing.T) {
 }
 
 // The edges of the rule, which the real channels do not reach: the spike's spurious clusters were at most 5 s and
-// its quietest real speaker 54.7 s, so any number between them passes the table; these pin 45 and 8 %.
+// its quietest real speaker 54.7 s, so any number between them passes the table; these pin 45 s and 3 %.
 // Mutation: internal/meeting/diarize.go, change `SubstantialSeconds = 45.0` to `20.0` -> RED (the 44 s cluster
-// becomes a voice); change `SubstantialShare = 0.08` to `0.02` -> RED (the 7 % cluster becomes a voice).
+// becomes a voice); change `SubstantialShare = 0.03` to `0.08` -> RED (the 4 % and 3.1 % clusters are not voices)
+// or to `0.01` -> RED (the 2.6 % cluster becomes a voice).
 func TestDecideBoundaries(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -113,13 +114,40 @@ func TestDecideBoundaries(t *testing.T) {
 		{"45 s and 8 % is a person", []float64{400, 45, 100}, VoicesAuto, 3},
 		{"44.9 s is not", []float64{300, 200, 44.9}, VoicesOffer, 2},
 		{"a 4 s cluster beside one person", []float64{446, 4}, "", 1},
-		{"a long call: 60 s is only 5 %", []float64{1000, 100, 60, 40}, VoicesOffer, 2},
-		{"7 % of the speech is not a person", []float64{830, 70, 100}, VoicesOffer, 2},
+		{"a long call: 60 s is 5 % and a person", []float64{1000, 100, 60, 40}, VoicesAuto, 3},
+		{"7 % of the speech is a person", []float64{830, 70, 100}, VoicesAuto, 3},
+		{"3.1 % is a person", []float64{1500, 400, 60}, VoicesAuto, 3},
+		{"2.6 % is not", []float64{1500, 400, 50}, VoicesOffer, 2},
 		{"nobody", nil, "", 0},
 	} {
 		p := Decide(diar(c.speech...))
 		if p.Mode != c.mode || p.Voices != c.voices {
 			t.Errorf("%s: mode %q voices %d, want %q %d", c.name, p.Mode, p.Voices, c.mode, c.voices)
+		}
+	}
+}
+
+// A long meeting with a chair: the chair holds the biggest cluster and every other voice is a few minutes. The
+// speech seconds are ox-diar's output (Nemotron 3 fast128) on three public Russian-language meetings (CC BY 4.0),
+// 1 h each; clusters are numbered by descending speech. Checked against the official transcripts, none of these
+// clusters is spurious: each is a real speaker's speech, or the speech of several speakers who share one engine
+// slot (the engine holds at most 8, Timeline.slots, so 8 is the most this table can reach). With the old 8 % bar the
+// 12-speaker meeting read as 6 voices and the 14-speaker one as 4, and the words of every folded cluster went to
+// the nearest of the voices left.
+// Mutation: internal/meeting/diarize.go, set `SubstantialShare` back to `0.08` -> RED (6 and 4 voices).
+func TestDecideKeepsEveryClusterOfALongMeeting(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		speech []float64
+		voices int
+	}{
+		{"a meeting of 12 speakers", []float64{717.62, 607.51, 562, 446, 404, 304, 275, 151}, 8},
+		{"a meeting of 6 speakers", []float64{1397, 837, 494, 454, 408, 331}, 6},
+		{"a meeting of 14 speakers, the first hour", []float64{1173, 699, 568, 392, 240, 184, 180, 152}, 8},
+	} {
+		p := Decide(diar(c.speech...))
+		if p.Mode != VoicesAuto || p.Voices != c.voices {
+			t.Errorf("%s: mode %q voices %d, want %q %d", c.name, p.Mode, p.Voices, VoicesAuto, c.voices)
 		}
 	}
 }

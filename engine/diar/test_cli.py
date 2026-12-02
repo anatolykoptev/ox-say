@@ -436,7 +436,7 @@ class Contract(unittest.TestCase):
         fetched = [f for _, _, fs in os.walk(self.path("empty")) for f in fs]
         self.assertEqual(fetched, [], "nothing may be downloaded into the models directory")
 
-    # --- readiness: the nemotron-3-diarization/ marker alone ---
+    # --- readiness: both model sets, each behind its own marker ---
 
     def nemotron_dir(self):
         d = os.path.join(MODELS, "nemotron-3-diarization")
@@ -444,25 +444,30 @@ class Contract(unittest.TestCase):
             self.skipTest(f"no nemotron set in {MODELS}")
         return d
 
-    def test_nemotron_needs_no_pyannote_set(self):
-        # The nemotron readiness check reads nemotron-3-diarization/.ox-say-revision alone: a models dir with
-        # no speaker-diarization/ at all still loads and runs.
+    def embedding_dir(self):
+        d = os.path.join(MODELS, "speaker-diarization")
+        if not os.path.isdir(d):
+            self.skipTest(f"no speaker-embedding set in {MODELS}")
+        return d
+
+    def test_the_embedding_set_is_required(self):
+        # ox-diar loads the Nemotron set AND the speaker-embedding set (the slot split needs both): a models dir with
+        # only the Nemotron set is exit 3, never a silent run without voiceprints.
         copy = self.path("nem-only")
         subprocess.run(["ditto", self.nemotron_dir(), os.path.join(copy, "nemotron-3-diarization")], check=True)
         r = diar(self.silence(2), self.path("o.json"), "--models", copy)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.returncode, 3, r.stderr)
 
-    def test_nemotron_does_not_read_the_pyannote_directory(self):
-        # ...and the other direction: a models dir whose only model directory is the pyannote set's is not
-        # "models present": a Mac that updated from the pyannote release still has that folder.
-        copy = self.path("pyan-only")
-        os.makedirs(os.path.join(copy, "speaker-diarization"))
+    def test_the_nemotron_set_is_required(self):
+        # ...and the other direction: the embedding set alone is not "models present".
+        copy = self.path("emb-only")
+        subprocess.run(["ditto", self.embedding_dir(), os.path.join(copy, "speaker-diarization")], check=True)
         r = diar(self.silence(2), self.path("o.json"), "--models", copy)
         self.assertEqual(r.returncode, 3, r.stderr)
 
     def test_a_directory_without_the_nemotron_marker_is_exit_3(self):
         copy = self.path("nem-nomarker")
-        subprocess.run(["ditto", self.nemotron_dir(), os.path.join(copy, "nemotron-3-diarization")], check=True)
+        subprocess.run(["ditto", MODELS, copy], check=True)
         os.remove(os.path.join(copy, "nemotron-3-diarization", ".ox-say-revision"))
         r = diar(self.silence(2), self.path("o.json"), "--models", copy)
         self.assertEqual(r.returncode, 3, r.stderr)
@@ -471,8 +476,18 @@ class Contract(unittest.TestCase):
         # Mutation: Sources/ox-diar/main.swift, delete the `marker == Pins.nemotronModelsRevision` comparison ->
         # RED (the set itself is real, so without the check the run exits 0).
         copy = self.path("nem-wrongrev")
-        subprocess.run(["ditto", self.nemotron_dir(), os.path.join(copy, "nemotron-3-diarization")], check=True)
+        subprocess.run(["ditto", MODELS, copy], check=True)
         with open(os.path.join(copy, "nemotron-3-diarization", ".ox-say-revision"), "w") as f:
+            f.write("0" * 40 + "\n")
+        r = diar(self.silence(2), self.path("o.json"), "--models", copy)
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertFalse(os.path.exists(self.path("o.json")))
+
+    def test_an_embedding_marker_with_another_revision_is_exit_3(self):
+        # FluidAudio's loader refuses a `.fluidaudio-revision` that is not the revision it was told to expect.
+        copy = self.path("emb-wrongrev")
+        subprocess.run(["ditto", MODELS, copy], check=True)
+        with open(os.path.join(copy, "speaker-diarization", ".fluidaudio-revision"), "w") as f:
             f.write("0" * 40 + "\n")
         r = diar(self.silence(2), self.path("o.json"), "--models", copy)
         self.assertEqual(r.returncode, 3, r.stderr)
@@ -497,10 +512,12 @@ class Contract(unittest.TestCase):
         self.assertEqual([s["id"] for s in d["speakers"]], list(range(SPEAKERS)), "ids are dense, as ParseDiarization needs")
         speech = [s["speech_s"] for s in d["speakers"]]
         self.assertEqual(speech, sorted(speech, reverse=True))
-        # the engine emits no voiceprints: `embedding` stays in the contract, empty
+        # the slot split embeds the segments: every speaker carries its centroid (256 floats, the voiceprint Decide's
+        # cosine join reads), and timing_s says how long the pass took and how many pieces it embedded
         for s in d["speakers"]:
-            self.assertEqual(len(s["embedding"]), 0)
-        self.assertNotIn("embed", d["timing_s"], "no embedding pass runs")
+            self.assertEqual(len(s["embedding"]), 256)
+        self.assertIn("embed", d["timing_s"])
+        self.assertGreater(d["timing_s"]["units"], 0)
         prev_end = 0.0
         for seg in d["segments"]:
             self.assertGreater(seg["e"], seg["s"])
@@ -511,7 +528,7 @@ class Contract(unittest.TestCase):
             total = sum(g["e"] - g["s"] for g in d["segments"] if g["spk"] == s["id"])
             self.assertAlmostEqual(total, s["speech_s"], delta=0.01 * len(d["segments"]))
 
-    # The plain form is the only form: a real result, the units line of the Nemotron loader, and no voiceprints.
+    # The plain form is the only form: a real result, the units line of the Nemotron loader, and voiceprints.
     def test_the_plain_form_runs_nemotron(self):
         if not CLIP:
             self.skipTest("no --clip")
@@ -523,7 +540,7 @@ class Contract(unittest.TestCase):
         d = self.load("o.json")
         self.assertGreater(len(d["speakers"]), 0)
         for s in d["speakers"]:
-            self.assertEqual(len(s["embedding"]), 0, "nemotron emits no voiceprints")
+            self.assertEqual(len(s["embedding"]), 256, "the slot split writes a voiceprint per speaker")
 
     # The pinned compute units, read back from the real binary at the call site in main.swift (a unit test can only read
     # Pinned, not what main.swift hands the loader). The units line is logged after the load, read back from the

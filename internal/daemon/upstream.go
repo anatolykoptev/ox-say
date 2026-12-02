@@ -83,7 +83,7 @@ func (d *Daemon) notesUpstream(e *config.NotesModelEntry, installed bool) string
 		p.inflight = true
 		// The HEAD function is captured with the trigger: a goroutine uses
 		// the stub its own reader saw, never a later test's var swap.
-		go d.probeNotesUpstream(e.URL+"/"+e.File, upstreamHEAD)
+		go d.probeNotesUpstream(e.URL+"/"+e.Files[0].Name, upstreamHEAD)
 	}
 	p.mu.Unlock()
 	if st == "" {

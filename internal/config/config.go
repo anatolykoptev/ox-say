@@ -86,6 +86,12 @@ const NotesModelBytes = 2740937888
 // NotesModelEntry.MinMemoryGB.
 const NotesMinMemoryGB = 16
 
+// DiarModelsRevision is the Hugging Face revision of FluidInference/speaker-diarization-coreml, the community-1 Core ML
+// set whose embedding model ox-diar runs over the segments Nemotron finds. scripts/fetch-models.sh downloads that
+// revision (diar_rev), engine/diar names it in Pins.swift, and a test compares the three. It is also the revision
+// FluidAudio 0.18.0 itself asks for, which is why its loader accepts our `.fluidaudio-revision` marker.
+const DiarModelsRevision = "df2625ac79a7ac6b65ad868fee6d80f320da4232"
+
 // NemotronModelsRevision is the Hugging Face revision of the Nemotron 3 Diarization fast128 Core ML set, the models
 // ox-diar runs. scripts/fetch-models.sh downloads that revision (nem_rev), engine/diar names it in Pins.swift, and a
 // test compares the three.
@@ -194,6 +200,11 @@ type Config struct {
 	DiarBin       string        // OX_SAY_DIAR_BIN: path to ox-diar (speaker diarization)
 	CleanBin      string        // OX_SAY_CLEAN_BIN: path to ox-clean (voice cleanup)
 	AECBin        string        // OX_SAY_AEC_BIN: path to ox-aec (meeting echo cancellation)
+
+	// NotesPackagedBin is the ox-llm the release package stages in the engine
+	// dir, never the OX_SAY_NOTES_BIN override: its presence is the package
+	// fact that keeps the llama.cpp transition open (NotesHost).
+	NotesPackagedBin string
 	// NotesPortBlocked is set by load when the DEFAULT notes port collides
 	// with another ox-say listener: an explicitly set colliding port is a
 	// load error, but a colliding default must not take the daemon down for
@@ -204,6 +215,19 @@ type Config struct {
 	// HostMemoryBytes is the installed RAM read by load; 0 (a Config literal,
 	// or an unreadable host) means unknown and never blocks VoxCPM2.
 	HostMemoryBytes uint64
+	// HostArch is the process architecture read by load (arm64, amd64). A
+	// Config literal may leave it empty, meaning runtime.GOARCH.
+	HostArch string
+	// HostMacOSMajor is the running macOS major version read by load, 0 off
+	// macOS or when it cannot be read. A Config literal may leave it 0, meaning
+	// the host value is read when the notes gate asks for it.
+	HostMacOSMajor int
+	// HostMacOSMinor is the minor version read by load (26.2 → 2); 0 when unread, which only ever selects the
+	// older notes engine pack.
+	HostMacOSMinor int
+	// NotesMLXPackDir is where the MLX notes engine pack is unpacked; its interpreter is the MLX notes server's
+	// binary. The pack is downloaded with the first MLX notes model.
+	NotesMLXPackDir string
 
 	// AssumedMemoryBytes is OX_SAY_ASSUME_MEMORY_GB: a test and diagnostic knob that makes OneLargeEngine decide as if the
 	// Mac had this much memory. 0 (unset) means the real HostMemoryBytes decides. It feeds that decision ONLY: the
@@ -329,15 +353,18 @@ func load(getenv func(string) string, overrides map[string]string) (*Config, err
 	}
 
 	c := &Config{
-		Home:          get("OX_SAY_HOME"),
-		Addr:          orDefault(get("OX_SAY_ADDR"), DefaultAddr),
-		EngineLogDir:  orDefault(get("OX_SAY_ENGINE_LOG_DIR"), filepath.Join(homeDir, "Library", "Logs", "ox-say")),
-		CacheDir:      orDefault(get("OX_SAY_CACHE_DIR"), filepath.Join(homeDir, "Library", "Caches", "ox-say")),
-		ProduceOutDir: orDefault(get("OX_SAY_PRODUCE_OUT_DIR"), filepath.Join(homeDir, DefaultProduceOutDir)),
-		Lang:          get("OX_SAY_LANG"),
-		Voice:         get("OX_SAY_VOICE"),
-		VoiceRU:       get("OX_SAY_VOICE_RU"),
-		VoiceEN:       get("OX_SAY_VOICE_EN"),
+		Home:           get("OX_SAY_HOME"),
+		Addr:           orDefault(get("OX_SAY_ADDR"), DefaultAddr),
+		EngineLogDir:   orDefault(get("OX_SAY_ENGINE_LOG_DIR"), filepath.Join(homeDir, "Library", "Logs", "ox-say")),
+		CacheDir:       orDefault(get("OX_SAY_CACHE_DIR"), filepath.Join(homeDir, "Library", "Caches", "ox-say")),
+		ProduceOutDir:  orDefault(get("OX_SAY_PRODUCE_OUT_DIR"), filepath.Join(homeDir, DefaultProduceOutDir)),
+		Lang:           get("OX_SAY_LANG"),
+		Voice:          get("OX_SAY_VOICE"),
+		VoiceRU:        get("OX_SAY_VOICE_RU"),
+		VoiceEN:        get("OX_SAY_VOICE_EN"),
+		HostArch:       runtime.GOARCH,
+		HostMacOSMajor: hostMacOSMajor(),
+		HostMacOSMinor: hostMacOSMinor(),
 	}
 	if c.Seed, err = seedVar(get("OX_SAY_SEED")); err != nil {
 		return nil, err
@@ -408,16 +435,19 @@ func load(getenv func(string) string, overrides map[string]string) (*Config, err
 	return c, nil
 }
 
-// DiarModelsDir is what ox-diar takes as --models: scripts/fetch-models.sh writes nemotron-3-diarization/ inside it.
+// DiarModelsDir is what ox-diar takes as --models: scripts/fetch-models.sh writes nemotron-3-diarization/ and
+// speaker-diarization/ inside it.
 func (c *Config) DiarModelsDir() string { return filepath.Join(c.Home, "models", "diar") }
 
 // DiarModelsReady reports whether the diarization models are all there: the Nemotron set's marker
-// (nemotron-3-diarization/.ox-say-revision) names NemotronModelsRevision and nothing else is read. fetch-models.sh
-// writes the marker last, after every file of the set passed its checksum, so a fetch that was cut short, or an older
-// revision, reads as not ready. The marker is read per call: a model fetched later works at once. A
-// speaker-diarization/ folder left by an earlier release is never looked at.
+// (nemotron-3-diarization/.ox-say-revision) names NemotronModelsRevision AND the speaker-embedding set's marker
+// (speaker-diarization/.fluidaudio-revision) names DiarModelsRevision. ox-diar loads both, so a Mac with one of them
+// would only fail the run. fetch-models.sh writes each marker last, after every file of its set passed its checksum, so
+// a fetch that was cut short, or an older revision, reads as not ready. The markers are read per call: a model fetched
+// later works at once.
 func (c *Config) DiarModelsReady() bool {
-	return markerIs(filepath.Join(c.DiarModelsDir(), "nemotron-3-diarization", ".ox-say-revision"), NemotronModelsRevision)
+	return markerIs(filepath.Join(c.DiarModelsDir(), "nemotron-3-diarization", ".ox-say-revision"), NemotronModelsRevision) &&
+		markerIs(filepath.Join(c.DiarModelsDir(), "speaker-diarization", ".fluidaudio-revision"), DiarModelsRevision)
 }
 
 // CleanModelsDir is where scripts/fetch-models.sh --clean-only writes the voice-cleanup set: mossformer2-se-48k/ inside it.
@@ -554,8 +584,10 @@ func loadVoxCPM2(c *Config, get func(string) string, engineDir string) error {
 // loadNotes reads the meeting-notes engine keys. Its port must collide with
 // no other listener.
 func loadNotes(c *Config, get func(string) string, engineDir string) error {
+	c.NotesPackagedBin = filepath.Join(engineDir, "ox-llm")
+	c.NotesMLXPackDir = filepath.Join(c.Home, "engine-packs", "notes-mlx")
 	if c.NotesBin = get("OX_SAY_NOTES_BIN"); c.NotesBin == "" {
-		c.NotesBin = filepath.Join(engineDir, "ox-llm")
+		c.NotesBin = c.NotesPackagedBin
 	}
 	if c.NotesModel = get("OX_SAY_NOTES_MODEL"); c.NotesModel == "" {
 		c.NotesModel = filepath.Join(c.Home, "models", NotesModelFile)
@@ -594,32 +626,67 @@ func loadNotes(c *Config, get func(string) string, engineDir string) error {
 
 // Codes for why the notes engine is unavailable. engine_missing: this install
 // has no ox-llm (update ox-say); model_missing: the download adds it;
-// unsupported: this Mac has too little memory; port_blocked: the default
-// notes port collides with another listener (set OX_SAY_NOTES_PORT).
+// unsupported: this Mac has too little memory; unsupported_os: the macOS
+// version is below the model engine's floor; unsupported_engine: the resolved
+// model's engine cannot run on this architecture any more; port_blocked: the
+// default notes port collides with another listener (set OX_SAY_NOTES_PORT).
 const (
-	NotesReasonEngineMissing = "engine_missing"
-	NotesReasonModelMissing  = "model_missing"
-	NotesReasonUnsupported   = "unsupported"
-	NotesReasonPortBlocked   = "port_blocked"
+	NotesReasonEngineMissing     = "engine_missing"
+	NotesReasonModelMissing      = "model_missing"
+	NotesReasonUnsupported       = "unsupported"
+	NotesReasonUnsupportedOS     = "unsupported_os"
+	NotesReasonUnsupportedEngine = "unsupported_engine"
+	NotesReasonPortBlocked       = "port_blocked"
 )
 
 // NotesBlock reports why the notes engine cannot run, as a code for a program
 // and a sentence for a person; both are "" when it can. The resolved model's
-// own memory floor gates it (a 16 GB Mac runs the 4B but not the 27B). Files
-// are stat'ed per call, so a model downloaded later works without a restart.
+// engine and memory floors gate it (a 16 GB Mac runs the 4B but not the 27B).
+// Files are stat'ed per call, so a model downloaded later works without a
+// restart.
 func (c *Config) NotesBlock(res NotesResolution) (code, reason string) {
-	if res.Entry != nil && c.HostMemoryBytes != 0 && c.HostMemoryBytes < uint64(res.Entry.MinMemoryGB)*bytesPerGB {
-		return NotesReasonUnsupported, fmt.Sprintf("%s needs at least %d GB of memory; this Mac has %d GB.",
-			res.Entry.Name, res.Entry.MinMemoryGB, c.HostMemoryBytes/bytesPerGB)
+	host := res.Host
+	if host.HostMem == 0 && host.Arch == "" && host.MacOSMajor == 0 && !host.Transition {
+		host = c.NotesHost()
 	}
-	if res.Entry == nil && c.HostMemoryBytes != 0 && c.HostMemoryBytes < NotesMinMemoryGB*bytesPerGB {
+	engineName := NotesEngineOf(res)
+	entryArch := ""
+	minMacOS := 0
+	if res.Entry != nil {
+		entryArch = res.Entry.Arch
+		minMacOS = notesEntryMinMacOS(res.Entry)
+	} else if engineName == NotesEngineMLX {
+		minMacOS = notesMLXMinMacOS
+	}
+	if engineName != "" && !notesEngineArchSupported(engineName, entryArch, host) {
+		if engineName == NotesEngineLlamaCpp {
+			return NotesReasonUnsupportedEngine, "This notes model uses llama.cpp, which ox-say no longer runs on Apple Silicon. Choose an MLX notes model."
+		}
+		return NotesReasonUnsupportedEngine, "This notes model needs Apple Silicon; this Mac cannot run MLX notes."
+	}
+	if engineName != "" && !notesOSCompatible(minMacOS, host) {
+		if host.MacOSMajor != 0 {
+			return NotesReasonUnsupportedOS, fmt.Sprintf("Meeting notes need macOS %d or later on Apple Silicon; this Mac runs macOS %d.", minMacOS, host.MacOSMajor)
+		}
+		return NotesReasonUnsupportedOS, fmt.Sprintf("Meeting notes need macOS %d or later on Apple Silicon.", minMacOS)
+	}
+	if res.Entry != nil && host.HostMem != 0 && host.HostMem < uint64(res.Entry.MinMemoryGB)*bytesPerGB {
+		return NotesReasonUnsupported, fmt.Sprintf("%s needs at least %d GB of memory; this Mac has %d GB.",
+			res.Entry.Name, res.Entry.MinMemoryGB, host.HostMem/bytesPerGB)
+	}
+	if res.Entry == nil && host.HostMem != 0 && host.HostMem < NotesMinMemoryGB*bytesPerGB {
 		return NotesReasonUnsupported, fmt.Sprintf("Meeting notes need at least %d GB of memory; this Mac has %d GB.",
-			NotesMinMemoryGB, c.HostMemoryBytes/bytesPerGB)
+			NotesMinMemoryGB, host.HostMem/bytesPerGB)
 	}
 	if c.NotesPortBlocked {
 		return NotesReasonPortBlocked, fmt.Sprintf("The notes port %d is taken by another ox-say listener; set OX_SAY_NOTES_PORT to a free port.", c.NotesPort)
 	}
-	if !isRegularFile(c.NotesBin) {
+	if engineName == NotesEngineMLX {
+		// The MLX server runs from its own pack, which comes with the first MLX model: ox-llm plays no part.
+		if !isRegularFile(c.NotesMLXPython()) {
+			return NotesReasonEngineMissing, "The notes engine for this Mac is not installed yet; it downloads with the notes model."
+		}
+	} else if !isRegularFile(c.NotesBin) {
 		return NotesReasonEngineMissing, "This ox-say install has no notes engine. Update ox-say."
 	}
 	if !res.Installed {

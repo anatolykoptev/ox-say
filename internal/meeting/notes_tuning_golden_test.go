@@ -103,8 +103,8 @@ func goldenReply(kind string, n int, body []byte) (string, int) {
 	return "One merged summary.", 0
 }
 
-// With the zero NotesTuning the requests of a whole run are byte-identical to the ones main sent before the
-// tuning options existed (testdata/notes_default_requests.golden, recorded from that code).
+// The default pipeline's request bytes are pinned for a whole run (zero NotesTuning included), so a prompt or
+// schema change is deliberate and reviewed as a request diff.
 func TestDefaultTuningSendsTheSameRequestBytesAsBefore(t *testing.T) {
 	rs := newRecordingServer(t, goldenReply)
 	c := Composer{Chat: HTTPChat{BaseURL: rs.URL, Client: rs.Client()}}
@@ -131,5 +131,56 @@ func TestDefaultTuningSendsTheSameRequestBytesAsBefore(t *testing.T) {
 	}
 	if len(rs.bodies) < 5 {
 		t.Fatalf("only %d requests: the fixture no longer reaches the reduce and merge calls", len(rs.bodies))
+	}
+}
+
+// The map arrays are capped in the schema the server receives, not only in chunkSchema's Go value.
+// Mutation: notes.go chunkSchema, delete one of the three maxItems keys -> RED.
+func TestChunkSchemaCapsTheMapArraysOnTheWire(t *testing.T) {
+	rs := newRecordingServer(t, goldenReply)
+	c := Composer{Chat: HTTPChat{BaseURL: rs.URL, Client: rs.Client()}}
+	if _, err := c.Compose(context.Background(), goldenTranscript(), Labels{Me: "Me", Them: "Speaker"}, "en"); err != nil {
+		t.Fatal(err)
+	}
+	var chunk string
+	for _, body := range rs.bodies {
+		if kindOf([]byte(body)) == "chunk" {
+			chunk = body
+			break
+		}
+	}
+	if chunk == "" {
+		t.Fatalf("no map-step request in %d recorded requests", len(rs.bodies))
+	}
+	var wire struct {
+		ResponseFormat struct {
+			JSONSchema struct {
+				Schema struct {
+					Properties map[string]struct {
+						MaxItems int `json:"maxItems"`
+					} `json:"properties"`
+				} `json:"schema"`
+			} `json:"json_schema"`
+		} `json:"response_format"`
+	}
+	if err := json.Unmarshal([]byte(chunk), &wire); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		want int
+	}{
+		{"points", maxChunkPoints},
+		{"action_items", maxChunkActionItems},
+		{"numbers", maxChunkNumbers},
+	} {
+		prop, ok := wire.ResponseFormat.JSONSchema.Schema.Properties[tc.name]
+		if !ok {
+			t.Errorf("the wire schema has no %s array", tc.name)
+			continue
+		}
+		if got := prop.MaxItems; got != tc.want {
+			t.Errorf("%s maxItems on the wire = %d, want %d", tc.name, got, tc.want)
+		}
 	}
 }

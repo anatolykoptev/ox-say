@@ -50,6 +50,7 @@ check_patched() {
 # with these (internal/daemon/meetings.go notesServerArgs); a llama.cpp bump that renames one would
 # make every notes run fail at spawn. The help text is captured whole: under pipefail `| grep -q` can
 # SIGPIPE the writer and fail a pass. The exit status is ignored (usage may exit nonzero), the text is not.
+# Each flag is matched as a whole token (see below), for every caller: ox-llm's flags had the same prefix hole.
 check_help_flags() {
     local bin=$1 help flag
     shift
@@ -58,14 +59,15 @@ check_help_flags() {
         echo "engine/lib-check.sh: $bin --help printed nothing (it did not run, or is not the server); cannot check its flags" >&2
         return 1
     fi
+    # A whole option token, not a substring: `--port-range` must not satisfy `--port`. A token is bounded by
+    # anything that cannot continue an option name (space, comma, `=`, `<`, `[`, `|`, a line end).
+    local re
     for flag in "$@"; do
-        case $help in
-            *"$flag"*) ;;
-            *)
-                echo "engine/lib-check.sh: $bin no longer has $flag; the daemon would fail to start it" >&2
-                return 1
-                ;;
-        esac
+        re="(^|[^A-Za-z0-9_-])${flag}([^A-Za-z0-9_-]|\$)"
+        if ! [[ $help =~ $re ]]; then
+            echo "engine/lib-check.sh: $bin no longer has $flag; the daemon would fail to start it" >&2
+            return 1
+        fi
     done
 }
 

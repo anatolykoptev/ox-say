@@ -89,6 +89,9 @@ func (d *Daemon) notesModelTrial(ctx context.Context, path string) notesModelTri
 		out.status = status
 		return out
 	}
+	if st, err := os.Stat(path); err == nil && st.IsDir() {
+		return d.notesMLXDirVerdict(path)
+	}
 	meta, err := ggufReadMeta(path)
 	if err != nil {
 		d.log.Warn("own notes model refused at the metadata check", slog.String("reason", err.Error()))

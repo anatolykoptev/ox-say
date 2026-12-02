@@ -289,7 +289,7 @@ func TestGleanDedupKeepsExactlyTheListedItems(t *testing.T) {
 		case 1:
 			return string(rawGlean), nil
 		case 2:
-			return `{"keep":[2,4,6,0,99]}`, nil
+			return `{"keep":[2,4,6]}`, nil
 		}
 		return "", fmt.Errorf("unexpected request %d", i)
 	}}
@@ -598,12 +598,199 @@ func TestMaxItemsCapsTheNamedMapArrays(t *testing.T) {
 	}
 	caps := map[string]int{"points": 45, "action_items": 12}
 	props := (Composer{Tuning: NotesTuning{MaxItems: caps}}).mapSchema()["properties"].(map[string]any)
-	for _, name := range []string{"points", "action_items", "numbers"} {
-		got := props[name].(map[string]any)["maxItems"]
-		if want, ok := caps[name]; ok && got != want {
-			t.Errorf("%s: maxItems = %v, want %d", name, got, want)
-		} else if !ok && got != nil {
-			t.Errorf("%s: maxItems = %v, want none", name, got)
+	for name, def := range map[string]int{"points": maxChunkPoints, "action_items": maxChunkActionItems, "numbers": maxChunkNumbers} {
+		want := def // a field not named keeps the production cap
+		if n, ok := caps[name]; ok {
+			want = n
 		}
+		if got := props[name].(map[string]any)["maxItems"]; got != want {
+			t.Errorf("%s: maxItems = %v, want %d", name, got, want)
+		}
+	}
+}
+
+// glean + dedup + details helpers: a chat that answers the chunk, the glean and (when asked) the dedup call.
+func gleanChat(t *testing.T, first, glean chunkAnswer, dedup string) *tuneChat {
+	t.Helper()
+	rawFirst, _ := json.Marshal(first)
+	rawGlean, _ := json.Marshal(glean)
+	return &tuneChat{fn: func(i int, r Request) (string, error) {
+		switch i {
+		case 0:
+			return string(rawFirst), nil
+		case 1:
+			return string(rawGlean), nil
+		case 2:
+			return dedup, nil
+		}
+		return "", fmt.Errorf("unexpected request %d", i)
+	}}
+}
+
+var detailsFirst = chunkAnswer{Summary: "S", Points: []Point{{Text: "Budget is open", Status: statusOpen}},
+	ActionItems: []modelAction{{What: "Send the deck", OwnerEvidence: evUnstated}}, Numbers: []string{"10 seats"}}
+
+var detailsGlean = chunkAnswer{Summary: "ignored", Points: []Point{
+	{Text: "Venue is booked for May", Status: statusOpen},
+	{Text: "budget is OPEN.", Status: statusOpen}, // restates a main-section point
+}, ActionItems: []modelAction{
+	{What: "Prepare the invoice", When: "Friday", OwnerEvidence: evUnstated},
+	{What: "send the deck!", OwnerEvidence: evUnstated}, // restates a main-section task
+}, Numbers: []string{"12 seats", "10  Seats"}}
+
+// GleanDetails: the first answer alone builds the main sections, the glean items land in Notes.Details, one line
+// each, and an item a main section already holds is dropped.
+// Mutation: notes_tuning.go glean, return first.withMore(more) for GleanDetails too -> RED.
+func TestGleanDetailsKeepsTheMainSectionsAndFillsDetails(t *testing.T) {
+	text := turnsTranscript(5)
+	base, err := Composer{Chat: gleanChat(t, detailsFirst, detailsGlean, ""), Tuning: NotesTuning{GleanPasses: 0}}.Compose(context.Background(), text, Labels{}, "ru")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := Composer{Chat: gleanChat(t, detailsFirst, detailsGlean, ""), Tuning: NotesTuning{GleanPasses: 1, GleanDetails: true}}.Compose(context.Background(), text, Labels{}, "ru")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base.Details != nil {
+		t.Fatalf("without GleanDetails the notes have Details = %q", base.Details)
+	}
+	if !reflect.DeepEqual(n.Decisions, base.Decisions) || !reflect.DeepEqual(n.OpenQuestions, base.OpenQuestions) ||
+		!reflect.DeepEqual(n.ActionItems, base.ActionItems) || !reflect.DeepEqual(n.Numbers, base.Numbers) || n.Summary != base.Summary {
+		t.Fatalf("main sections changed under GleanDetails:\n got %+v\nwant %+v", n.ChunkNotes, base.ChunkNotes)
+	}
+	want := []string{
+		"Venue is booked for May",
+		"Prepare the invoice — не указано — Friday",
+		"12 seats",
+	}
+	if !reflect.DeepEqual(n.Details, want) {
+		t.Fatalf("Details = %q, want %q", n.Details, want)
+	}
+}
+
+// The same glean line from two chunks is one Details line (the fuzzy rule), and it is dropped when a main section
+// of another chunk holds it.
+// Mutation: notes_tuning.go mergeDetails, drop the anySamePoint(key, keys) test -> RED.
+func TestGleanDetailsDedupesAcrossChunksAndAgainstMainSections(t *testing.T) {
+	glean := chunkAnswer{Points: []Point{{Text: "Venue is booked for May", Status: statusOpen}, {Text: "Hiring plan needs a review", Status: statusOpen}}}
+	rawGlean, _ := json.Marshal(glean)
+	f := &tuneChat{fn: func(i int, r Request) (string, error) {
+		switch {
+		case r.Then != "":
+			return string(rawGlean), nil
+		case strings.Contains(r.User, "part 1 of"):
+			return openPointsAnswer("Budget approval is pending"), nil
+		case strings.Contains(r.User, "part 2 of"):
+			return openPointsAnswer("Hiring plan needs a review"), nil
+		}
+		return "merged", nil
+	}}
+	n, err := Composer{Chat: f, Tuning: NotesTuning{GleanPasses: 1, GleanDetails: true}}.Compose(context.Background(), twoChunkText(), Labels{}, "en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(n.OpenQuestions, "|"); got != "Budget approval is pending|Hiring plan needs a review" {
+		t.Fatalf("main points = %q, want one per chunk", got)
+	}
+	if got := strings.Join(n.Details, "|"); got != "Venue is booked for May" {
+		t.Fatalf("Details = %q, want the repeated line once and the main-section duplicate gone", got)
+	}
+}
+
+// Details render as the last section, titled in the notes language, and an empty list renders no section.
+// Mutation: notes_render.go headings, change the ru details title -> RED.
+func TestDetailsRenderUnderALocalisedLastTitle(t *testing.T) {
+	n := Notes{ChunkNotes: ChunkNotes{Summary: "S", Numbers: []string{"1 day"},
+		Details: []string{"Venue is booked for May", "Prepare the invoice — не указано — Friday"}}}
+	ru := NotesMarkdown(Manifest{}, n, "ru")
+	en := NotesMarkdown(Manifest{}, n, "en")
+	wantTail := "\n## Подробности\n\n- Venue is booked for May\n- Prepare the invoice — не указано — Friday\n"
+	if !strings.HasSuffix(ru, wantTail) || !strings.Contains(ru, "## Ключевые цифры и даты\n\n- 1 day\n"+wantTail) {
+		t.Fatalf("ru notes_md does not end with the Details section after the numbers:\n%s", ru)
+	}
+	if !strings.HasSuffix(en, "\n## Details\n\n- Venue is booked for May\n- Prepare the invoice — не указано — Friday\n") {
+		t.Fatalf("en notes_md:\n%s", en)
+	}
+	n.Details = nil
+	if got := NotesMarkdown(Manifest{}, n, "ru"); strings.Contains(got, "Подробности") {
+		t.Fatalf("empty Details rendered a section:\n%s", got)
+	}
+	t.Logf("rendered ru notes_md:\n%s", NotesMarkdown(Manifest{}, Notes{ChunkNotes: ChunkNotes{Summary: "Обсудили площадку.",
+		OpenQuestions: []string{"Кто платит за зал?"}, Numbers: []string{"3 дня"},
+		Details: []string{"Зал забронирован на май", "Подготовить счёт — не указано — пятница"}}}, "ru"))
+}
+
+// A keep list that is not exactly unique indices in 1..m cannot name the items to keep: every glean item stays and
+// the record says fallback. The call also has room for a long list.
+// Mutation: notes_tuning.go parseGleanDedupAnswer, delete the n < 1 || n > m test -> RED.
+func TestGleanDedupMalformedKeepListKeepsEveryGleanItem(t *testing.T) {
+	// 4 glean items: 2 points, 1 task, 1 number.
+	glean := chunkAnswer{Points: []Point{{Text: "G1 alpha", Status: statusOpen}, {Text: "G2 beta", Status: statusOpen}},
+		ActionItems: []modelAction{{What: "G3 gamma", OwnerEvidence: evUnstated}}, Numbers: []string{"G4 delta"}}
+	for name, keep := range map[string]string{
+		"negative":     `{"keep":[-1,-2,-3,-4]}`,
+		"zero":         `{"keep":[0,1,2,3]}`,
+		"above m":      `{"keep":[1,5]}`,
+		"duplicate":    `{"keep":[2,2]}`,
+		"one past m":   `{"keep":[1,2,3,4,5]}`,
+		"mixed sign":   `{"keep":[1,-4]}`,
+		"zero-indexed": `{"keep":[0,1,2,3,4]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := gleanChat(t, detailsFirst, glean, keep)
+			var records []GleanDedupRecord
+			n, err := Composer{Chat: f, Tuning: NotesTuning{GleanPasses: 1, GleanDedup: true},
+				GleanDedupReport: func(r GleanDedupRecord) { records = append(records, r) }}.Compose(context.Background(), turnsTranscript(5), Labels{}, "en")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(n.OpenQuestions, "|"); got != "Budget is open|G1 alpha|G2 beta" {
+				t.Fatalf("points = %q, want every glean point kept", got)
+			}
+			if len(n.ActionItems) != 2 || len(n.Numbers) != 2 {
+				t.Fatalf("tasks %d numbers %d, want the glean task and number kept", len(n.ActionItems), len(n.Numbers))
+			}
+			if len(records) != 1 || !records[0].Fallback || !reflect.DeepEqual(records[0].Kept, []int{1, 2, 3, 4}) {
+				t.Fatalf("dedup records = %+v, want a fallback keeping all four", records)
+			}
+			if got := f.reqs[2].MaxTokens; got != 4096 {
+				t.Fatalf("dedup MaxTokens = %d, want 4096", got)
+			}
+		})
+	}
+}
+
+func schemaCaps(t *testing.T, s map[string]any) map[string]int {
+	t.Helper()
+	out := map[string]int{}
+	for name, p := range s["properties"].(map[string]any) {
+		if n, ok := p.(map[string]any)["maxItems"].(int); ok {
+			out[name] = n
+		}
+	}
+	return out
+}
+
+// GleanMaxItems caps the glean call's arrays only; the map call keeps the production caps, and without the option
+// the glean call sends the map schema.
+// Mutation: notes_tuning.go glean, drop the req.Schema = c.gleanSchema() line -> RED.
+func TestGleanMaxItemsCapsTheGleanSchemaOnly(t *testing.T) {
+	run := func(tun NotesTuning) (mapSchema, gleanSchema map[string]any) {
+		f := gleanChat(t, detailsFirst, chunkAnswer{}, "")
+		if _, err := (Composer{Chat: f, Tuning: tun}).Compose(context.Background(), turnsTranscript(5), Labels{}, "en"); err != nil {
+			t.Fatal(err)
+		}
+		return f.reqs[0].Schema, f.reqs[1].Schema
+	}
+	m, g := run(NotesTuning{GleanPasses: 1, GleanMaxItems: map[string]int{"points": 83, "action_items": 12, "numbers": 82}})
+	if got, want := schemaCaps(t, m), (map[string]int{"points": 45, "action_items": 12, "numbers": 63}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("map schema caps = %v, want %v", got, want)
+	}
+	if got, want := schemaCaps(t, g), (map[string]int{"points": 83, "action_items": 12, "numbers": 82}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("glean schema caps = %v, want %v", got, want)
+	}
+	m, g = run(NotesTuning{GleanPasses: 1})
+	if !reflect.DeepEqual(m, g) {
+		t.Fatalf("without GleanMaxItems the glean schema differs from the map schema:\n%v\n%v", g, m)
 	}
 }

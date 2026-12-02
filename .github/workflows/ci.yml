@@ -109,11 +109,12 @@ jobs:
       - name: swiftpm resolve helper test
         run: bash scripts/test-swiftpm-resolve.sh
 
-      # engine/lib-check.sh (build guards) against fake lipo/otool, and the
-      # release-tag check on throwaway git repos; need bash, git and jq.
+      # engine/lib-check.sh (build guards) against fake lipo/otool, the MLX pack check's patch-manifest
+      # fixture, and the release-tag check on throwaway git repos; need bash, git and jq.
       - name: engine check and release tag tests
         run: |
           bash scripts/test-engine-checks.sh
+          bash scripts/test-mlx-pack-check.sh
           bash scripts/test-check-release-tag.sh
 
   # The dictation app is Swift and AppKit, so it needs a macOS runner — one
@@ -326,3 +327,63 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         run: system_profiler SPDisplaysDataType | head -30
+
+  # The notes MLX pack (engine/mlx): a pull request that touches it builds the macos15 variant and runs the pack's
+  # check, so a lock, pin or script change (or a change to engine/pins.env or engine/lib-check.sh, which the scripts use) fails here and not in the manual notes-mlx-pack workflow. The macos26
+  # variant differs only by the mlx wheel tag and is built by that workflow. No path filter on the trigger (see
+  # release.yml): the job decides, so a PR that leaves engine/mlx alone costs one checkout, not a macOS build.
+  mlx-pack:
+    needs: gate
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The change set is the PR's own commits (base SHA of the event, not a moving branch name), computed by a
+      # command that must succeed: a failed diff fails the job, it never reads as "nothing changed". The inputs are
+      # engine/mlx/ and what its scripts source or read outside it: engine/pins.env and engine/lib-check.sh, plus this workflow (the job's own steps).
+      - name: Changed under engine/mlx?
+        id: changed
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
+          # A here-string, not a pipe: with pipefail, grep -q exiting early would SIGPIPE the producer and turn a match
+          # into a failed condition.
+          if grep -Eq '^(engine/mlx/|engine/pins\.env$|engine/lib-check\.sh$|\.github/workflows/ci\.yml$)' <<< "$files"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: uv
+        if: steps.changed.outputs.run == 'true'
+        run: engine/mlx/install-uv.sh "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
+
+      - name: Build the git-dependency wheels
+        if: steps.changed.outputs.run == 'true'
+        run: engine/mlx/build-wheels.sh "$RUNNER_TEMP/wheels-work" "$RUNNER_TEMP/wheels"
+
+      # The wheels must be reproducible: gitwheels.lock is pinned in the repo, so a build that differs from the
+      # last one fails every later pack build. A second build in another directory must give the same lock.
+      - name: The wheels build reproducibly
+        if: steps.changed.outputs.run == 'true'
+        run: |
+          engine/mlx/build-wheels.sh "$RUNNER_TEMP/wheels-work2" "$RUNNER_TEMP/wheels2" > /dev/null
+          diff "$RUNNER_TEMP/wheels/gitwheels.lock" "$RUNNER_TEMP/wheels2/gitwheels.lock"
+
+      - name: Build the macos15 pack
+        if: steps.changed.outputs.run == 'true'
+        env:
+          OX_MLX_WHEELS: ${{ runner.temp }}/wheels
+        run: engine/mlx/build.sh "$RUNNER_TEMP/work" "$RUNNER_TEMP/out" macos15
+
+      - name: Check the pack
+        if: steps.changed.outputs.run == 'true'
+        run: engine/mlx/check.sh "$RUNNER_TEMP/out/notes-mlx-macos15.tar.gz" macos15

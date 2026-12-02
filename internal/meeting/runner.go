@@ -94,6 +94,9 @@ type Deps struct {
 	// Correct returns the user's glossary as a text fixer for one transcript and
 	// the ids of the pairs in it, loaded once per meeting. Nil: none.
 	Correct func() (fix func(string) string, ids []string)
+	// NotesMemoryWait is told true when a notes chunk starts waiting for the notes server's memory (another app
+	// holds the Mac's RAM) and false when that wait ends; the daemon shows the wait in /status. Nil: nobody told.
+	NotesMemoryWait func(waiting bool)
 }
 
 // Runner takes finished meetings through transcription and notes, one at a
@@ -1204,7 +1207,22 @@ func (r *Runner) compose(ctx context.Context, sl *stageLog, text string, l Label
 	if r.Before == nil {
 		before = nil
 	}
-	return Composer{Chat: r.Chat, Before: before, Log: r.Log}.Compose(ctx, text, l, lang)
+	return Composer{Chat: r.Chat, Before: before, Log: r.Log, Sleep: r.Sleep, OnMemoryWait: r.memoryWait(sl)}.Compose(ctx, text, l, lang)
+}
+
+// memoryWait is the Composer's OnMemoryWait: the daemon's hook plus a stage-log wait line for the wait.
+func (r *Runner) memoryWait(sl *stageLog) func(bool) {
+	var since time.Time
+	return func(waiting bool) {
+		if waiting {
+			since = time.Now()
+		} else {
+			sl.waited(waitMemory, time.Since(since))
+		}
+		if r.NotesMemoryWait != nil {
+			r.NotesMemoryWait(waiting)
+		}
+	}
 }
 
 func (r *Runner) writeNotes(id, dir, md string, n *Notes) error {

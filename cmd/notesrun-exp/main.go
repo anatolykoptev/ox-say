@@ -179,12 +179,14 @@ func main() {
 	overlapTurns := flag.Int("overlap-turns", 0, "NotesTuning.OverlapTurns: last N turns of the previous chunk sent as context only")
 	glean := flag.Int("glean", 0, "NotesTuning.GleanPasses: 1 sends one more call per chunk for what the answer missed")
 	gleanDedup := flag.Bool("glean-dedup", false, "NotesTuning.GleanDedup: ask the model which glean items are new and drop the rest (needs -glean)")
+	gleanDetails := flag.Bool("glean-details", false, "NotesTuning.GleanDetails: glean items go to a Details section, not the main sections (needs -glean)")
+	gleanMaxItems := flag.String("glean-max-items", "", "NotesTuning.GleanMaxItems: per-field caps of the glean call's json_schema arrays only, e.g. points=83,action_items=12,numbers=82")
 	handover := flag.Bool("handover-names", false, "NotesTuning.HandoverNames: name a speaker by the name they were given the floor with")
 	summarySchema := flag.Bool("summary-schema", false, "NotesTuning.SummarySchema: send the summary merge with a {\"summary\"} json_schema")
 	maxItems := flag.String("max-items", "", "NotesTuning.MaxItems: per-field caps of the map step's json_schema arrays, e.g. points=45,action_items=12,numbers=63")
 	apiModel := flag.String("api-model", "", "the \"model\" field sent with every request (oMLX needs one; llama-server does not); -model is only the result label")
 	flag.Parse()
-	tuning := meeting.NotesTuning{ChunkChars: *chunkChars, OverlapTurns: *overlapTurns, GleanPasses: *glean, GleanDedup: *gleanDedup, HandoverNames: *handover, SummarySchema: *summarySchema, MaxItems: parseCaps(*maxItems)}
+	tuning := meeting.NotesTuning{ChunkChars: *chunkChars, OverlapTurns: *overlapTurns, GleanPasses: *glean, GleanDedup: *gleanDedup, GleanDetails: *gleanDetails, GleanMaxItems: parseCaps("glean-max-items", *gleanMaxItems), HandoverNames: *handover, SummarySchema: *summarySchema, MaxItems: parseCaps("max-items", *maxItems)}
 	raw, err := os.ReadFile(*in)
 	must(err)
 	var m meetingIn
@@ -259,8 +261,8 @@ func must(err error) {
 	}
 }
 
-// parseCaps reads "field=N,field=N" into NotesTuning.MaxItems.
-func parseCaps(s string) map[string]int {
+// parseCaps reads "field=N,field=N" into a per-field cap map (NotesTuning.MaxItems or GleanMaxItems).
+func parseCaps(flagName, s string) map[string]int {
 	if s == "" {
 		return nil
 	}
@@ -269,7 +271,7 @@ func parseCaps(s string) map[string]int {
 		k, v, ok := strings.Cut(kv, "=")
 		n, err := strconv.Atoi(v)
 		if !ok || err != nil || n <= 0 {
-			fmt.Fprintf(os.Stderr, "-max-items: %q is not field=N\n", kv)
+			fmt.Fprintf(os.Stderr, "-%s: %q is not field=N\n", flagName, kv)
 			os.Exit(2)
 		}
 		m[k] = n

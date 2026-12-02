@@ -9,6 +9,7 @@
 #     (an empty list of libraries would pass)
 #   * engine/lib-check.sh: make check_patched always `return 0` — "binary without the marker" fails
 #   * engine/lib-check.sh: drop the empty-help test in check_help_flags — "empty --help" cases fail
+#   * engine/lib-check.sh: match check_help_flags flags as substrings again — "--port-range does not satisfy --port" fails
 #   * engine/build.sh: delete one `check_patched "$out/<engine>"` call — the wiring check for it fails
 #   * engine/lib-check.sh: reword OXS_METALLIB_PATCH_MARKER — "patch file carries the marker" fails for all three
 #   * engine/stt/ox-stt.cpp or engine/patches/qwentts/0002-*.patch: delete the 405's set_header("Allow", …) or drop a
@@ -113,6 +114,19 @@ check "check_help_flags: nonzero exit with the text is fine" "$rc" 0
 rc=0; check_help_flags "$tmp/absent" --host >"$tmp/o" 2>&1 || rc=$?
 [ "$rc" = 0 ] || rc=1
 check "check_help_flags: binary that cannot run fails" "$rc" 1
+
+# A flag is a whole option token: a longer option with the same prefix, or a flag that only appears inside another
+# word, does not satisfy it.
+fakebin help-prefix 'echo "  --port-range A-B   ports"; echo "  --host-name H"'
+rc=0; check_help_flags "$tmp/help-prefix" --port >"$tmp/o" 2>&1 || rc=$?
+[ "$rc" = 0 ] || rc=1
+check "check_help_flags: --port-range does not satisfy --port" "$rc" 1
+fakebin help-forms 'echo "  -c,    --ctx-size N"; echo "  --port=PORT"; echo "  [--host|--bind] <h>"; echo "  --no-warmup"'
+rc=0; check_help_flags "$tmp/help-forms" --ctx-size --port --host --no-warmup >/dev/null 2>&1 || rc=$?
+check "check_help_flags: flags in the usual help layouts are found" "$rc" 0
+rc=0; check_help_flags "$tmp/help-forms" --warmup >/dev/null 2>&1 || rc=$?
+[ "$rc" = 0 ] || rc=1
+check "check_help_flags: --warmup is not found inside --no-warmup" "$rc" 1
 
 # engine/build.sh uses the library and runs the patch check on every engine it builds.
 n=$(grep -cE '^\. "\$here/lib-check.sh"' "$root/engine/build.sh" || true)

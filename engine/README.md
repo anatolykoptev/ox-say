@@ -77,15 +77,21 @@ echo, ERLE assertions) and needs the built binary.
 ## ox-diar (speaker diarization)
 
 A one-shot CLI that tells the voices of one recording apart: `ox-diar <pcm16k-mono-s16le> <out.json> --models DIR`,
-where the input is a meeting's raw channel file (the format of `them.pcm`) and DIR holds the model set
-`scripts/fetch-models.sh --diar-only` lays out (`nemotron-3-diarization/`). A `speaker-diarization/` folder next to it, left by a release
-that had the pyannote engine, is not read.
+where the input is a meeting's raw channel file (the format of `them.pcm`) and DIR holds the two model sets
+`scripts/fetch-models.sh --diar-only` lays out: `nemotron-3-diarization/` (who speaks when) and `speaker-diarization/`
+(pyannote community-1's WeSpeaker embedding model, 22 MB, CC-BY-4.0; only its embedding and FBank models run). Both are
+required (exit 3 without either).
 It is a Swift package (`engine/diar`) on FluidAudio 0.18.0 (pinned with `exact:` and a committed `Package.resolved`).
 The model is Nemotron 3 Diarization (fast128) on Core ML: `.cpuAndNeuralEngine` on Apple Silicon, so the GPU
 stays free for Parakeet (`probe_gpu.sh` proves it; `OX_DIAR_COMPUTE_UNITS=cpuOnly` can lower the units, for a machine
 without a Neural Engine such as the CI runner, and never raises them). Its probabilities become an exclusive timeline,
-and same-voice segments less than 1.5 s apart are merged. Nemotron uses no speaker embeddings, so the answer carries an
-empty `embedding` per speaker. The recording is mapped read-only and fed in 30 s chunks, so memory stays flat with the
+and same-voice segments less than 1.5 s apart are merged. Nemotron has 8 output slots, so on a meeting of more than 8
+people a slot is shared; when all 8 slots are in use (each holds at least 2 s and 3 % of the meeting's speech), the speaker-embedding step (`OxDiarCore/SlotSplit.swift` over our package [swift-slot-recluster](https://github.com/anatolykoptev/swift-slot-recluster), the rules of
+eDIAR, arXiv 2611.18529, Apache-2.0) embeds the timeline's segments and splits each slot by spherical k-means into the
+voices it holds, and every speaker of the answer carries its centroid `embedding` (the voiceprint `Decide`'s cosine join
+reads). A meeting that fits the slots is never split, but two slots whose voiceprints match (cosine 0.7 or more) are still
+merged into one voice, on every meeting. If the embedding step fails, the answer keeps Nemotron's own labels with no
+embeddings (`timing_s.split_skipped`). The recording is mapped read-only and fed in 30 s chunks, so memory stays flat with the
 length of the call (about 100 MB at 6 hours) and a call of up to 6 hours is accepted. The first run on a Mac, and the
 first after a macOS update, compiles the model for the Neural Engine (tens of seconds; the cache is
 `~/Library/Caches/ox-diar`), which the daemon's 5 minute floor on one run covers. `--engine nemotron` is
@@ -98,7 +104,7 @@ exits 5 on macOS older than 15, where Apple's BNNS bug can crash a prediction (F
 silence (empty lists), 2 usage, 3 models, 4 input missing or empty.
 
 The answer is `{version, duration_s, speakers:[{id, speech_s, embedding[256]}], segments:[{s, e, spk}], timing_s}`: the
-exclusive timeline, ids 0..n-1 by descending speech (`embedding` is empty: Nemotron has none).
+exclusive timeline, ids 0..n-1 by descending speech (`embedding` is the speaker's centroid voiceprint from the slot split).
 The daemon reads it once, inside the meeting's `work/`, and nothing of it reaches the meeting directory. Building it
 needs Xcode 26 (Swift 6.2) and the engine only runs on macOS 15 or later, so `engine/build.sh` builds it when asked or
 able (`engine/want-diar.sh`). `test_cli.py` pins the contract and runs in CI, `swift test` the
@@ -129,6 +135,107 @@ llama-server no longer lists those flags. The model is not part of the package:
 `scripts/fetch-models.sh --notes <file> <sha256> <url>` downloads the resolved
 catalog entry (Qwen3.5-9B by default, the 4B as the lighter fallback) on first
 use.
+
+## mlx/ (the notes MLX pack: oMLX in its own CPython)
+
+The Apple Silicon notes engine for MLX models is oMLX run as a headless child server. It ships as a **pack**, a
+tarball of a python-build-standalone CPython with oMLX and its dependencies installed into the interpreter's own
+site-packages, arm64-only and ad-hoc signed. The launcher `bin/omlx` is
+`exec "$here/python/bin/python3" -I -m omlx.cli "$@"`: `-I` ignores `PYTHON*` variables, the user site and the
+working directory, so the tree behaves the same whatever the daemon's environment holds.
+
+The pack is versioned apart from app releases. The workflow `notes-mlx-pack.yml` (dispatch only) publishes
+`notes-mlx-{macos15,macos26}.tar.gz`, the four git-dependency wheels, `gitwheels.lock` and `SHA256SUMS` as one
+release, tag `notes-mlx-omlx-<oMLX version>-r<N>`; a pack bump is a new tag. The build jobs hold a read-only token and
+no credentials; one `publish` job, after both packs pass `check.sh`, puts every asset on a draft release and makes it
+public only when the set is complete. A release or tag that exists is never overwritten (a tag with no release
+counts): the run fails before any build, and the next revision is dispatched. `publish.sh` reserves the tag at the
+built commit, creates a draft through the REST API, uploads every asset by that release's ID, checks the draft by ID
+and publishes by ID, with `make_latest=false` throughout: the app's installer and updater read `releases/latest`,
+which a pack release must never become. It deletes nothing, ever. A failed run leaves its draft and the reserved tag,
+so the next revision is dispatched (dispatches of one revision are serialized by a concurrency group) and a leftover
+draft is removed by hand. The variants differ only in the `mlx` and `mlx-metal` wheels, `macosx_15_0` or `macosx_26_0`
+(`requirements-macos15.lock`, `requirements-macos26.lock`). The macosx_26_0 wheels are built with a deployment target
+of 26.2 (`libmlx.dylib`, `libjaccl.dylib`, `core.so`), so dyld refuses them on 26.0 and 26.1: the daemon must offer
+`macos26` only from macOS 26.2, not from 26.0. The pins (oMLX, CPython, mlx, the git commits, uv) are in `pins.env`
+with their sources.
+
+### Build recipe, and why
+
+The recipe was chosen by trying both candidates on oMLX 0.8.4:
+
+- `uv pip compile --generate-hashes --only-binary :all:` on the oMLX wheel fails at once on the first of its
+  **four** direct git dependencies (`mlx-lm`, `mlx-embeddings`, `mlx-vlm`, `mlx-audio`; the wheel metadata names
+  `mlx-audio` twice, the second time in its optional `audio` extra, which is not installed): a git requirement
+  has no hash and cannot be built under `--only-binary`.
+- oMLX's `packaging/venvstacks.toml` is not a layer we can reuse. It is a template with empty requirement lists;
+  `packaging/build.py` fills them from the `bundle` extra (the audio stack: scipy, librosa, spacy, ...), builds the
+  git dependencies into wheels itself and rewrites the requirements to local `file://` paths, and falls back to
+  sdists for packages with no wheel. Its layers are also separate virtual environments, not the interpreter's own
+  site-packages that `python -I` sees. So it needs the same wheels step, hashes less, and adds weight.
+
+Chosen: build the git dependencies into wheels once, lock everything else by hash.
+
+1. `build-wheels.sh` (the `wheels` job) reads the git dependencies from the oMLX wheel's own metadata, fails when
+   they differ from `pins.env` (a new or moved one is not silently built), builds each at its pinned commit, and
+   writes `gitwheels.lock` (`name==version` and the wheel's sha256). A build backend runs arbitrary code, so the
+   backends (`setuptools`, `setuptools-scm`, `wheel`: `build-requires.in`) come from a hashed, binary-only lock
+   (`build-requires.lock`) into a scratch environment and pip builds with `--no-build-isolation`. The wheels and
+   the lock travel to the pack jobs as a same-run artifact; the lock's sha256 travels separately, as a job output,
+   and each consumer verifies it before installing. Both end up as assets of the pack's tag. They are pure python;
+   a git dependency that compiled fails the stage. A local
+   version (`+g0d4d3d0`, which GitHub rewrites in an asset name) is suppressed with
+   `SETUPTOOLS_SCM_OVERRIDES_FOR_<NAME>`.
+2. `build.sh` (the `pack` job, once per variant) takes those wheels from the artifact and installs with
+   `uv pip install --no-deps --require-hashes --only-binary :all:` from four locks: `requirements.lock` (the PyPI
+   closure of oMLX with its `grammar` extra, generated by `lock.sh`), `gitwheels.lock`, the variant's mlx lock, and
+   a one-line lock for the oMLX wheel built from `pins.env`. Each hash has one home. Once `gitwheels.lock` is
+   committed in `engine/mlx/` (the pin PR after the tag exists), `build.sh` also requires the downloaded copy to be
+   identical to it, so a replaced release asset cannot change the pack. The install is then patched with every
+   `engine/mlx/patches/*.patch` in name order, and `pack-info.txt` records each patch's name and sha256.
+3. Every fat Mach-O (only oMLX's custom kernels are) is `lipo -thin arm64`'d and re-signed ad hoc; any other
+   Mach-O whose signature does not verify is signed too. Never `strip`. Bytecode is compiled with
+   `unchecked-hash` (the tree is immutable once shipped).
+4. Removed because a server never needs them, so the pack fits the size gate: pip and setuptools, tkinter and the
+   Tcl/Tk it loads, IDLE, ensurepip, lib2to3, CPython's own test suite, the `tests` directories the wheels carry
+   (about 35 MB compressed), oMLX's benchmark datasets for its accuracy eval (`omlx/eval/data`, 16 MB compressed;
+   each benchmark loads its file inside its own run method), xgrammar's `.dSYM` debug bundle (a Mach-O that cannot
+   be signed) and the console scripts uv writes (their shebangs hold the build machine's path). Without these the
+   macos15 pack was 413 MiB.
+
+torch is not in the pack. xgrammar declares it, but oMLX never uses its torch paths and ships a stub
+(`omlx/_torch_stub.py`) for exactly this, as its own app does; its dependency pair is pinned in the oMLX wheel
+(`xgrammar==0.2.9`, `apache-tvm-ffi==0.1.11`) and the lock follows the wheel's `grammar` extra.
+
+`mlx` is 0.32.5, the exact pin of oMLX 0.8.4 (CPython 3.11 for the same reason: oMLX builds and tests its own app
+on it and its wheel is cp311). A bump of any pin re-runs `lock.sh` and the whole recipe.
+
+### Checks
+
+`check.sh <tarball> <macos15|macos26>` unpacks the tarball as shipped and fails when: the pack does not carry exactly
+one `variant=` stamp equal to the variant the caller names (the caller, not the pack, says what was built); a Mach-O
+file is not arm64-only; a Mach-O fails `codesign --verify --strict`; a Mach-O's deployment target (major.minor.patch)
+is newer than the variant's floor (15.0 for `macos15`, 26.2 for `macos26`); the compressed size is over 400 MiB;
+the pack-info patch manifest is not exactly `engine/mlx/patches` byte-for-byte, or a patch does not reverse-cleanly
+against the shipped Python sources; `bin/omlx serve --help` lacks one of
+`--headless --base-path --port --model-dir --memory-guard --log-level` as a whole
+option token (`--port-range` does not satisfy `--port`; `check_help_flags` matches tokens for every caller); the
+pack's interpreter, with the launcher's `-I`, cannot import `mlx.core`, `omlx` and `xgrammar`. Imports only:
+no model is loaded and no kernel runs, so CI needs no GPU. `ci.yml` builds the `macos15` variant and runs it on
+a pull request that touches `engine/mlx/`, `engine/pins.env` or `engine/lib-check.sh` (what the scripts source),
+judged from the PR's base SHA by a diff that must succeed; the real-model run is the notes smoke gate on a physical Mac.
+
+### Measured sizes (oMLX 0.8.4, mlx 0.32.5, CPython 3.11.18; compressed = the published release `notes-mlx-omlx-0.8.4-r2`, built by CI with the patch; unpacked = a local macOS 26 arm64 build)
+
+| variant | compressed | unpacked |
+|---|---|---|
+| macos15 | 355 MiB (372546663 bytes) | 1180 MiB |
+| macos26 | 388 MiB (407072891 bytes) | 1249 MiB |
+
+The unpacked tree is larger than a first estimate because oMLX's declared dependencies include the audio and
+document stack (`mlx-vlm` pulls pyarrow, pandas, opencv and datasets; `mlx-audio` pulls scipy; `markitdown` pulls
+onnxruntime). The compiled bytecode is about 75 MB of the compressed size. The macos26 pack is 12 MiB under the gate (its
+mlx-metal wheel is 35 MB larger), so a dependency bump that grows the pack fails the check and has to prune.
 
 ## patches/ggml/0001-metal-amd-discrete-gpu.patch
 

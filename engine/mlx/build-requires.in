@@ -1,0 +1,7 @@
+# Build backends of the four git dependencies (their [build-system].requires at the pinned commits):
+# setuptools>=80 and setuptools-scm>=9 for mlx-lm, setuptools and wheel for the others.
+# build-wheels.sh installs them from build-requires.lock (hashed, binary-only) and builds with
+# --no-build-isolation, so no build dependency is fetched unhashed. Regenerate with lock.sh.
+setuptools
+setuptools-scm
+wheel

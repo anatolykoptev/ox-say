@@ -131,6 +131,12 @@ type ChunkNotes struct {
 	// Points are the chunk's decisions and open questions with the status the code settled on, kept so MergeChunks
 	// can let a later part overrule an earlier one. Not stored: Decisions and OpenQuestions are the stored form.
 	Points []Point `json:"-"`
+	// Details are the lines of the experimental GleanDetails section: what a second look at the transcript found,
+	// kept apart from the sections above. Empty (and absent from the stored notes) unless that option is on.
+	Details []string `json:"details,omitempty"`
+	// detailKeys is, per Details line, the text a main-section item is compared against (the point, the task's
+	// what, the number); a task's line also carries its owner and date. Not stored.
+	detailKeys []string
 }
 
 // Notes are the finished notes. SkippedChunks lists the zero-based chunks
@@ -277,6 +283,7 @@ func mergeChunks(parts []ChunkNotes, l Labels, claims []settleClaim) Notes {
 	n.Decisions, n.OpenQuestions = mergePoints(flattenPoints(parts), claims)
 	n.Numbers = dedupeLines(n.Numbers, false)
 	n.ActionItems = dedupeActions(n.ActionItems, l)
+	n.Details = mergeDetails(parts, n)
 	return n
 }
 
@@ -477,6 +484,14 @@ type Request struct {
 // ErrNoNotes: the model failed on every chunk.
 var ErrNoNotes = errors.New("meeting: the notes model failed on every part of the transcript")
 
+// The map-step array caps are the largest count seen in stock output on 12 real meetings x 1.15, rounded up;
+// the eval had 0 cap hits in 80 calls.
+const (
+	maxChunkPoints      = 45
+	maxChunkActionItems = 12
+	maxChunkNumbers     = 63
+)
+
 // chunkSchema is the answer shape of a map step (a chunkAnswer); llama-server
 // turns it into a grammar, so the reply is always parseable JSON of this
 // shape. A point has one status, so it cannot be both a decision and an open
@@ -489,13 +504,13 @@ func chunkSchema() map[string]any {
 		"type": "object",
 		"properties": map[string]any{
 			"summary": str,
-			"points": map[string]any{"type": "array", "items": map[string]any{
+			"points": map[string]any{"type": "array", "maxItems": maxChunkPoints, "items": map[string]any{
 				"type":                 "object",
 				"properties":           map[string]any{"text": str, "status": enum(statusDecided, statusOpen), "quote": quoteStr},
 				"required":             []string{"text", "status", "quote"},
 				"additionalProperties": false,
 			}},
-			"action_items": map[string]any{"type": "array", "items": map[string]any{
+			"action_items": map[string]any{"type": "array", "maxItems": maxChunkActionItems, "items": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"what": str, "owner": str, "requested_by": str,
@@ -504,7 +519,7 @@ func chunkSchema() map[string]any {
 				"required":             []string{"what", "owner", "requested_by", "owner_evidence", "quote", "when"},
 				"additionalProperties": false,
 			}},
-			"numbers": map[string]any{"type": "array", "items": str},
+			"numbers": map[string]any{"type": "array", "maxItems": maxChunkNumbers, "items": str},
 		},
 		"required":             []string{"summary", "points", "action_items", "numbers"},
 		"additionalProperties": false,
@@ -642,6 +657,13 @@ type Composer struct {
 	GleanDedupReport func(GleanDedupRecord)
 	// overlap is the context-only text a chunk's prompt carries, set per chunk by Compose.
 	overlap string
+	// Sleep waits d or until ctx ends, returning ctx's error then; nil is a timer. The memory backoff sleeps
+	// through it.
+	Sleep func(ctx context.Context, d time.Duration) error
+	// OnMemoryWait is told true as a chunk starts a wait for the server's memory and false as it ends (nil: no one).
+	OnMemoryWait func(waiting bool)
+	// mem is the memory wait left to the chunk Compose is summarising; nil gives each call its own budget.
+	mem *memBudget
 }
 
 func (c Composer) callTimeout() time.Duration {
@@ -696,11 +718,12 @@ func (c Composer) Compose(ctx context.Context, transcript string, l Labels, lang
 	runCtx, runCancel := context.WithDeadline(ctx, time.Now().Add(runBudgetCalls*c.callTimeout()*time.Duration(len(chunks))))
 	defer runCancel()
 	for i, ch := range chunks {
-		cc := c
+		chunkC := c
+		chunkC.mem = &memBudget{} // a chunk and its halves share one memory wait
 		if i > 0 {
-			cc.overlap = lastLines(chunks[i-1], c.Tuning.OverlapTurns)
+			chunkC.overlap = lastLines(chunks[i-1], c.Tuning.OverlapTurns)
 		}
-		got, lost, err := cc.summarise(runCtx, l, lang, i, len(chunks), ch, &restarts, 0)
+		got, lost, err := chunkC.summarise(runCtx, l, lang, i, len(chunks), ch, &restarts, 0)
 		if err != nil {
 			// Notes a split chunk finished before the stop still count.
 			parts = append(parts, got...)
@@ -768,6 +791,12 @@ func (c Composer) summarise(ctx context.Context, l Labels, lang string, i, total
 	if errors.As(err, &down) {
 		return nil, false, err
 	}
+	if errors.Is(err, ErrMemoryPressure) {
+		var done bool
+		if parts, lost, done, err = c.outwaitMemory(ctx, l, lang, i, total, text, restarts, depth, err); done {
+			return parts, lost, err
+		}
+	}
 	var overtime *AnswerTimeoutError
 	truncated := errors.Is(err, ErrTruncated)
 	if !truncated && !errors.As(err, &overtime) {
@@ -788,6 +817,12 @@ func (c Composer) summarise(ctx context.Context, l Labels, lang string, i, total
 	} else {
 		c.logf("notes: chunk answer ran past the per-call time limit, summarising its halves", slog.Int("chunk", i), slog.Int("depth", depth))
 	}
+	return c.summariseHalves(ctx, l, lang, i, total, a, b, restarts, depth)
+}
+
+// summariseHalves summarises the two halves of a split chunk, each one level deeper. The halves' notes come back
+// in order; lost and err are as summarise's. On a stop the notes of the halves finished so far come back with it.
+func (c Composer) summariseHalves(ctx context.Context, l Labels, lang string, i, total int, a, b string, restarts *int, depth int) (parts []ChunkNotes, lost bool, err error) {
 	for k, half := range []string{a, b} {
 		hc := c
 		if k == 1 { // the second half follows the first, so the first's end is its context
@@ -802,6 +837,60 @@ func (c Composer) summarise(ctx context.Context, l Labels, lang string, i, total
 		lost = lost || lostHalf
 	}
 	return parts, lost, nil
+}
+
+// outwaitMemory is summarise's answer to ErrMemoryPressure: wait with growing pauses (memBudget), and after the
+// pause halve a chunk the server's prefill guard turned away (a smaller prompt may fit), else ask it again. done
+// is true when the chunk's story ends here: its notes, a stop for the whole run (ctx), or a chunk lost to the cap
+// (lost, no error). Not done means the retry failed another way and err is that failure, for summarise to classify.
+func (c Composer) outwaitMemory(ctx context.Context, l Labels, lang string, i, total int, text string, restarts *int, depth int, err error) (parts []ChunkNotes, lost, done bool, _ error) {
+	budget := c.mem
+	if budget == nil {
+		budget = &memBudget{}
+	}
+	for errors.Is(err, ErrMemoryPressure) {
+		wait, ok := budget.next()
+		if !ok {
+			c.logf("notes: the notes server stayed short of memory, chunk lost", slog.Int("chunk", i), slog.String("error_class", errClass(err)))
+			return nil, true, true, nil
+		}
+		c.logf("notes: the notes server is short of memory, waiting", slog.Int("chunk", i), slog.Int("depth", depth),
+			slog.Int64("wait_s", int64(wait/time.Second)), slog.String("error_class", errClass(err)))
+		if serr := c.memoryPause(ctx, wait); serr != nil {
+			return nil, false, true, serr
+		}
+		var mp *MemoryPressureError
+		if errors.As(err, &mp) && mp.Prefill && depth < maxSplitDepth {
+			if a, b, ok := splitText(text); ok {
+				parts, lost, herr := c.summariseHalves(ctx, l, lang, i, total, a, b, restarts, depth)
+				return parts, lost, true, herr
+			}
+		}
+		var got ChunkNotes
+		if got, err = c.chunk(ctx, l, lang, i, total, text, restarts); err == nil {
+			return []ChunkNotes{got}, false, true, nil
+		}
+		var down *EngineDownError
+		if ctx.Err() != nil {
+			return nil, false, true, ctx.Err()
+		} else if errors.As(err, &down) {
+			return nil, false, true, err
+		}
+	}
+	return nil, false, false, err
+}
+
+// memoryPause sleeps d for the memory backoff, telling OnMemoryWait for its whole length; ctx ends it at once.
+func (c Composer) memoryPause(ctx context.Context, d time.Duration) error {
+	if c.OnMemoryWait != nil {
+		c.OnMemoryWait(true)
+		defer c.OnMemoryWait(false)
+	}
+	sleep := c.Sleep
+	if sleep == nil {
+		sleep = sleepCtx
+	}
+	return sleep(ctx, d)
 }
 
 // splitText cuts text into two pieces of about equal length at a line end. A text of one line is cut inside it
@@ -870,10 +959,15 @@ func (c Composer) chunk(ctx context.Context, l Labels, lang string, i, total int
 			var out chunkAnswer
 			if err = json.Unmarshal([]byte(raw), &out); err == nil {
 				if !out.empty() {
+					var extra chunkAnswer
 					if c.Tuning.GleanPasses > 0 {
-						out = c.glean(ctx, req, raw, out, i)
+						out, extra = c.glean(ctx, req, raw, out, i)
 					}
-					return out.notes(text, l), nil
+					got := out.notes(text, l)
+					if c.Tuning.GleanDetails {
+						got.setDetails(extra.notes(text, l), lang)
+					}
+					return got, nil
 				}
 				err = errEmptyNotes
 			}
@@ -881,9 +975,10 @@ func (c Composer) chunk(ctx context.Context, l Labels, lang string, i, total int
 		if ctx.Err() != nil {
 			return ChunkNotes{}, ctx.Err()
 		}
-		if errors.Is(err, ErrTruncated) || errors.Is(err, ErrUnenforcedSchema) {
-			// The same request fails the same way: a cut-off answer overflows again, and a server that does not
-			// enforce the schema will not enforce it on retry. summarise classifies the piece instead.
+		if errors.Is(err, ErrTruncated) || errors.Is(err, ErrUnenforcedSchema) || errors.Is(err, ErrMemoryPressure) {
+			// The same request fails the same way: a cut-off answer overflows again, a server that does not
+			// enforce the schema will not enforce it on retry, and one short of memory needs a wait, not an
+			// instant second ask. summarise classifies the piece instead.
 			return ChunkNotes{}, err
 		}
 		if errors.Is(err, context.DeadlineExceeded) {

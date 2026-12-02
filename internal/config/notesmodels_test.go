@@ -1,9 +1,63 @@
 package config
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func notesHave(files ...string) func(string) bool {
+	set := map[string]bool{}
+	for _, f := range files {
+		set[f] = true
+	}
+	return func(p string) bool { return set[p] }
+}
+
+func notesHost(memGB int, arch string, macOS int, transition bool) NotesHost {
+	return NotesHost{
+		HostMem:    uint64(memGB) << 30,
+		Arch:       arch,
+		MacOSMajor: macOS,
+		Transition: transition,
+	}
+}
+
+// notesMigrationCatalog is the two-engine shape the migration adds: one GGUF
+// row and one MLX row of the same kind. The GGUF row deliberately comes first
+// so the resolver must prefer the host's engine, not the catalog's order.
+func notesMigrationCatalog() []NotesModelEntry {
+	const (
+		rev  = "0123456789abcdef0123456789abcdef01234567"
+		sha1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		sha2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		sha3 = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	)
+	return []NotesModelEntry{
+		{
+			ID: "gguf-standard", Kind: NotesKindStandard, Name: "GGUF standard",
+			Engine: NotesEngineLlamaCpp,
+			Files: []NotesFile{
+				{Name: "standard.gguf", Bytes: 5_000_000_000, SHA256: sha1},
+			},
+			URL:         "https://huggingface.co/example/gguf/resolve/0123456789abcdef0123456789abcdef01234567",
+			MinMemoryGB: 16,
+		},
+		{
+			ID: "mlx-standard", Kind: NotesKindStandard, Name: "MLX standard",
+			Engine: NotesEngineMLX, Dir: "standard-mlx", Revision: rev,
+			Files: []NotesFile{
+				{Name: "model.safetensors", Bytes: 4_000_000_000, SHA256: sha2},
+				{Name: "config.json", Bytes: 100_000_000, SHA256: sha3},
+			},
+			MinMemoryGB: 16,
+			MinMacOS:    15,
+			Arch:        "arm64",
+		},
+	}
+}
 
 // The notes model resolver: env pin, saved choice, then the automatic pick —
 // an installed fitting catalog model first, the catalog default next. These
@@ -11,14 +65,7 @@ import (
 // guards are named on their rows.
 func TestResolveNotesModel(t *testing.T) {
 	dir := "/models"
-	have := func(files ...string) func(string) bool {
-		set := map[string]bool{}
-		for _, f := range files {
-			set[f] = true
-		}
-		return func(p string) bool { return set[p] }
-	}
-	mem16 := uint64(16) << 30
+	host := func(memGB int) NotesHost { return notesHost(memGB, "arm64", 15, true) }
 	for _, tc := range []struct {
 		name                       string
 		in                         NotesResolveInput
@@ -31,7 +78,7 @@ func TestResolveNotesModel(t *testing.T) {
 			// over the newer default. Mutation: delete the installed branch of
 			// the automatic loop -> the 9B is answered -> RED.
 			name:          "the installed 4B keeps notes after the update",
-			in:            NotesResolveInput{ModelsDir: dir, HostMem: mem16, Catalog: NotesCatalog, Installed: have(filepath.Join(dir, "Qwen3.5-4B-Q4_K_M.gguf"))},
+			in:            NotesResolveInput{ModelsDir: dir, Host: host(16), Catalog: NotesCatalog, Installed: notesHave(filepath.Join(dir, "Qwen3.5-4B-Q4_K_M.gguf"))},
 			wantID:        "qwen3.5-4b",
 			wantSrc:       NotesSourceAutomatic,
 			wantPath:      filepath.Join(dir, "Qwen3.5-4B-Q4_K_M.gguf"),
@@ -39,7 +86,7 @@ func TestResolveNotesModel(t *testing.T) {
 		},
 		{
 			name:          "nothing installed on 24 GB: the automatic pick is the 9B, not installed",
-			in:            NotesResolveInput{ModelsDir: dir, HostMem: uint64(24) << 30, Catalog: NotesCatalog, Installed: have()},
+			in:            NotesResolveInput{ModelsDir: dir, Host: host(24), Catalog: NotesCatalog, Installed: notesHave()},
 			wantID:        "qwen3.5-9b",
 			wantSrc:       NotesSourceAutomatic,
 			wantPath:      filepath.Join(dir, "Qwen3.5-9B-Q4_K_M.gguf"),
@@ -53,8 +100,8 @@ func TestResolveNotesModel(t *testing.T) {
 			in: NotesResolveInput{
 				EnvPath:   filepath.Join(dir, "Qwen3.5-9B-Q4_K_M.gguf"),
 				Choice:    &NotesChoice{ID: "qwen3.5-4b"},
-				ModelsDir: dir, HostMem: mem16, Catalog: NotesCatalog,
-				Installed: have(filepath.Join(dir, "Qwen3.5-9B-Q4_K_M.gguf"), filepath.Join(dir, "Qwen3.5-4B-Q4_K_M.gguf")),
+				ModelsDir: dir, Host: host(16), Catalog: NotesCatalog,
+				Installed: notesHave(filepath.Join(dir, "Qwen3.5-9B-Q4_K_M.gguf"), filepath.Join(dir, "Qwen3.5-4B-Q4_K_M.gguf")),
 			},
 			wantID:        "qwen3.5-9b",
 			wantSrc:       NotesSourceEnv,
@@ -65,8 +112,8 @@ func TestResolveNotesModel(t *testing.T) {
 			name: "a saved catalog id resolves to its file in the models dir",
 			in: NotesResolveInput{
 				Choice:    &NotesChoice{ID: "qwen3.5-4b"},
-				ModelsDir: dir, HostMem: mem16, Catalog: NotesCatalog,
-				Installed: have(filepath.Join(dir, "Qwen3.5-4B-Q4_K_M.gguf")),
+				ModelsDir: dir, Host: host(16), Catalog: NotesCatalog,
+				Installed: notesHave(filepath.Join(dir, "Qwen3.5-4B-Q4_K_M.gguf")),
 			},
 			wantID:        "qwen3.5-4b",
 			wantSrc:       NotesSourceSaved,
@@ -77,8 +124,8 @@ func TestResolveNotesModel(t *testing.T) {
 			name: "a saved custom path is the user's own file, catalog nil",
 			in: NotesResolveInput{
 				Choice:    &NotesChoice{Path: "/home/u/mine.gguf"},
-				ModelsDir: dir, HostMem: mem16, Catalog: NotesCatalog,
-				Installed: have("/home/u/mine.gguf"),
+				ModelsDir: dir, Host: host(16), Catalog: NotesCatalog,
+				Installed: notesHave("/home/u/mine.gguf"),
 			},
 			wantID:        NotesCustomID,
 			wantSrc:       NotesSourceSaved,
@@ -89,7 +136,7 @@ func TestResolveNotesModel(t *testing.T) {
 			name: "an env path the catalog does not know is a custom file",
 			in: NotesResolveInput{
 				EnvPath:   "/elsewhere/own.gguf",
-				ModelsDir: dir, HostMem: mem16, Catalog: NotesCatalog, Installed: have("/elsewhere/own.gguf"),
+				ModelsDir: dir, Host: host(16), Catalog: NotesCatalog, Installed: notesHave("/elsewhere/own.gguf"),
 			},
 			wantID:        NotesCustomID,
 			wantSrc:       NotesSourceEnv,
@@ -100,7 +147,7 @@ func TestResolveNotesModel(t *testing.T) {
 			name: "a saved choice for a not-yet-downloaded model resolves to it uninstalled",
 			in: NotesResolveInput{
 				Choice:    &NotesChoice{ID: "qwen3.5-9b"},
-				ModelsDir: dir, HostMem: mem16, Catalog: NotesCatalog, Installed: have(),
+				ModelsDir: dir, Host: host(16), Catalog: NotesCatalog, Installed: notesHave(),
 			},
 			wantID:        "qwen3.5-9b",
 			wantSrc:       NotesSourceSaved,
@@ -110,8 +157,8 @@ func TestResolveNotesModel(t *testing.T) {
 		{
 			name: "the uncensored model is never picked automatically",
 			in: NotesResolveInput{
-				ModelsDir: dir, HostMem: uint64(48) << 30, Catalog: NotesCatalog,
-				Installed: have(filepath.Join(dir, "Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf")),
+				ModelsDir: dir, Host: host(48), Catalog: NotesCatalog,
+				Installed: notesHave(filepath.Join(dir, "Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf")),
 			},
 			// Only the 27B is on disk; automatic still names the default 9B —
 			// the uncensored file is used only when it is the saved pick.
@@ -124,8 +171,8 @@ func TestResolveNotesModel(t *testing.T) {
 			name: "a saved pick of the uncensored model resolves to it",
 			in: NotesResolveInput{
 				Choice:    &NotesChoice{ID: "qwen3.8-27b-uncensored"},
-				ModelsDir: dir, HostMem: uint64(48) << 30, Catalog: NotesCatalog,
-				Installed: have(filepath.Join(dir, "Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf")),
+				ModelsDir: dir, Host: host(48), Catalog: NotesCatalog,
+				Installed: notesHave(filepath.Join(dir, "Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf")),
 			},
 			wantID:        "qwen3.8-27b-uncensored",
 			wantSrc:       NotesSourceSaved,
@@ -136,7 +183,7 @@ func TestResolveNotesModel(t *testing.T) {
 			// Mutation: internal/config/notesmodels.go qwen3.5-9b MinMemoryGB
 			// 24 -> 16 -> RED (the 16 GB Mac is answered the 9B).
 			name:          "the 9B on a 16 GB Mac is not automatic: memory keeps the 4B",
-			in:            NotesResolveInput{ModelsDir: dir, HostMem: mem16, Catalog: NotesCatalog, Installed: have()},
+			in:            NotesResolveInput{ModelsDir: dir, Host: host(16), Catalog: NotesCatalog, Installed: notesHave()},
 			wantID:        "qwen3.5-4b", // the 9B needs 24 GB: a 16 GB Mac keeps room for the call
 			wantSrc:       NotesSourceAutomatic,
 			wantPath:      filepath.Join(dir, "Qwen3.5-4B-Q4_K_M.gguf"),
@@ -155,18 +202,245 @@ func TestResolveNotesModel(t *testing.T) {
 	}
 }
 
+// The engine migration table: (a) MLX is preferred on a new Apple Silicon
+// Mac, (b) an old macOS is refused with the OS floor, (c) an unusable saved
+// engine never silently becomes another one, (d) an installed GGUF carries
+// the transition until MLX lands, and (e) an operator's GGUF pin is refused
+// after the transition.
+func TestResolveNotesModelEngineMigration(t *testing.T) {
+	dir := "/models"
+	catalog := notesMigrationCatalog()
+	gguf, mlx := catalog[0], catalog[1]
+	ggufPath, mlxPath := gguf.Path(dir), mlx.Path(dir)
+
+	t.Run("(a) a new Apple Silicon Mac chooses the MLX row", func(t *testing.T) {
+		got := ResolveNotesModel(NotesResolveInput{
+			ModelsDir: dir, Host: notesHost(32, "arm64", 26, false), Catalog: catalog,
+			Installed: notesHave(),
+		})
+		if got.ID != mlx.ID || got.Entry == nil || got.Entry.Engine != NotesEngineMLX || got.Path != mlxPath || got.Fallback != "" {
+			t.Fatalf("resolved = %+v, want the MLX row at %q with no fallback", got, mlxPath)
+		}
+	})
+
+	t.Run("(b) macOS 14 is unsupported_os and names the macOS 15 floor", func(t *testing.T) {
+		got := ResolveNotesModel(NotesResolveInput{
+			ModelsDir: dir, Host: notesHost(32, "arm64", 14, false), Catalog: catalog,
+			Installed: notesHave(),
+		})
+		if got.Entry == nil || got.Entry.Engine != NotesEngineMLX {
+			t.Fatalf("resolved = %+v, want the blocked MLX row so its OS floor can be named", got)
+		}
+		code, reason := (&Config{}).NotesBlock(got)
+		if code != NotesReasonUnsupportedOS || !strings.Contains(reason, "macOS 15") {
+			t.Fatalf("NotesBlock = %q, %q; want %q naming macOS 15", code, reason, NotesReasonUnsupportedOS)
+		}
+	})
+
+	t.Run("(c) Intel falls back from a saved MLX id and says so", func(t *testing.T) {
+		got := ResolveNotesModel(NotesResolveInput{
+			Choice:    &NotesChoice{ID: mlx.ID},
+			ModelsDir: dir, Host: notesHost(32, "x86_64", 15, false), Catalog: catalog,
+			Installed: notesHave(),
+		})
+		if got.ID != gguf.ID || got.Source != NotesSourceAutomatic || got.Path != ggufPath {
+			t.Fatalf("resolved = %+v, want the automatic Intel row", got)
+		}
+		if got.Fallback != NotesFallbackLegacyEngine {
+			t.Fatalf("fallback = %q, want %q: an engine substitution is never silent", got.Fallback, NotesFallbackLegacyEngine)
+		}
+		if got.FallbackCause != NotesFallbackCauseUnsupportedArch {
+			t.Fatalf("fallback cause = %q, want %q: the Intel substitution must keep why MLX was refused", got.FallbackCause, NotesFallbackCauseUnsupportedArch)
+		}
+	})
+
+	t.Run("(d) the transition keeps an installed GGUF until MLX is installed", func(t *testing.T) {
+		host := notesHost(32, "arm64", 26, true)
+		got := ResolveNotesModel(NotesResolveInput{
+			ModelsDir: dir, Host: host, Catalog: catalog,
+			Installed: notesHave(ggufPath),
+		})
+		if got.ID != gguf.ID || !got.Installed || got.Fallback != NotesFallbackLegacyEngine {
+			t.Fatalf("GGUF-only resolved = %+v, want it installed with %q", got, NotesFallbackLegacyEngine)
+		}
+		got = ResolveNotesModel(NotesResolveInput{
+			ModelsDir: dir, Host: host, Catalog: catalog,
+			Installed: notesHave(ggufPath, mlxPath),
+		})
+		if got.ID != mlx.ID || !got.Installed || got.Fallback != "" {
+			t.Fatalf("both installed resolved = %+v, want the MLX row with no fallback", got)
+		}
+	})
+
+	t.Run("(e) an env GGUF after the transition is unsupported_engine", func(t *testing.T) {
+		got := ResolveNotesModel(NotesResolveInput{
+			EnvPath:   filepath.Join(dir, "own.gguf"),
+			ModelsDir: dir, Host: notesHost(32, "arm64", 15, false), Catalog: catalog,
+			Installed: notesHave(filepath.Join(dir, "own.gguf")),
+		})
+		if got.ID != NotesCustomID || NotesEngineOf(got) != NotesEngineLlamaCpp {
+			t.Fatalf("resolved = %+v, engine %q; want the custom GGUF on llama.cpp", got, NotesEngineOf(got))
+		}
+		code, reason := (&Config{}).NotesBlock(got)
+		if code != NotesReasonUnsupportedEngine || reason == "" {
+			t.Fatalf("NotesBlock = %q, %q; want %q", code, reason, NotesReasonUnsupportedEngine)
+		}
+	})
+}
+
+// NotesOffered is the host gate every automatic choice shares: architecture,
+// the transition rule, the OS floor and memory.
+func TestNotesCatalogOffered(t *testing.T) {
+	catalog := notesMigrationCatalog()
+	gguf, mlx := &catalog[0], &catalog[1]
+	for _, tc := range []struct {
+		name  string
+		entry *NotesModelEntry
+		host  NotesHost
+		want  bool
+	}{
+		{"MLX on arm64 macOS 15", mlx, notesHost(32, "arm64", 15, false), true},
+		{"MLX on macOS 14", mlx, notesHost(32, "arm64", 14, false), false},
+		{"MLX on Intel", mlx, notesHost(32, "x86_64", 15, false), false},
+		{"GGUF on Intel", gguf, notesHost(32, "amd64", 15, false), true},
+		{"GGUF on arm64 during the transition", gguf, notesHost(32, "arm64", 15, true), true},
+		{"GGUF on arm64 after the transition", gguf, notesHost(32, "arm64", 15, false), false},
+		{"a model above the memory floor", gguf, notesHost(8, "amd64", 15, false), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := NotesOffered(tc.entry, tc.host); got != tc.want {
+				t.Fatalf("NotesOffered = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// NotesEntryForPath is the one path lookup: a GGUF names its file, an MLX
+// model its directory or any file inside it. NotesEngineOf applies the custom
+// .gguf/directory rule.
+func TestNotesCatalogEntryForPathAndEngineOf(t *testing.T) {
+	catalog := notesMigrationCatalog()
+	gguf, mlx := catalog[0], catalog[1]
+	for path, want := range map[string]string{
+		"/models/standard.gguf":                     gguf.ID,
+		"/models/standard-mlx":                      mlx.ID,
+		"/models/standard-mlx/model.safetensors":    mlx.ID,
+		"/elsewhere/standard-mlx/model.safetensors": mlx.ID,
+		"/elsewhere/own.gguf":                       "",
+	} {
+		got := NotesEntryForPath(catalog, path)
+		gotID := ""
+		if got != nil {
+			gotID = got.ID
+		}
+		if gotID != want {
+			t.Fatalf("NotesEntryForPath(%q) = %q, want %q", path, gotID, want)
+		}
+	}
+	if got := NotesEngineOf(NotesResolution{Entry: &mlx}); got != NotesEngineMLX {
+		t.Fatalf("catalog engine = %q", got)
+	}
+	if got := NotesEngineOf(NotesResolution{Path: "/models/own.gguf"}); got != NotesEngineLlamaCpp {
+		t.Fatalf("custom .gguf engine = %q", got)
+	}
+	if got := NotesEngineOf(NotesResolution{Path: "/models/own-mlx"}); got != NotesEngineMLX {
+		t.Fatalf("custom directory engine = %q", got)
+	}
+}
+
+// A custom model is classified by what is on disk, not by a suffix alone:
+// ox-llm can load a GGUF whose file is called model.bin (or has no suffix at
+// all), while a directory is the MLX shape. Mutation: NotesEngineOf, drop the
+// filesystem stat and return MLX for every non-.gguf path -> RED.
+func TestNotesEngineOfClassifiesACustomPathByFilesystem(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "ox-llm")
+	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	host := notesHost(32, "x86_64", 14, false)
+	for _, name := range []string{"model.bin", "model"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(dir, name)
+			if err := os.WriteFile(path, []byte("gguf"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			res := ResolveNotesModel(NotesResolveInput{
+				EnvPath: path, ModelsDir: dir, Host: host, Catalog: NotesCatalog,
+				Installed: notesHave(path),
+			})
+			if got := NotesEngineOf(res); got != NotesEngineLlamaCpp {
+				t.Fatalf("regular-file custom model engine = %q, want %q", got, NotesEngineLlamaCpp)
+			}
+			if code, reason := (&Config{NotesBin: bin}).NotesBlock(res); code != "" {
+				t.Fatalf("NotesBlock = %q, %q; the file llama.cpp can load must not be refused as MLX", code, reason)
+			}
+		})
+	}
+	mlxDir := filepath.Join(dir, "model-mlx")
+	if err := os.Mkdir(mlxDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	res := ResolveNotesModel(NotesResolveInput{
+		EnvPath: mlxDir, ModelsDir: dir, Host: host, Catalog: NotesCatalog,
+		Installed: func(string) bool { return true },
+	})
+	if got := NotesEngineOf(res); got != NotesEngineMLX {
+		t.Fatalf("directory custom model engine = %q, want %q", got, NotesEngineMLX)
+	}
+}
+
+// The download size is the manifest sum everywhere the resolution reports
+// it; a multi-file MLX row is not silently reduced to its first file.
+func TestNotesBlockMissingTextSumsTheManifest(t *testing.T) {
+	entry := NotesModelEntry{
+		ID: "two-files", Kind: NotesKindStandard, Name: "two files",
+		Engine: NotesEngineMLX, Dir: "two-files", MinMacOS: 15, Arch: "arm64",
+		Files: []NotesFile{
+			{Name: "weights", Bytes: 2_000_000_000},
+			{Name: "config", Bytes: 400_000_000},
+		},
+	}
+	if got := entry.TotalBytes(); got != 2_400_000_000 {
+		t.Fatalf("TotalBytes = %d, want 2400000000", got)
+	}
+	res := NotesResolution{
+		Source: NotesSourceAutomatic, ID: entry.ID, Entry: &entry,
+		Path: entry.Path("/models"), Host: notesHost(32, "arm64", 15, false),
+	}
+	if got := res.MissingText(); !strings.Contains(got, "about 2.4 GB") {
+		t.Fatalf("MissingText = %q, want the summed 2.4 GB", got)
+	}
+	// An MLX resolution runs from the pack (never ox-llm), so the pack is what must be there.
+	c := &Config{NotesMLXPackDir: filepath.Join(t.TempDir(), "pack")}
+	if err := os.MkdirAll(filepath.Dir(c.NotesMLXPython()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.NotesMLXPython(), []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, msg := c.NotesBlock(res)
+	if code != NotesReasonModelMissing || !strings.Contains(msg, "about 2.4 GB") {
+		t.Fatalf("NotesBlock = %q, %q; want model_missing with the summed 2.4 GB", code, msg)
+	}
+}
+
 // The memory floor decides the automatic pick on a host too small for the
 // standard model (F5): with a test catalog whose 9B needs 24 GB a 16 GB Mac
 // gets the 4B. Mutation: ignore MinMemoryGB in the resolver (notesFits
 // returns true always) -> the 9B is answered -> RED.
 func TestResolveNotesModelHonoursTheMemoryFloor(t *testing.T) {
 	dir := "/models"
-	catalog := []NotesModelEntry{
-		{ID: "big", Kind: NotesKindStandard, File: "big.gguf", MinMemoryGB: 24},
-		{ID: "small", Kind: NotesKindCompact, File: "small.gguf", MinMemoryGB: 16},
+	file := func(name string) []NotesFile {
+		return []NotesFile{{Name: name, Bytes: 1, SHA256: strings.Repeat("0", 64)}}
 	}
+	catalog := []NotesModelEntry{
+		{ID: "big", Kind: NotesKindStandard, Engine: NotesEngineLlamaCpp, Files: file("big.gguf"), MinMemoryGB: 24},
+		{ID: "small", Kind: NotesKindCompact, Engine: NotesEngineLlamaCpp, Files: file("small.gguf"), MinMemoryGB: 16},
+	}
+	host := notesHost(16, "arm64", 15, true)
 	in := NotesResolveInput{
-		ModelsDir: dir, HostMem: 16 << 30, Catalog: catalog,
+		ModelsDir: dir, Host: host, Catalog: catalog,
 		Installed: func(string) bool { return false },
 	}
 	got := ResolveNotesModel(in)
@@ -175,13 +449,13 @@ func TestResolveNotesModelHonoursTheMemoryFloor(t *testing.T) {
 	}
 	// And nothing fits at all -> the compact entry anyway: the lightest file
 	// for a sensible -m and size line.
-	in.HostMem = 8 << 30
+	in.Host.HostMem = 8 << 30
 	got = ResolveNotesModel(in)
 	if got.ID != "small" {
 		t.Fatalf("8 GB Mac resolved to %q, want the compact fallback", got.ID)
 	}
 	// Unknown memory blocks nothing (0 = cannot tell).
-	in.HostMem = 0
+	in.Host.HostMem = 0
 	got = ResolveNotesModel(in)
 	if got.ID != "big" {
 		t.Fatalf("unknown memory resolved to %q, want the standard model", got.ID)
@@ -193,11 +467,44 @@ func TestResolveNotesModelHonoursTheMemoryFloor(t *testing.T) {
 func TestResolveNotesModelDropsAnUnknownSavedID(t *testing.T) {
 	got := ResolveNotesModel(NotesResolveInput{
 		Choice:    &NotesChoice{ID: "no-such-model"},
-		ModelsDir: "/m", HostMem: 0, Catalog: NotesCatalog,
+		ModelsDir: "/m", Host: notesHost(0, "arm64", 15, true), Catalog: NotesCatalog,
 		Installed: func(string) bool { return false },
 	})
 	if got.Source != NotesSourceAutomatic || got.ID != "qwen3.5-9b" {
 		t.Fatalf("an unknown saved id resolved to %+v, want the automatic 9B", got)
+	}
+}
+
+// Today's catalog has only llama.cpp rows, so both today's supported host
+// families resolve exactly the entries they resolved before the schema
+// migration. The arm64 rows run under Transition; removing that fallback
+// leaves this test with no entry at all.
+func TestResolveNotesModelKeepsTodaysHostsOnTheSameRows(t *testing.T) {
+	dir := "/models"
+	for _, arch := range []string{"arm64", "x86_64"} {
+		t.Run(arch, func(t *testing.T) {
+			host := notesHost(32, arch, 15, true)
+			got := ResolveNotesModel(NotesResolveInput{
+				ModelsDir: dir, Host: host, Catalog: NotesCatalog, Installed: notesHave(),
+			})
+			if got.ID != "qwen3.5-9b" || got.Entry == nil || got.Fallback != "" {
+				t.Fatalf("nothing installed resolved to %+v, want the 9B with no fallback", got)
+			}
+			for i := range NotesCatalog {
+				row := &NotesCatalog[i]
+				installed := row.Path(dir)
+				got = ResolveNotesModel(NotesResolveInput{
+					ModelsDir: dir, Host: host, Catalog: NotesCatalog, Installed: notesHave(installed),
+				})
+				want := row.ID
+				if row.Kind == NotesKindUncensored {
+					want = "qwen3.5-9b" // opt-in rows are never automatic
+				}
+				if got.ID != want || got.Entry == nil || got.Fallback != "" {
+					t.Fatalf("only %s installed resolved to %+v, want %q with no fallback", row.ID, got, want)
+				}
+			}
+		})
 	}
 }
 
@@ -226,11 +533,69 @@ func TestNotesEnvPath(t *testing.T) {
 	}
 }
 
+// The llama.cpp transition is a fact of the package, not a compile-time
+// constant and not of the runtime override: a package whose ox-llm is at the
+// packaged path still serves GGUFs on Apple Silicon; one without it does not,
+// whatever OX_SAY_NOTES_BIN points at. Mutations: NotesHost, return the
+// constant true -> the absent half goes RED; NotesHost, read c.NotesBin
+// instead of c.NotesPackagedBin -> the override halves go RED.
+func TestNotesHostTransitionFollowsTheOxLLMBinary(t *testing.T) {
+	dir := t.TempDir()
+	packaged := filepath.Join(dir, "engine", "ox-llm")
+	override := filepath.Join(dir, "elsewhere", "ox-llm")
+	c := &Config{NotesBin: packaged, NotesPackagedBin: packaged}
+	if got := c.NotesHost().Transition; got {
+		t.Fatalf("Transition = %v with no ox-llm at %q, want false", got, packaged)
+	}
+	writeFakeExe(t, override)
+	c.NotesBin = override
+	if got := c.NotesHost().Transition; got {
+		t.Fatalf("Transition = %v with only the override %q present, want false (the packaged %q is gone)", got, override, packaged)
+	}
+	writeFakeExe(t, packaged)
+	if got := c.NotesHost().Transition; !got {
+		t.Fatalf("Transition = %v with the packaged ox-llm present at %q, want true", got, packaged)
+	}
+	if err := os.Remove(override); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.NotesHost().Transition; !got {
+		t.Fatalf("Transition = %v with the override %q absent but the packaged ox-llm present, want true", got, override)
+	}
+}
+
+// The packaged path is resolved from the engine dir and never follows the
+// runtime override. Mutation: loadNotes, assign NotesPackagedBin from the
+// resolved NotesBin -> RED.
+func TestNotesPackagedBinIgnoresTheOverride(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("OX_SAY_HOME", home)
+	t.Setenv("OX_SAY_NOTES_BIN", filepath.Join(home, "custom", "ox-llm"))
+	c, err := Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(home, "engine", "ox-llm")
+	if c.NotesPackagedBin != want || c.NotesBin == want {
+		t.Fatalf("NotesPackagedBin = %q, NotesBin = %q; want the packaged %q and the override on NotesBin", c.NotesPackagedBin, c.NotesBin, want)
+	}
+}
+
+func notesOneFile(t *testing.T, e NotesModelEntry) NotesFile {
+	t.Helper()
+	if len(e.Files) != 1 {
+		t.Fatalf("%s has %d files, want the one llama.cpp file", e.ID, len(e.Files))
+	}
+	return e.Files[0]
+}
+
 // The catalog pins: the 9B is the automatic default, the 4B its compact
 // fallback with the unchanged pin, the 27B is opt-in only. A regressed pin is
 // what this table is for: the fetch downloads what these rows name.
 func TestNotesCatalogPins(t *testing.T) {
-	if got := (&Config{}).NotesAutomaticDefault(); got == nil || got.ID != "qwen3.5-9b" {
+	bin := writeFakeExe(t, filepath.Join(t.TempDir(), "ox-llm"))
+	cfg := &Config{NotesBin: bin, NotesPackagedBin: bin, HostArch: "arm64", HostMacOSMajor: 15, HostMemoryBytes: 32 << 30}
+	if got := cfg.NotesAutomaticDefault(); got == nil || got.ID != "qwen3.5-9b" {
 		t.Fatalf("automatic default = %v, want the 9B", got)
 	}
 	byID := map[string]NotesModelEntry{}
@@ -238,17 +603,173 @@ func TestNotesCatalogPins(t *testing.T) {
 		byID[e.ID] = e
 	}
 	four := byID["qwen3.5-4b"]
-	if four.File != NotesModelFile || four.Bytes != NotesModelBytes ||
-		four.SHA256 != "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4" ||
+	fourFile := notesOneFile(t, four)
+	if four.Engine != NotesEngineLlamaCpp || four.Arch != "" ||
+		fourFile.Name != NotesModelFile || fourFile.Bytes != NotesModelBytes ||
+		fourFile.SHA256 != "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4" ||
 		four.URL != "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523" {
 		t.Fatalf("the 4B pin changed: %+v", four)
 	}
+	if four.TotalBytes() != NotesModelBytes {
+		t.Fatalf("4B TotalBytes = %d, want NotesModelBytes %d", four.TotalBytes(), NotesModelBytes)
+	}
 	nine := byID["qwen3.5-9b"]
-	if nine.Kind != NotesKindStandard || nine.File != "Qwen3.5-9B-Q4_K_M.gguf" || nine.Bytes != 5680522464 {
+	nineFile := notesOneFile(t, nine)
+	if nine.Kind != NotesKindStandard || nineFile.Name != "Qwen3.5-9B-Q4_K_M.gguf" || nineFile.Bytes != 5680522464 {
 		t.Fatalf("the 9B row: %+v", nine)
 	}
 	unc := byID["qwen3.8-27b-uncensored"]
-	if unc.Kind != NotesKindUncensored || unc.MinMemoryGB != 32 || unc.Bytes != 20673612704 {
+	uncFile := notesOneFile(t, unc)
+	if unc.Kind != NotesKindUncensored || unc.MinMemoryGB != 32 || uncFile.Bytes != 20673612704 {
 		t.Fatalf("the uncensored row: %+v", unc)
+	}
+}
+
+// Every catalog row names a known engine and at least one file. Rows without
+// a manifest would either vanish from the resolver or be installed as zero
+// bytes — both silently wrong.
+func TestNotesCatalogRowsHaveKnownEngineAndFiles(t *testing.T) {
+	for i := range NotesCatalog {
+		e := &NotesCatalog[i]
+		if e.Engine != NotesEngineLlamaCpp && e.Engine != NotesEngineMLX {
+			t.Errorf("%s: engine %q", e.ID, e.Engine)
+		}
+		if len(e.Files) == 0 {
+			t.Errorf("%s: no files", e.ID)
+			continue
+		}
+		for _, f := range e.Files {
+			if f.Name == "" || f.Bytes <= 0 || len(f.SHA256) != 64 {
+				t.Errorf("%s: bad file manifest entry %+v", e.ID, f)
+			}
+		}
+		if e.TotalBytes() <= 0 {
+			t.Errorf("%s: TotalBytes = %d", e.ID, e.TotalBytes())
+		}
+	}
+}
+
+func notesLowerHex(s string) bool {
+	for _, r := range s {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return s != ""
+}
+
+func notesMLXRowProblems(catalog []NotesModelEntry) []string {
+	var out []string
+	for i := range catalog {
+		e := &catalog[i]
+		if e.Engine != NotesEngineMLX || e.Arch != "arm64" {
+			continue
+		}
+		if e.Dir == "" {
+			out = append(out, fmt.Sprintf("%s: an MLX row has no model directory", e.ID))
+		}
+		if len(e.Revision) != 40 || !notesLowerHex(e.Revision) {
+			out = append(out, fmt.Sprintf("%s: revision %q is not a 40-hex pin", e.ID, e.Revision))
+		}
+		if e.MinMacOS < 15 {
+			out = append(out, fmt.Sprintf("%s: MinMacOS = %d, want at least 15", e.ID, e.MinMacOS))
+		}
+		if e.ResidentBytes <= 0 {
+			out = append(out, fmt.Sprintf("%s: ResidentBytes = %d, want the model's resident memory", e.ID, e.ResidentBytes))
+		} else if need := e.ResidentBytes + 17*bytesPerGB; int64(e.MinMemoryGB)*bytesPerGB < need {
+			out = append(out, fmt.Sprintf("%s: MinMemoryGB = %d, want at least %.1f GB resident + 17 GB overhead", e.ID, e.MinMemoryGB, float64(e.ResidentBytes)/bytesPerGB))
+		}
+	}
+	return out
+}
+
+// The MLX directory rows are pinned the way the GGUF files are: a directory
+// name, a 40-hex revision and the macOS floor travel with every row. There
+// are no production MLX rows yet, so this loop is vacuous now and binding as
+// soon as the first row lands.
+func TestNotesCatalogMLXRowsArePinned(t *testing.T) {
+	for _, problem := range notesMLXRowProblems(NotesCatalog) {
+		t.Error(problem)
+	}
+}
+
+// The memory floor uses the model's resident bytes, never TotalBytes: the
+// test row downloads only 1 GiB but holds 7 GiB resident, so the 9B row's
+// precedent (7 GiB resident + 17 GiB of KV-cache, caller and macOS headroom)
+// demands a 24 GB floor. Mutation: notesMLXRowProblems, drop the resident
+// memory comparison -> RED (the 23 GB row passes).
+func TestNotesCatalogMLXMemoryFloorUsesResidentBytes(t *testing.T) {
+	row := NotesModelEntry{
+		ID: "mlx-resident", Kind: NotesKindStandard, Name: "MLX resident",
+		Engine: NotesEngineMLX, Dir: "mlx-resident", Revision: strings.Repeat("a", 40),
+		Files: []NotesFile{
+			{Name: "weights.safetensors", Bytes: 1<<30 - 100, SHA256: strings.Repeat("b", 64)},
+			{Name: "config.json", Bytes: 100, SHA256: strings.Repeat("c", 64)},
+		},
+		ResidentBytes: 7 << 30,
+		MinMemoryGB:   23,
+		MinMacOS:      15,
+		Arch:          "arm64",
+	}
+	problems := notesMLXRowProblems([]NotesModelEntry{row})
+	if len(problems) == 0 || !strings.Contains(strings.Join(problems, "\n"), "MinMemoryGB") {
+		t.Fatalf("23 GB floor problems = %v, want a MinMemoryGB failure for 7 GiB resident + 17 GiB overhead", problems)
+	}
+	row.MinMemoryGB = 24
+	if problems := notesMLXRowProblems([]NotesModelEntry{row}); len(problems) != 0 {
+		t.Fatalf("24 GB floor problems = %v, want none", problems)
+	}
+}
+
+// pinsEnvValue reads one KEY=value line of engine/pins.env.
+func pinsEnvValue(t *testing.T, key string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "engine", "pins.env"))
+	if err != nil {
+		t.Fatalf("read pins.env: %v", err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if v, ok := strings.CutPrefix(line, key+"="); ok {
+			return strings.TrimSpace(v)
+		}
+	}
+	t.Fatalf("pins.env has no %s", key)
+	return ""
+}
+
+// The pack pin is a pointer into an immutable release: both variants, each
+// under the release tag of the pinned oMLX version, with a digest and a size
+// the installer can verify, under the size gate engine/mlx/check.sh enforces.
+func TestNotesMLXPacksPinInvariants(t *testing.T) {
+	const gate = 400 * 1024 * 1024
+	prefix := "https://github.com/anatolykoptev/ox-say/releases/download/notes-mlx-omlx-" +
+		pinsEnvValue(t, "OMLX_VERSION") + "-r"
+	wantFloor := map[string]int{"macos15": 15, "macos26": 26}
+	if len(NotesMLXPacks) != len(wantFloor) {
+		t.Fatalf("NotesMLXPacks has %d rows, want %d", len(NotesMLXPacks), len(wantFloor))
+	}
+	seen := map[string]bool{}
+	for _, p := range NotesMLXPacks {
+		floor, ok := wantFloor[p.Variant]
+		if !ok || seen[p.Variant] {
+			t.Errorf("variant %q is unknown or repeated", p.Variant)
+			continue
+		}
+		seen[p.Variant] = true
+		rest, ok := strings.CutPrefix(p.URL, prefix)
+		rev, file, found := strings.Cut(rest, "/")
+		if !ok || !found || rev == "" || strings.Trim(rev, "0123456789") != "" ||
+			file != "notes-mlx-"+p.Variant+".tar.gz" {
+			t.Errorf("%s: URL %q is not <repo release>/notes-mlx-omlx-<pinned oMLX>-r<N>/notes-mlx-%s.tar.gz", p.Variant, p.URL, p.Variant)
+		}
+		if len(p.SHA256) != 64 || strings.Trim(p.SHA256, "0123456789abcdef") != "" {
+			t.Errorf("%s: SHA256 %q is not 64 lowercase hex", p.Variant, p.SHA256)
+		}
+		if p.Bytes <= 0 || p.Bytes > gate {
+			t.Errorf("%s: Bytes = %d, want 1..%d", p.Variant, p.Bytes, gate)
+		}
+		if p.MinMacOS != floor {
+			t.Errorf("%s: MinMacOS = %d, want %d", p.Variant, p.MinMacOS, floor)
+		}
 	}
 }
