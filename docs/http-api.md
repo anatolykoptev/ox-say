@@ -85,7 +85,9 @@ for the heard forms of candidate pairs; each sentence that carries one is record
 by its hash like an agent's. The guards, all required:
 
 - Only a **vetted** candidate counts (`vetted: true`: the heard form is a single word the dictionary does not
-  know as an ordinary word). A pair with no verdict, a phrase, or an ordinary word («давайте») never gains a
+  know as an ordinary word). A word the dictionary does not know at all — slang, a new word — counts as
+  non-ordinary, so it is vetted and may borrow the evidence of other spellings of its meant form; only the
+  single-word rule limits that. A pair with no verdict, a phrase, or an ordinary word («давайте») never gains a
   sighting this way; agent filings count as before.
 - Active pairs need nothing, a rejected pair is a tombstone and gains nothing, and an owner edit restarts a
   pair from zero.
