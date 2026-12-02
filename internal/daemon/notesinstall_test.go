@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -395,6 +396,7 @@ func TestNotesInstallFetchArgvIsTheCatalogManifest(t *testing.T) {
 		"https://huggingface.co/example/mlx-a-dir/resolve/0123456789abcdef0123456789abcdef01234567",
 		"model.safetensors:" + strings.Repeat("a", 64) + ":64",
 		"config.json:" + strings.Repeat("b", 64) + ":24",
+		"--install-marker", ".ox-say-install", // typed, not read from notesInstallMarker: the contract with the script
 		m.d.Cfg.ModelsDir(),
 	}
 	if got := m.argv(t); !slices.Equal(got, want) {
@@ -855,7 +857,7 @@ func TestNotesPublishDirNeverReplacesAForeignDirectory(t *testing.T) {
 	}
 	// foreign: a user's files, no marker
 	foreign := mk("foreign", false, "mine.txt")
-	if err := notesPublishDir(foreign, mk("foreign.part", true, "new.txt")); err == nil || !strings.Contains(err.Error(), "not created by ox-say") {
+	if err := notesPublishDir(context.Background(), foreign, mk("foreign.part", true, "new.txt")); err == nil || !strings.Contains(err.Error(), "not created by ox-say") {
 		t.Fatalf("publishing over a foreign directory = %v, want a refusal", err)
 	}
 	if _, err := os.Stat(filepath.Join(foreign, "mine.txt")); err != nil {
@@ -863,7 +865,7 @@ func TestNotesPublishDirNeverReplacesAForeignDirectory(t *testing.T) {
 	}
 	// ours: replaced, old copy gone
 	ours := mk("ours", true, "old.txt")
-	if err := notesPublishDir(ours, mk("ours.part", true, "new.txt")); err != nil {
+	if err := notesPublishDir(context.Background(), ours, mk("ours.part", true, "new.txt")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(ours, "new.txt")); err != nil {
@@ -884,7 +886,7 @@ func TestNotesPublishDirNeverReplacesAForeignDirectory(t *testing.T) {
 		return keep(a, b)
 	}
 	t.Cleanup(func() { notesRename = keep })
-	if err := notesPublishDir(again, mk("again.part", true, "new.txt")); err == nil {
+	if err := notesPublishDir(context.Background(), again, mk("again.part", true, "new.txt")); err == nil {
 		t.Fatal("a failed rename was reported as success")
 	}
 	if _, err := os.Stat(filepath.Join(again, "old.txt")); err != nil {
@@ -960,4 +962,180 @@ func TestNotesPackExtractionIsRootConfined(t *testing.T) {
 			t.Fatal("an interpreter resolving outside the pack was accepted")
 		}
 	})
+}
+
+// ---- follow-ups of the #703 review (#704) ----
+
+// (1) A pack-only repair writes the pack volume alone, so it is that volume's free space that admits it — not the
+// model's, which may be an external disk.
+// Mutation: checkMLXInstallDisk, check dest for a pack-only install -> RED either way round.
+func TestNotesInstallPackOnlyChecksThePackVolume(t *testing.T) {
+	packs := startPackServer(t, nil)
+	packBytes := int64(len(packs.blobs["macos26"]))
+	m := startMLXInstall(t, nil)
+	mlxModelDir(t, mlxTestRows()[0].Path(m.d.Cfg.ModelsDir()), "qwen3_5") // complete: nothing to fetch for it
+	old := notesSameVolume
+	notesSameVolume = func(string, string) bool { return false }
+	t.Cleanup(func() { notesSameVolume = old })
+	packNeed := packBytes + packUnpackedFactor*packBytes + notesDiskMargin
+	home := m.d.Cfg.Home
+	free := func(model, pack int64) {
+		withFreeBytes(t, func(dir string) (int64, error) {
+			if strings.HasPrefix(dir, home) {
+				return model, nil
+			}
+			return pack, nil
+		})
+	}
+	free(0, packNeed-1) // the model volume is full, the pack volume one byte short
+	if err := m.d.InstallNotesModel(""); err == nil {
+		t.Fatal("a pack volume one byte short was accepted")
+	}
+	free(0, packNeed) // the model volume is full but the pack goes elsewhere
+	if err := m.d.InstallNotesModel(""); err != nil {
+		t.Fatalf("a pack-only install was refused for the model volume's space: %v", err)
+	}
+	m.waitDone(t)
+}
+
+// (2) A cancellation that arrives after the old pack was moved aside puts it back and publishes nothing.
+// Mutation: notesPublishDir, no check after the aside move -> RED (the new pack is published after the cancel).
+func TestNotesPublishDirRestoresTheOldCopyWhenCancelled(t *testing.T) {
+	root := t.TempDir()
+	mk := func(name string, files ...string) string {
+		dir := filepath.Join(root, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range append(files, notesInstallMarker) {
+			if err := os.WriteFile(filepath.Join(dir, f), []byte(name), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	final, staging := mk("pack", "old.txt"), mk("pack.part", "new.txt")
+	ctx, cancel := context.WithCancel(context.Background())
+	keep := notesRename
+	notesRename = func(a, b string) error {
+		err := keep(a, b)
+		if b == final+".old" {
+			cancel() // the user quits right after the old copy was moved aside
+		}
+		return err
+	}
+	t.Cleanup(func() { notesRename = keep })
+	if err := notesPublishDir(ctx, final, staging); !errors.Is(err, context.Canceled) {
+		t.Fatalf("notesPublishDir = %v, want context.Canceled", err)
+	}
+	if _, err := os.Stat(filepath.Join(final, "old.txt")); err != nil {
+		t.Fatalf("the old pack was not restored: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(final, "new.txt")); err == nil {
+		t.Fatal("the new pack was published after the cancellation")
+	}
+}
+
+// (5) One ownership rule, the one fetch-models.sh applies: a real directory that holds the marker as a regular file, or
+// is empty. A marker that is a directory or a link, a directory of anybody's files and a link to a directory are not ours.
+// Mutation: notesOwnedDir, accept any marker entry (Lstat only) -> the marker-directory and marker-link rows RED.
+func TestNotesOwnedDirIsTheScriptsRule(t *testing.T) {
+	root := t.TempDir()
+	mkdir := func(name string) string {
+		dir := filepath.Join(root, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	withMarker := mkdir("with-marker")
+	_ = os.WriteFile(filepath.Join(withMarker, notesInstallMarker), nil, 0o600)
+	markerDir := mkdir("marker-dir")
+	_ = os.MkdirAll(filepath.Join(markerDir, notesInstallMarker), 0o755)
+	markerLink := mkdir("marker-link")
+	_ = os.Symlink("/etc/hosts", filepath.Join(markerLink, notesInstallMarker))
+	empty := mkdir("empty")
+	users := mkdir("users")
+	_ = os.WriteFile(filepath.Join(users, "mine.txt"), []byte("x"), 0o600)
+	link := filepath.Join(root, "link")
+	_ = os.Symlink(withMarker, link)
+	for name, want := range map[string]bool{withMarker: true, markerDir: false, markerLink: false, empty: true, users: false, link: false} {
+		if got := notesOwnedDir(name); got != want {
+			t.Errorf("notesOwnedDir(%s) = %v, want %v", filepath.Base(name), got, want)
+		}
+	}
+}
+
+// (5b) The marker has one definition: the daemon hands its name to the script. A directory the daemon's rule calls ours
+// is replaced by the real script run with the daemon's own argument list, and a user's directory is refused — so a
+// script that grew a marker name of its own, or a daemon that renamed it, fails here.
+// Mutation: notesDirFetchArgs, pass another marker name -> RED (the script sees the daemon's marked directory as foreign).
+func TestFetchScriptSharesTheDaemonsOwnershipContract(t *testing.T) {
+	script, err := filepath.Abs("../../scripts/fetch-models.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	served := filepath.Join(root, "served")
+	bin := filepath.Join(root, "bin")
+	for _, d := range []string{served, bin} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := map[string]string{"model.safetensors": "weights-bytes", "config.json": mlxConfigJSON("qwen3_5")}
+	entry := config.NotesModelEntry{Dir: "mdl", URL: "https://huggingface.co/example/m/resolve/0123456789abcdef0123456789abcdef01234567"}
+	for _, name := range []string{"model.safetensors", "config.json"} {
+		if err := os.WriteFile(filepath.Join(served, name), []byte(files[name]), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		entry.Files = append(entry.Files, config.NotesFile{Name: name, Bytes: int64(len(files[name])), SHA256: sha256Hex([]byte(files[name]))})
+	}
+	curl := "#!/bin/bash\nout=; prev=; url=\nfor a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; prev=$a; url=$a; done\n" +
+		"cp '" + served + "/'\"${url##*/}\" \"$out\"\n[ \"$prev\" != -w ] && :\nprintf 200\n"
+	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(curl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(dest string) (string, error) {
+		cmd := exec.Command("bash", append([]string{script}, notesDirFetchArgs(&entry, dest)...)...)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "OX_SAY_RETRY_SLEEP_UNIT=0")
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	// a directory the daemon's own rule calls ours (marker by the Go constant, the manifest's files, stale content)
+	ours := filepath.Join(root, "ours")
+	if err := os.MkdirAll(filepath.Join(ours, "mdl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{notesInstallMarker, "config.json"} {
+		if err := os.WriteFile(filepath.Join(ours, "mdl", f), []byte("stale"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !notesOwnedDir(filepath.Join(ours, "mdl")) {
+		t.Fatal("setup: the daemon does not call its own marked directory ours")
+	}
+	if out, err := run(ours); err != nil {
+		t.Fatalf("the script refused a directory the daemon calls ours: %v\n%s", err, out)
+	}
+	if got, _ := os.ReadFile(filepath.Join(ours, "mdl", "config.json")); string(got) != files["config.json"] {
+		t.Fatalf("the directory was not replaced: config.json = %q", got)
+	}
+	// a user's directory: refused by both
+	foreign := filepath.Join(root, "foreign")
+	if err := os.MkdirAll(filepath.Join(foreign, "mdl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(foreign, "mdl", "mine.txt"), []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if notesOwnedDir(filepath.Join(foreign, "mdl")) {
+		t.Fatal("setup: the daemon calls a user's directory ours")
+	}
+	if out, err := run(foreign); err == nil || !strings.Contains(out, "not created by ox-say") {
+		t.Fatalf("the script replaced a directory the daemon calls foreign: %v\n%s", err, out)
+	}
+	if got, _ := os.ReadFile(filepath.Join(foreign, "mdl", "mine.txt")); string(got) != "mine" {
+		t.Fatal("the user's file is gone")
+	}
 }
