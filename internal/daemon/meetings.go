@@ -1050,6 +1050,13 @@ func (d *Daemon) InstallNotesModel(id string) error {
 	if perr != nil {
 		return perr
 	}
+	// Install admission, from the real disk state: a model that is not there yet is not downloaded on a guess about
+	// memory that could not be read. A complete model (a pack-only install) is not held to it.
+	if fetchModel {
+		if code, reason := config.NotesInstallMemoryBlock(target, res.Host.HostMem); code != "" {
+			return fmt.Errorf("%w: %s", ErrNotesInstall, reason)
+		}
+	}
 	script := filepath.Join(d.Cfg.Home, fetchModelsScript)
 	if _, err := os.Stat(script); err != nil {
 		return fmt.Errorf("%w: %s is missing; reinstall ox-say", ErrNotesInstall, fetchModelsScript)

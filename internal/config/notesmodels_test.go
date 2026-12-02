@@ -160,11 +160,12 @@ func TestResolveNotesModel(t *testing.T) {
 				ModelsDir: dir, Host: host(48), Catalog: NotesCatalog,
 				Installed: notesHave(filepath.Join(dir, "Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf")),
 			},
-			// Only the 27B is on disk; automatic still names the default 9B —
-			// the uncensored file is used only when it is the saved pick.
-			wantID:        "qwen3.5-9b",
+			// Only the 27B is on disk; automatic still names the default (the
+			// MLX Inkling row on a 48 GB Apple Silicon Mac) — the uncensored
+			// file is used only when it is the saved pick.
+			wantID:        "inkling-2-mini-oq4e",
 			wantSrc:       NotesSourceAutomatic,
-			wantPath:      filepath.Join(dir, "Qwen3.5-9B-Q4_K_M.gguf"),
+			wantPath:      filepath.Join(dir, "Inkling-2-Mini-oQ4e-mtp"),
 			wantInstalled: false, wantCatalog: true,
 		},
 		{
@@ -454,11 +455,11 @@ func TestResolveNotesModelHonoursTheMemoryFloor(t *testing.T) {
 	if got.ID != "small" {
 		t.Fatalf("8 GB Mac resolved to %q, want the compact fallback", got.ID)
 	}
-	// Unknown memory blocks nothing (0 = cannot tell).
+	// Unknown memory (0 = cannot tell) counts as the smallest Mac: never the 24 GB model.
 	in.Host.HostMem = 0
 	got = ResolveNotesModel(in)
-	if got.ID != "big" {
-		t.Fatalf("unknown memory resolved to %q, want the standard model", got.ID)
+	if got.ID != "small" {
+		t.Fatalf("unknown memory resolved to %q, want the compact model (the lowest tier)", got.ID)
 	}
 }
 
@@ -470,12 +471,12 @@ func TestResolveNotesModelDropsAnUnknownSavedID(t *testing.T) {
 		ModelsDir: "/m", Host: notesHost(0, "arm64", 15, true), Catalog: NotesCatalog,
 		Installed: func(string) bool { return false },
 	})
-	if got.Source != NotesSourceAutomatic || got.ID != "qwen3.5-9b" {
-		t.Fatalf("an unknown saved id resolved to %+v, want the automatic 9B", got)
+	if got.Source != NotesSourceAutomatic || got.ID != "qwen3.5-4b" {
+		t.Fatalf("an unknown saved id resolved to %+v, want the automatic pick of an unknown-memory Mac (the 4B)", got)
 	}
 }
 
-// Today's catalog has only llama.cpp rows, so both today's supported host
+// The llama.cpp rows are all a 32 GB host is offered (the MLX row starts at 36 GB), so both today's supported host
 // families resolve exactly the entries they resolved before the schema
 // migration. The arm64 rows run under Transition; removing that fallback
 // leaves this test with no entry at all.
@@ -492,6 +493,9 @@ func TestResolveNotesModelKeepsTodaysHostsOnTheSameRows(t *testing.T) {
 			}
 			for i := range NotesCatalog {
 				row := &NotesCatalog[i]
+				if row.Engine == NotesEngineMLX {
+					continue // the MLX row starts at 36 GB: this host (32 GB) is exactly the one it must not change
+				}
 				installed := row.Path(dir)
 				got = ResolveNotesModel(NotesResolveInput{
 					ModelsDir: dir, Host: host, Catalog: NotesCatalog, Installed: notesHave(installed),
@@ -671,6 +675,10 @@ func notesMLXRowProblems(catalog []NotesModelEntry) []string {
 		if len(e.Revision) != 40 || !notesLowerHex(e.Revision) {
 			out = append(out, fmt.Sprintf("%s: revision %q is not a 40-hex pin", e.ID, e.Revision))
 		}
+		// One source for the commit: the URL the installer fetches from names exactly the pinned Revision.
+		if !strings.HasPrefix(e.URL, "https://huggingface.co/") || !strings.HasSuffix(e.URL, "/resolve/"+e.Revision) {
+			out = append(out, fmt.Sprintf("%s: URL %q does not end in /resolve/<Revision %s>", e.ID, e.URL, e.Revision))
+		}
 		if e.MinMacOS < 15 {
 			out = append(out, fmt.Sprintf("%s: MinMacOS = %d, want at least 15", e.ID, e.MinMacOS))
 		}
@@ -678,6 +686,10 @@ func notesMLXRowProblems(catalog []NotesModelEntry) []string {
 			out = append(out, fmt.Sprintf("%s: ResidentBytes = %d, want the model's resident memory", e.ID, e.ResidentBytes))
 		} else if need := e.ResidentBytes + 17*bytesPerGB; int64(e.MinMemoryGB)*bytesPerGB < need {
 			out = append(out, fmt.Sprintf("%s: MinMemoryGB = %d, want at least %.1f GB resident + 17 GB overhead", e.ID, e.MinMemoryGB, float64(e.ResidentBytes)/bytesPerGB))
+		}
+		// The plan's F2 bound: ceil(TotalBytes/GiB * 1.2) + 12, in integers (TotalBytes*12 / (10*GiB), rounded up).
+		if bound := (e.TotalBytes()*12+10*bytesPerGB-1)/(10*bytesPerGB) + 12; int64(e.MinMemoryGB) < bound {
+			out = append(out, fmt.Sprintf("%s: MinMemoryGB = %d, want at least ceil(TotalBytes %d / GiB x 1.2) + 12 = %d (F2)", e.ID, e.MinMemoryGB, e.TotalBytes(), bound))
 		}
 	}
 	return out
@@ -701,7 +713,7 @@ func TestNotesCatalogMLXRowsArePinned(t *testing.T) {
 func TestNotesCatalogMLXMemoryFloorUsesResidentBytes(t *testing.T) {
 	row := NotesModelEntry{
 		ID: "mlx-resident", Kind: NotesKindStandard, Name: "MLX resident",
-		Engine: NotesEngineMLX, Dir: "mlx-resident", Revision: strings.Repeat("a", 40),
+		Engine: NotesEngineMLX, Dir: "mlx-resident", Revision: strings.Repeat("a", 40), URL: "https://huggingface.co/x/y/resolve/" + strings.Repeat("a", 40),
 		Files: []NotesFile{
 			{Name: "weights.safetensors", Bytes: 1<<30 - 100, SHA256: strings.Repeat("b", 64)},
 			{Name: "config.json", Bytes: 100, SHA256: strings.Repeat("c", 64)},
@@ -718,6 +730,262 @@ func TestNotesCatalogMLXMemoryFloorUsesResidentBytes(t *testing.T) {
 	row.MinMemoryGB = 24
 	if problems := notesMLXRowProblems([]NotesModelEntry{row}); len(problems) != 0 {
 		t.Fatalf("24 GB floor problems = %v, want none", problems)
+	}
+}
+
+// A repin that updates only one of Revision and URL leaves both well-formed but pointing at different commits, and the
+// installer follows the URL. Mutation: change the revision in the URL of a row -> RED.
+func TestNotesCatalogMLXURLNamesTheRevision(t *testing.T) {
+	var ink NotesModelEntry
+	for _, e := range NotesCatalog {
+		if e.ID == "inkling-2-mini-oq4e" {
+			ink = e
+		}
+	}
+	if ink.ID == "" {
+		t.Fatal("the catalog has no Inkling-2-Mini oQ4e row")
+	}
+	if problems := notesMLXRowProblems([]NotesModelEntry{ink}); len(problems) != 0 {
+		t.Fatalf("the shipped row has problems: %v", problems)
+	}
+	drift := ink
+	drift.URL = strings.Replace(ink.URL, ink.Revision, strings.Repeat("0", 40), 1)
+	if problems := strings.Join(notesMLXRowProblems([]NotesModelEntry{drift}), "\n"); !strings.Contains(problems, "does not end in /resolve/") {
+		t.Fatalf("a URL at another commit than Revision: problems = %q, want the URL/Revision mismatch", problems)
+	}
+}
+
+// The F2 floor of the real MLX row is bound twice, because either bound alone lets a typo through: the resident rule
+// (floor >= ResidentBytes + 17 GB, the 9B precedent: ~7 GB resident needs 24 GB) and the plan's F2 download bound
+// (floor >= ceil(TotalBytes/GiB x 1.2) + 12). The Inkling row is 36 GB; its 31 typo (the F2 bound alone) and a 9B-sized
+// 24 -> 19 typo must both fail. Mutation: notesMLXRowProblems, drop either comparison -> the matching case goes RED.
+func TestNotesCatalogMLXFloorIsBoundByBothRules(t *testing.T) {
+	var ink NotesModelEntry
+	for _, e := range NotesCatalog {
+		if e.ID == "inkling-2-mini-oq4e" {
+			ink = e
+		}
+	}
+	if ink.ID == "" {
+		t.Fatal("the catalog has no Inkling-2-Mini oQ4e row")
+	}
+	nine := NotesModelEntry{
+		ID: "mlx-9b-shaped", Kind: NotesKindStandard, Name: "MLX 9B shaped",
+		Engine: NotesEngineMLX, Dir: "nine", Revision: strings.Repeat("a", 40), URL: "https://huggingface.co/x/y/resolve/" + strings.Repeat("a", 40),
+		Files:         []NotesFile{{Name: "w.safetensors", Bytes: 5_680_522_464, SHA256: strings.Repeat("b", 64)}},
+		ResidentBytes: 7 << 30, MinMemoryGB: 24, MinMacOS: 15, Arch: "arm64",
+	}
+	// Small resident, big download: only the F2 download bound can fail it (20 GiB x 1.2 = 24, + 12 = 36).
+	big := NotesModelEntry{
+		ID: "mlx-big-download", Kind: NotesKindStandard, Name: "MLX big download",
+		Engine: NotesEngineMLX, Dir: "big", Revision: strings.Repeat("a", 40), URL: "https://huggingface.co/x/y/resolve/" + strings.Repeat("a", 40),
+		Files:         []NotesFile{{Name: "w.safetensors", Bytes: 20 << 30, SHA256: strings.Repeat("b", 64)}},
+		ResidentBytes: 1 << 30, MinMemoryGB: 36, MinMacOS: 15, Arch: "arm64",
+	}
+	for _, tc := range []struct {
+		name  string
+		row   NotesModelEntry
+		floor int
+		want  string // "" = no problem
+	}{
+		{"the real Inkling floor", ink, ink.MinMemoryGB, ""},
+		{"Inkling 36 -> 31 (resident rule)", ink, 31, "MinMemoryGB = 31"},
+		{"9B-shaped 24", nine, 24, ""},
+		{"9B-shaped 24 -> 19 (resident rule)", nine, 19, "MinMemoryGB = 19"},
+		{"20 GiB download at 36", big, 36, ""},
+		{"20 GiB download 36 -> 35 (F2 download bound)", big, 35, "F2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := tc.row
+			row.MinMemoryGB = tc.floor
+			got := strings.Join(notesMLXRowProblems([]NotesModelEntry{row}), "\n")
+			switch {
+			case tc.want == "" && got != "":
+				t.Fatalf("problems = %q, want none", got)
+			case tc.want != "" && !strings.Contains(got, tc.want):
+				t.Fatalf("problems = %q, want one containing %q", got, tc.want)
+			}
+		})
+	}
+	// The F2 bound is what the Inkling row would be allowed down to by the download alone; the 36 above it is the
+	// resident rule's. Both are checked on the row as shipped.
+	if bound := (ink.TotalBytes()*12+10*bytesPerGB-1)/(10*bytesPerGB) + 12; bound != 31 {
+		t.Fatalf("F2 bound for the Inkling row = %d, want 31 (the plan's oQ4e figure)", bound)
+	}
+}
+
+// The catalog as it ships, per host: Apple Silicon from 36 GB is answered the MLX Inkling row; below it (32, 24, 16)
+// nothing changed, the GGUF rows serve it; macOS 14 on Apple Silicon has no notes engine; Intel keeps its GGUFs
+// (16 GB the 4B, 24 GB the 9B). Nothing installed, the engine pack in place, so the answer is the download target.
+// Mutations: the Inkling row's MinMemoryGB 36 -> 32 -> the 32 GB row goes RED; its Arch "arm64" -> "" or MinMacOS 15 -> 14
+// -> TestNotesCatalogMLXRowsArePinned / ...FloorIsBoundByBothRules go RED (the host table alone cannot see them: the
+// engine preference keeps Intel on GGUF and the arm64 OS floor already blocks macOS 14).
+func TestNotesCatalogPerHost(t *testing.T) {
+	pack := filepath.Join(t.TempDir(), "pack")
+	bin := filepath.Join(t.TempDir(), "ox-llm")
+	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{NotesBin: bin, NotesMLXPackDir: pack}
+	if err := os.MkdirAll(filepath.Dir(cfg.NotesMLXPython()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.NotesMLXPython(), []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		host   NotesHost
+		wantID string // "" = no catalog row offered
+		code   string
+	}{
+		{"arm64 48 GB", notesHost(48, "arm64", 15, true), "inkling-2-mini-oq4e", NotesReasonModelMissing},
+		{"arm64 36 GB", notesHost(36, "arm64", 15, true), "inkling-2-mini-oq4e", NotesReasonModelMissing},
+		{"arm64 32 GB", notesHost(32, "arm64", 15, true), "qwen3.5-9b", NotesReasonModelMissing},
+		{"arm64 24 GB", notesHost(24, "arm64", 15, true), "qwen3.5-9b", NotesReasonModelMissing},
+		{"arm64 16 GB", notesHost(16, "arm64", 15, true), "qwen3.5-4b", NotesReasonModelMissing},
+		{"arm64 macOS 14", notesHost(48, "arm64", 14, true), "", NotesReasonUnsupportedOS},
+		{"x86 16 GB", notesHost(16, "x86_64", 15, false), "qwen3.5-4b", NotesReasonModelMissing},
+		{"x86 24 GB", notesHost(24, "x86_64", 15, false), "qwen3.5-9b", NotesReasonModelMissing},
+		{"x86 48 GB", notesHost(48, "x86_64", 15, false), "qwen3.5-9b", NotesReasonModelMissing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ResolveNotesModel(NotesResolveInput{ModelsDir: "/models", Host: tc.host, Catalog: NotesCatalog, Installed: notesHave()})
+			if tc.wantID != "" && got.ID != tc.wantID {
+				t.Fatalf("resolved %s (%+v), want %s", got.ID, got, tc.wantID)
+			}
+			if code, reason := cfg.NotesBlock(got); code != tc.code {
+				t.Fatalf("NotesBlock = %q (%s), want %q", code, reason, tc.code)
+			}
+		})
+	}
+}
+
+// A Mac whose memory could not be read is treated as the smallest one the catalog serves: it must never be handed the
+// 36 GB Inkling row (a 16 GB Mac would get a 17 GB model) nor the 24 GB 9B. The block reason must not claim a fit either:
+// it stays the model_missing of the low-tier row.
+// Mutation: notesFits, return true for hostMem == 0 again -> RED (arm64 resolves to the Inkling row).
+func TestNotesUnknownMemoryNeverPicksALargeModel(t *testing.T) {
+	cfg := &Config{NotesBin: writeFakeExe(t, filepath.Join(t.TempDir(), "ox-llm")), NotesMLXPackDir: filepath.Join(t.TempDir(), "pack")}
+	if err := os.MkdirAll(filepath.Dir(cfg.NotesMLXPython()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.NotesMLXPython(), []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, arch := range []string{"arm64", "x86_64"} {
+		t.Run(arch, func(t *testing.T) {
+			got := ResolveNotesModel(NotesResolveInput{ModelsDir: "/models", Host: notesHost(0, arch, 15, arch == "arm64"), Catalog: NotesCatalog, Installed: notesHave()})
+			if got.ID != "qwen3.5-4b" || got.Entry == nil || got.Entry.MinMemoryGB > NotesMinMemoryGB {
+				t.Fatalf("unknown memory on %s resolved to %s, want the 16 GB row qwen3.5-4b", arch, got.ID)
+			}
+			if code, reason := cfg.NotesBlock(got); code != NotesReasonModelMissing || strings.Contains(reason, "Inkling") {
+				t.Fatalf("NotesBlock = %q (%s), want model_missing for the low-tier row", code, reason)
+			}
+		})
+	}
+}
+
+// Unknown memory blocks DOWNLOADS, never an installed model. Install admission (NotesInstallMemoryBlock, the same
+// notesFits as automatic selection) refuses a not-yet-installed row above the lowest tier in words that say the memory
+// could not be read; a complete installed Inkling or 9B keeps resolving and NotesBlock does not call it unsupported.
+// Mutations: NotesInstallMemoryBlock, return "" -> the refusal rows go RED; ResolveNotesModel, drop the
+// `|| in.Host.HostMem == 0` on the installed check -> the installed rows resolve to the 4B and go RED; NotesBlock,
+// put an unknown-memory refusal back -> the installed rows go RED (unsupported).
+func TestUnknownMemoryBlocksDownloadsNotInstalledModels(t *testing.T) {
+	cfg := &Config{NotesBin: writeFakeExe(t, filepath.Join(t.TempDir(), "ox-llm")), NotesMLXPackDir: filepath.Join(t.TempDir(), "pack")}
+	if err := os.MkdirAll(filepath.Dir(cfg.NotesMLXPython()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.NotesMLXPython(), []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]*NotesModelEntry{}
+	for i := range NotesCatalog {
+		byID[NotesCatalog[i].ID] = &NotesCatalog[i]
+	}
+	dir := "/models"
+	for _, tc := range []struct {
+		name   string
+		arch   string
+		id     string
+		wantID string
+	}{
+		{"installed Inkling on arm64", "arm64", "inkling-2-mini-oq4e", "inkling-2-mini-oq4e"},
+		{"installed 9B on arm64", "arm64", "qwen3.5-9b", "qwen3.5-9b"},
+		{"installed 9B on Intel", "x86_64", "qwen3.5-9b", "qwen3.5-9b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := notesHost(0, tc.arch, 15, tc.arch == "arm64")
+			e := byID[tc.id]
+			got := ResolveNotesModel(NotesResolveInput{ModelsDir: dir, Host: host, Catalog: NotesCatalog, Installed: notesHave(e.Path(dir))})
+			if got.ID != tc.wantID || !got.Installed {
+				t.Fatalf("resolved %s installed=%v, want the installed %s to keep serving", got.ID, got.Installed, tc.wantID)
+			}
+			if code, reason := cfg.NotesBlock(got); code == NotesReasonUnsupported {
+				t.Fatalf("NotesBlock = %q (%s): an installed model must keep serving on unreadable memory", code, reason)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		id      string
+		refused bool
+	}{{"inkling-2-mini-oq4e", true}, {"qwen3.5-9b", true}, {"qwen3.5-4b", false}} {
+		code, reason := NotesInstallMemoryBlock(byID[tc.id], 0)
+		if tc.refused && (code != NotesReasonUnsupported || !strings.Contains(reason, "memory could not be read")) {
+			t.Errorf("install admission of %s with unknown memory = %q (%s), want the unreadable-memory refusal", tc.id, code, reason)
+		}
+		if !tc.refused && code != "" {
+			t.Errorf("install admission of %s (the lowest tier) = %q, want none", tc.id, code)
+		}
+	}
+	if code, _ := NotesInstallMemoryBlock(byID["inkling-2-mini-oq4e"], 48<<30); code != "" {
+		t.Errorf("known memory is NotesBlock's business, got %q from install admission", code)
+	}
+}
+
+// An arm64 host that is not macOS (a Linux CI runner, a container) has no MLX: no row is offered, preferred or named as
+// the blocked target, so notes there answer engine_missing like any host without an engine, never unsupported_os for a
+// row that can never run (#708 CI).
+// Mutation: notesEngineArchSupported, drop `&& !h.NoMLX` -> RED (the Inkling row resolves and is blocked by the OS).
+func TestNotesNonMacOSHostHasNoMLX(t *testing.T) {
+	host := notesHost(64, "arm64", 0, false)
+	host.NoMLX = true
+	got := ResolveNotesModel(NotesResolveInput{ModelsDir: "/models", Host: host, Catalog: NotesCatalog, Installed: notesHave()})
+	if got.Entry != nil && got.Entry.Engine == NotesEngineMLX {
+		t.Fatalf("a non-macOS arm64 host resolved the MLX row %s", got.ID)
+	}
+	if e := NotesAutomaticEntry(NotesCatalog, host); e != nil && e.Engine == NotesEngineMLX {
+		t.Fatalf("the automatic entry of a non-macOS host is the MLX row %s", e.ID)
+	}
+	if notesPreferredEngine(host) == NotesEngineMLX {
+		t.Fatal("a non-macOS host prefers MLX")
+	}
+	cfg := &Config{NotesBin: filepath.Join(t.TempDir(), "missing")}
+	if code, _ := cfg.NotesBlock(got); code == NotesReasonUnsupportedOS {
+		t.Fatalf("NotesBlock = %q for a host with no MLX, want an engine verdict", code)
+	}
+	// The same host with macOS 15 and no flag is Apple Silicon again.
+	host.NoMLX = false
+	host.MacOSMajor = 15
+	if e := NotesAutomaticEntry(NotesCatalog, host); e == nil || e.Engine != NotesEngineMLX {
+		t.Fatalf("an arm64 Mac on macOS 15 lost its MLX row: %+v", e)
+	}
+}
+
+// The #708 CI failure end to end: a Linux arm64 runner (no macOS version, no ox-llm) must answer engine_missing from
+// NotesBlock for the real catalog, as a daemon without an engine does, not unsupported_os for the Inkling row.
+func TestNotesLinuxArm64RunnerReportsNoEngineNotUnsupportedOS(t *testing.T) {
+	old := notesGOOS
+	notesGOOS = "linux"
+	t.Cleanup(func() { notesGOOS = old })
+	cfg := &Config{HostArch: "arm64", HostMemoryBytes: 64 << 30, NotesBin: filepath.Join(t.TempDir(), "missing-ox-llm")}
+	res := cfg.ResolveNotes(nil, func(string) bool { return false })
+	if res.Entry != nil && res.Entry.Engine == NotesEngineMLX {
+		t.Fatalf("a Linux arm64 runner resolved %s", res.ID)
+	}
+	if code, reason := cfg.NotesBlock(res); code != NotesReasonEngineMissing {
+		t.Fatalf("NotesBlock = %q (%s), want engine_missing", code, reason)
 	}
 }
 
