@@ -848,6 +848,122 @@ case $out in
     *) fail "freshline: exit $rc: $out" ;;
 esac
 
+# --- --notes-dir: an MLX model directory, every file verified, the final path only by rename --------------------------
+# The files are served by a fake curl from $nd/served; the manifest below is what the daemon derives from the catalog.
+# Mutations that must turn this RED:
+#   * fetch-models.sh: delete the final `mv "$dest/$notes_dir.part" "$dest/$notes_dir"` -> "a complete run renames
+#     the staging directory to the final path" fails
+#   * fetch-models.sh: stage the files under "$notes_dir" instead of "$notes_dir.part" (the `models+=(` line) ->
+#     "an interrupted run leaves no final directory" fails
+#   * fetch-models.sh: delete the size check -> "a file of the wrong size is refused" fails
+#   * fetch-models.sh: delete a case arm of the --notes-dir argument checks -> the matching "refused" check fails
+nd=$tmp/notesdir; mkdir -p "$nd/bin" "$nd/served"
+nd_rev=0123456789abcdef0123456789abcdef01234567
+nd_url=https://huggingface.co/example/model-mlx/resolve/$nd_rev
+printf 'weights-bytes-weights-bytes' > "$nd/served/model.safetensors"
+printf '{"model_type":"qwen3_5"}' > "$nd/served/config.json"
+nd_w_sha=$(shasum -a 256 "$nd/served/model.safetensors" | cut -d' ' -f1)
+nd_c_sha=$(shasum -a 256 "$nd/served/config.json" | cut -d' ' -f1)
+nd_w_size=$(wc -c < "$nd/served/model.safetensors" | tr -d ' ')
+nd_c_size=$(wc -c < "$nd/served/config.json" | tr -d ' ')
+cat > "$nd/bin/curl" <<'FAKE'
+#!/bin/bash
+d=$(dirname "$(dirname "$0")")
+out= prev= wfmt= url=
+for a in "$@"; do
+    [ "$prev" = -o ] && out=$a
+    [ "$prev" = -w ] && wfmt=$a
+    prev=$a
+    url=$a
+done
+status() { [ -n "$wfmt" ] && printf '%s' "${wfmt//%\{http_code\}/$1}"; return 0; }
+name=${url##*/}
+echo "$url" >> "$d/urls"
+if [ "$name" = "$(cat "$d/fail-on" 2>/dev/null)" ]; then status 404; exit 22; fi
+cp "$d/served/$name" "$out"
+status 200
+exit 0
+FAKE
+chmod +x "$nd/bin/curl"
+nd_args=(--notes-dir mdl "$nd_url" "model.safetensors:$nd_w_sha:$nd_w_size" "config.json:$nd_c_sha:$nd_c_size")
+run_nd() { # dest
+    PATH="$nd/bin:$PATH" OX_SAY_RETRY_SLEEP_UNIT=0 bash "$root/scripts/fetch-models.sh" "${nd_args[@]}" "$1" 2>&1
+}
+# usage errors: exit 2 before anything is created or fetched
+bad_nd() { # label args...
+    local label=$1; shift
+    out=$(PATH="$nd/bin:$PATH" bash "$root/scripts/fetch-models.sh" "$@" "$tmp/nd-bad" 2>&1); rc=$?
+    case $out in *"unknown option"*) rc=unknown-option ;; esac # the option itself must exist: a usage error about its arguments
+    if [ "$rc" = 2 ] && [ ! -e "$tmp/nd-bad" ] && [ ! -e "$nd/urls" ]; then pass "$label"; else fail "$label: exit $rc, $out"; fi
+}
+bad_nd "a --notes-dir call with a path for a directory name is refused" --notes-dir sub/mdl "$nd_url" "config.json:$nd_c_sha:$nd_c_size"
+bad_nd "a --notes-dir call with no file is refused" --notes-dir mdl "$nd_url"
+bad_nd "a --notes-dir call with a non-HF URL is refused" --notes-dir mdl "https://example.com/x/resolve/$nd_rev" "config.json:$nd_c_sha:$nd_c_size"
+bad_nd "a --notes-dir call with a floating revision is refused" --notes-dir mdl https://huggingface.co/example/m/resolve/main "config.json:$nd_c_sha:$nd_c_size"
+bad_nd "a --notes-dir call with a file name that leaves the directory is refused" --notes-dir mdl "$nd_url" "../config.json:$nd_c_sha:$nd_c_size"
+bad_nd "--notes-dir next to --notes is refused" --notes-dir mdl "$nd_url" "config.json:$nd_c_sha:$nd_c_size" --notes "$name" "$notes_sha" "$notes_url"
+# an interrupted run: the second file fails
+d=$tmp/nd-crash; mkdir -p "$d"
+printf 'config.json' > "$nd/fail-on"
+out=$(run_nd "$d"); rc=$?
+if [ "$rc" -ne 0 ]; then pass "an interrupted --notes-dir run fails (exit $rc)"; else fail "an interrupted run exited 0: $out"; fi
+if [ ! -e "$d/mdl" ]; then pass "an interrupted run leaves no final directory"; else fail "the final directory exists after a failed run: $(ls "$d")"; fi
+if [ -f "$d/mdl.part/model.safetensors" ]; then pass "an interrupted run keeps the verified file in the staging directory"; else fail "no staging directory: $(ls "$d")"; fi
+# the next run resumes in the staging directory and completes
+: > "$nd/fail-on"; : > "$nd/urls"
+out=$(run_nd "$d"); rc=$?
+if [ "$rc" -eq 0 ] && [ -f "$d/mdl/model.safetensors" ] && [ -f "$d/mdl/config.json" ]; then pass "a complete run renames the staging directory to the final path"; else fail "complete run: exit $rc, $out; $(ls "$d" "$d/mdl" 2>&1)"; fi
+if [ ! -e "$d/mdl.part" ]; then pass "the staging directory is gone once renamed"; else fail "mdl.part is still there"; fi
+if ! grep -q 'model.safetensors' "$nd/urls"; then pass "the file that already passed is not fetched again"; else fail "the verified file was fetched again: $(cat "$nd/urls")"; fi
+# a wrong checksum: refused, no final directory
+d=$tmp/nd-sum; mkdir -p "$d"
+printf 'tampered' > "$nd/served/config.json"
+out=$(run_nd "$d"); rc=$?
+printf '{"model_type":"qwen3_5"}' > "$nd/served/config.json"
+if [ "$rc" -ne 0 ] && [ ! -e "$d/mdl" ]; then pass "a file with a wrong checksum fails the run and leaves no final directory"; else fail "checksum: exit $rc, $out"; fi
+case $out in *"checksum mismatch for mdl.part/config.json"*) pass "the mismatch names the file" ;; *) fail "no mismatch message: $out" ;; esac
+# the manifest's size is checked as well
+d=$tmp/nd-size; mkdir -p "$d"
+out=$(PATH="$nd/bin:$PATH" bash "$root/scripts/fetch-models.sh" --notes-dir mdl "$nd_url" "model.safetensors:$nd_w_sha:$((nd_w_size + 1))" "config.json:$nd_c_sha:$nd_c_size" "$d" 2>&1); rc=$?
+if [ "$rc" -ne 0 ] && [ ! -e "$d/mdl" ]; then pass "a file of the wrong size is refused"; else fail "size: exit $rc, $out"; fi
+
+# SEC-CR-001: a directory at the final path that the installer did not create is never replaced or deleted. It is
+# refused before anything is downloaded; one the installer made (it carries the marker) is swapped by rename, the old
+# one deleted only after the new one is in place, and brought back when the rename fails.
+# Mutations that must turn this RED:
+#   * fetch-models.sh: delete the `! -f "$dest/$notes_dir/$install_marker"` refusal (the early one) -> "a foreign
+#     directory is refused before any download" and "the user's file is untouched" fail
+#   * fetch-models.sh: `rm -rf` the final directory before the mv -> "the user's file is untouched" fails
+#   * fetch-models.sh: delete the `mv "$aside" "$final"` restore -> "a failed rename brings the old model back" fails
+d=$tmp/nd-foreign; mkdir -p "$d/mdl"
+echo "my notes" > "$d/mdl/mine.txt"
+: > "$nd/urls"
+out=$(run_nd "$d"); rc=$?
+if [ "$rc" -ne 0 ]; then pass "a foreign directory at the final path is refused (exit $rc)"; else fail "a foreign directory was replaced: $out"; fi
+case $out in *"was not created by ox-say"*) pass "the refusal says why" ;; *) fail "no reason in: $out" ;; esac
+if [ ! -s "$nd/urls" ]; then pass "a foreign directory is refused before any download"; else fail "it downloaded first: $(cat "$nd/urls")"; fi
+if [ "$(cat "$d/mdl/mine.txt" 2>/dev/null)" = "my notes" ] && [ ! -e "$d/mdl.part" ]; then pass "the user's file is untouched"; else fail "the user's directory was touched: $(ls -A "$d" "$d/mdl")"; fi
+# ours: a complete install, then a second install over it
+d=$tmp/nd-ours; mkdir -p "$d"
+out=$(run_nd "$d"); rc=$?
+if [ "$rc" -eq 0 ] && [ -f "$d/mdl/.ox-say-install" ]; then pass "an install writes its marker"; else fail "no marker after an install: $rc $out $(ls -A "$d/mdl" 2>&1)"; fi
+echo "from the first install" > "$d/mdl/old-extra.txt"
+out=$(run_nd "$d"); rc=$?
+if [ "$rc" -eq 0 ] && [ ! -e "$d/mdl/old-extra.txt" ] && [ ! -e "$d/mdl.old" ] && [ -f "$d/mdl/config.json" ]; then pass "an installer-made directory is replaced and the old copy removed"; else fail "replace ours: $rc $out $(ls -A "$d" "$d/mdl" 2>&1)"; fi
+# the rename into place fails: the old one is back
+echo "keep me" > "$d/mdl/old-extra.txt"
+mkdir -p "$nd/failmv"
+cat > "$nd/failmv/mv" <<'FAKE'
+#!/bin/bash
+case "$1" in
+    *.part) [ "$FAIL_MV_TO" = "${!#}" ] && exit 1 ;;
+esac
+exec /bin/mv "$@"
+FAKE
+chmod +x "$nd/failmv/mv"
+out=$(PATH="$nd/failmv:$nd/bin:$PATH" FAIL_MV_TO="$d/mdl" OX_SAY_RETRY_SLEEP_UNIT=0 bash "$root/scripts/fetch-models.sh" "${nd_args[@]}" "$d" 2>&1); rc=$?
+if [ "$rc" -ne 0 ] && [ "$(cat "$d/mdl/old-extra.txt" 2>/dev/null)" = "keep me" ]; then pass "a failed rename brings the old model back"; else fail "restore: $rc $out $(ls -A "$d" "$d/mdl" 2>&1)"; fi
+
 if [ -e "$tmp/nonet-calls" ]; then fail "the no-network curl stub was reached: $(cat "$tmp/nonet-calls")"; else pass "no test reached the network"; fi
 
 echo

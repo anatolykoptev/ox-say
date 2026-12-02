@@ -28,19 +28,51 @@ import (
 // /v1/meetings/notes-model: {"id":"<catalog id>"} or {"path":"/abs/x.gguf"}.
 const notesChoiceFile = "notes-model.json"
 
-// notesInstalled is the resolver's "is the model there": a regular file, like the model check every other gate
-// makes, or a model directory that holds its config.json. The directory's completeness against the catalog manifest is
-// the installer's check, not this one.
+// notesInstalled is the resolver's "is the model there". A catalog model directory is installed only when its whole
+// manifest is (notesManifestComplete): the entry comes from the one by-path lookup. Any other directory — the user's
+// own MLX folder — counts once it holds its config.json (admission checked the rest); anything else is a regular file,
+// like the model check every other gate makes.
 func notesInstalled(path string) bool {
 	st, err := os.Stat(path)
 	if err != nil {
 		return false
 	}
-	if st.IsDir() {
-		cf, err := os.Stat(filepath.Join(path, "config.json"))
-		return err == nil && cf.Mode().IsRegular()
+	if !st.IsDir() {
+		return st.Mode().IsRegular()
 	}
-	return st.Mode().IsRegular()
+	if e := config.NotesEntryForPath(config.NotesCatalog, path); e != nil && e.Dir != "" {
+		return notesManifestComplete(path, e)
+	}
+	cf, err := os.Stat(filepath.Join(path, "config.json"))
+	return err == nil && cf.Mode().IsRegular()
+}
+
+// notesInstalledEntry reports whether the catalog entry is completely installed under modelsDir: a GGUF row's file is
+// a regular file, an MLX row's directory holds every manifest file at its exact size.
+func notesInstalledEntry(modelsDir string, e *config.NotesModelEntry) bool {
+	if e == nil {
+		return false
+	}
+	if e.Dir == "" {
+		st, err := os.Stat(e.Path(modelsDir))
+		return err == nil && st.Mode().IsRegular()
+	}
+	return notesManifestComplete(e.Path(modelsDir), e)
+}
+
+// notesManifestComplete is the manifest check of a model directory: every file the catalog lists is there, a regular
+// file (a link to one counts), at exactly its pinned size. A partial directory never counts as installed.
+func notesManifestComplete(dir string, e *config.NotesModelEntry) bool {
+	if len(e.Files) == 0 {
+		return false
+	}
+	for _, f := range e.Files {
+		st, err := os.Stat(filepath.Join(dir, f.Name))
+		if err != nil || !st.Mode().IsRegular() || st.Size() != f.Bytes {
+			return false
+		}
+	}
+	return true
 }
 
 // readNotesChoice loads the saved choice. Absent, unreadable, malformed JSON,
@@ -172,7 +204,7 @@ func (d *Daemon) notesModelChoices() []notesModelChoice {
 	out := make([]notesModelChoice, 0, len(config.NotesCatalog))
 	for i := range config.NotesCatalog {
 		e := &config.NotesCatalog[i]
-		installed := notesInstalled(e.Path(d.Cfg.ModelsDir())) // the resolver's predicate: a file, or a model folder
+		installed := notesInstalledEntry(d.Cfg.ModelsDir(), e) // the whole manifest of a model directory, one file of a GGUF
 		out = append(out, notesModelChoice{
 			ID: e.ID, Name: e.Name, Kind: e.Kind, Bytes: e.TotalBytes(),
 			Installed: installed,

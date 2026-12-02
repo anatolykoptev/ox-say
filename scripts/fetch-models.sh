@@ -14,6 +14,11 @@
 #                                                 fetches this one model and nothing else; the daemon names the
 #                                                 catalog file, its pinned SHA-256 and its pinned resolve URL, and
 #                                                 runs it from $OX_SAY_HOME/fetch-models.sh.
+#   an MLX notes model directory, --notes-dir <dir> <base-url> <name:sha256:bytes>...
+#                                                 fetches every listed file of one catalog model into <dest>/<dir>.part/ (each
+#                                                 SHA-256 and size verified, an interrupted run resumes there) and renames the
+#                                                 directory to <dest>/<dir> only when all of them passed: the final path never
+#                                                 holds a partial model. The daemon names the files from the catalog manifest.
 #   Nemotron 3 Diarization fast128 (OpenMDW-1.1), 5 files and 2 documents, 199 MB, in <dest>/diar/nemotron-3-diarization/:
 #                                                 who spoke on a group call (ox-diar). In the default set and in --diar-only
 #                                                 on every Apple Silicon Mac, whatever its macOS; --nemotron-only fetches just it.
@@ -26,7 +31,7 @@
 #                                                 the daemon runs --clean-only on the user's first use of cleanup. Apple Silicon
 #                                                 and Intel alike (no hardware test here; the daemon decides what runs).
 #
-# Usage: scripts/fetch-models.sh [--with-whisper] [--with-voxcpm2] [--with-parakeet-f16] [--notes <file> <sha256> <url>] [--diar-only] [--nemotron-only] [--clean-only] [dest]   (any order)
+# Usage: scripts/fetch-models.sh [--with-whisper] [--with-voxcpm2] [--with-parakeet-f16] [--notes <file> <sha256> <url>] [--notes-dir <dir> <url> <name:sha256:bytes>...] [--diar-only] [--nemotron-only] [--clean-only] [dest]   (any order)
 #   dest defaults to "$OX_SAY_HOME/models" (OX_SAY_HOME defaults to
 #   ~/Library/Application Support/ox-say).
 #   OX_SAY_MODELS_FROM=<dir> copies matching files from a local dir instead of
@@ -40,6 +45,10 @@ notes_only=0
 notes_file=
 notes_sha=
 notes_url=
+notes_dir_only=0
+notes_dir=
+notes_dir_url=
+notes_dir_specs=()
 diar_only=0
 nemotron_only=0
 clean_only=0
@@ -64,6 +73,25 @@ while [ $# -gt 0 ]; do
             notes_url=$4
             shift 3
             ;;
+        --notes-dir)
+            if [ "$notes_dir_only" = 1 ]; then
+                echo "--notes-dir may be given once" >&2
+                exit 2
+            fi
+            if [ $# -lt 4 ]; then
+                echo "--notes-dir wants a directory name, a pinned Hugging Face URL and at least one name:sha256:bytes" >&2
+                exit 2
+            fi
+            notes_dir_only=1
+            notes_dir=$2
+            notes_dir_url=$3
+            shift 2
+            # The file specs follow the URL; the destination, when given, is the first argument that is not one.
+            while [ $# -ge 2 ] && [[ $2 =~ ^[^:]+:[0-9a-f]{64}:[0-9]+$ ]]; do
+                notes_dir_specs+=("$2")
+                shift
+            done
+            ;;
         --diar-only) diar_only=1 ;;
         --nemotron-only) nemotron_only=1 ;;
         --clean-only) clean_only=1 ;;
@@ -79,11 +107,11 @@ while [ $# -gt 0 ]; do
     shift
 done
 # --notes, --diar-only, --nemotron-only and --clean-only each replace the model list; an option for another model would be dropped without a word.
-if [ $((notes_only + diar_only + nemotron_only + clean_only)) -gt 1 ]; then
-    echo "--notes, --diar-only, --nemotron-only and --clean-only select different model sets; give one" >&2
+if [ $((notes_only + notes_dir_only + diar_only + nemotron_only + clean_only)) -gt 1 ]; then
+    echo "--notes, --notes-dir, --diar-only, --nemotron-only and --clean-only select different model sets; give one" >&2
     exit 2
 fi
-if [ "$notes_only" = 1 ] || [ "$diar_only" = 1 ] || [ "$nemotron_only" = 1 ] || [ "$clean_only" = 1 ]; then
+if [ "$notes_only" = 1 ] || [ "$notes_dir_only" = 1 ] || [ "$diar_only" = 1 ] || [ "$nemotron_only" = 1 ] || [ "$clean_only" = 1 ]; then
     if [ "$with_whisper" = 1 ] || [ "$with_voxcpm2" = 1 ] || [ "$with_parakeet_f16" = 1 ]; then
         echo "--with-whisper, --with-voxcpm2 and --with-parakeet-f16 do not combine with --notes, --diar-only, --nemotron-only or --clean-only: those fetch one set and nothing else" >&2
         exit 2
@@ -122,8 +150,48 @@ if [ "$notes_only" = 1 ]; then
         exit 2
     fi
 fi
+# --notes-dir is the daemon's download of a model directory: every argument is checked before any URL is fetched, and a
+# file name may not leave the directory.
+if [ "$notes_dir_only" = 1 ]; then
+    case "$notes_dir" in
+        "" | . | .. | */* | *" "*) echo "--notes-dir: the directory name must be a plain name, not a path: $notes_dir" >&2; exit 2 ;;
+    esac
+    if [ "${#notes_dir_specs[@]}" -eq 0 ]; then
+        echo "--notes-dir: no name:sha256:bytes file given" >&2
+        exit 2
+    fi
+    case "$notes_dir_url" in
+        https://huggingface.co/*/resolve/*) ;;
+        *) echo "--notes-dir: the URL must be a pinned https://huggingface.co/<repo>/resolve/<rev> URL" >&2; exit 2 ;;
+    esac
+    notes_dir_rev=${notes_dir_url##*/resolve/}
+    case "$notes_dir_rev" in
+        */* | *[!0-9a-f]* | "") echo "--notes-dir: the URL must pin a commit, got $notes_dir_url" >&2; exit 2 ;;
+    esac
+    if [ "${#notes_dir_rev}" -ne 40 ]; then
+        echo "--notes-dir: the URL must pin a 40-hex commit, got $notes_dir_url" >&2
+        exit 2
+    fi
+    for spec in "${notes_dir_specs[@]}"; do
+        spec_name=${spec%%:*}
+        case "/$spec_name/" in
+            *"/../"* | *"/./"* | *"//"*) echo "--notes-dir: a file name must stay inside the directory: $spec_name" >&2; exit 2 ;;
+        esac
+        case "$spec_name" in
+            /* | *" "* | "") echo "--notes-dir: a file name must be a relative path without spaces: $spec_name" >&2; exit 2 ;;
+        esac
+    done
+fi
 home=${OX_SAY_HOME:-"$HOME/Library/Application Support/ox-say"}
 dest=${dest:-"$home/models"}
+
+# A directory this script made carries this marker. One at the final path without it is somebody's own — a model copied
+# in by hand, with files of theirs — and is never replaced or deleted: --notes-dir refuses before it downloads anything.
+install_marker=.ox-say-install
+if [ "$notes_dir_only" = 1 ] && [ -e "$dest/$notes_dir" ] && [ ! -f "$dest/$notes_dir/$install_marker" ]; then
+    echo "refusing to replace $dest/$notes_dir: it exists and was not created by ox-say (no $install_marker marker); move it away, or complete it by hand" >&2
+    exit 1
+fi
 
 # Pinned to the commit each repo's main resolved to on 2026-11-05 (x-repo-commit of a HEAD on the file URL), so a user
 # installs the bytes we tested even when upstream moves main. At each commit the LFS SHA-256 (x-linked-etag) of every file
@@ -304,6 +372,15 @@ done
 if [ "$notes_only" = 1 ]; then
     models=("$notes_file $notes_sha $notes_url")
 fi
+if [ "$notes_dir_only" = 1 ]; then
+    # Every file is fetched into <dir>.part/ (the loop below gives each its own .part for resuming); the directory
+    # takes its final name only after the loop, when every file passed.
+    models=()
+    for spec in "${notes_dir_specs[@]}"; do
+        rest=${spec#*:}
+        models+=("$notes_dir.part/${spec%%:*} ${rest%%:*} $notes_dir_url ${spec%%:*}")
+    done
+fi
 if [ "$diar_only" = 1 ]; then
     if [ "$nem_in_set" != 1 ]; then
         echo "nothing to fetch: ox-diar does not run on this Mac"   # an empty list would trip `set -u` on bash 3.2
@@ -473,6 +550,48 @@ for entry in "${models[@]}"; do
     mv "$part" "$target"
     echo "ok      $name"
 done
+
+# --notes-dir: every file passed its checksum. Sizes are checked against the manifest too, the installer marker is
+# written, and the staging directory takes the final name in one rename. A directory already there is ours only with the
+# marker (it is checked again here: it may have appeared during the download); then it is moved aside, the new one renamed
+# in — the old one comes back if that fails — and the old one deleted only after the new one is in place.
+if [ "$notes_dir_only" = 1 ]; then
+    for spec in "${notes_dir_specs[@]}"; do
+        rest=${spec#*:}
+        got_size=$(wc -c < "$dest/$notes_dir.part/${spec%%:*}" | tr -d ' ')
+        if [ "$got_size" != "${rest#*:}" ]; then
+            rm -f "$dest/$notes_dir.part/${spec%%:*}"
+            echo "size mismatch for ${spec%%:*}: got $got_size bytes, want ${rest#*:}" >&2
+            exit 1
+        fi
+    done
+    : > "$dest/$notes_dir.part/$install_marker"
+    final="$dest/$notes_dir"
+    if [ -e "$final" ]; then
+        if [ ! -f "$final/$install_marker" ]; then
+            echo "refusing to replace $final: it exists and was not created by ox-say" >&2
+            exit 1
+        fi
+        aside="$final.old"
+        if [ -e "$aside" ]; then
+            if [ ! -f "$aside/$install_marker" ]; then
+                echo "refusing to replace $aside: it exists and was not created by ox-say" >&2
+                exit 1
+            fi
+            rm -rf "${aside:?}"
+        fi
+        mv "$final" "$aside"
+        if ! mv "$dest/$notes_dir.part" "$final"; then
+            mv "$aside" "$final"
+            echo "could not move the new model into place; the old one is back" >&2
+            exit 1
+        fi
+        rm -rf "${aside:?}"
+    else
+        mv "$dest/$notes_dir.part" "$final"
+    fi
+    exit 0
+fi
 
 # FluidAudio's loader reads <dir>/.fluidaudio-revision and refuses the models when it is not the revision it was told
 # to expect (ox-diar sets it to diar_rev); .ox-say-revision is the same contract for the nemotron set, ours because no
