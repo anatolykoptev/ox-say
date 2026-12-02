@@ -22,6 +22,9 @@ type overflowChat struct {
 func (o *overflowChat) Complete(_ context.Context, r Request) (string, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if isSummaryCall(r) {
+		return summaryReply("merged summary"), nil
+	}
 	if r.Schema == nil {
 		return "merged summary", nil
 	}

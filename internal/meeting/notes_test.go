@@ -106,6 +106,19 @@ const (
 
 // replyJSON is a canned model answer for c: its owners are self-commitments and its decisions are agreed, both
 // quoting fixtureQuote. A test that needs a wrong or missing quote writes its answer by hand.
+// isSummaryCall reports whether r is the merge-summary call: its schema is the {"summary"} object.
+func isSummaryCall(r Request) bool {
+	props, _ := r.Schema["properties"].(map[string]any)
+	_, has := props["summary"]
+	return len(props) == 1 && has
+}
+
+// summaryReply is a merge-summary answer as the {"summary"} schema makes a server return it.
+func summaryReply(text string) string {
+	raw, _ := json.Marshal(map[string]string{"summary": text})
+	return string(raw)
+}
+
 func replyJSON(t *testing.T, c ChunkNotes) string {
 	t.Helper()
 	a := chunkAnswer{Summary: c.Summary, Numbers: c.Numbers}
@@ -145,13 +158,13 @@ func TestComposeMapsEveryChunkThenMergesTheSummary(t *testing.T) {
 	for i := 0; i < n; i++ {
 		f.replies = append(f.replies, replyJSON(t, ChunkNotes{Summary: "part summary", ActionItems: []ActionItem{{What: "send the deck"}}}))
 	}
-	f.replies = append(f.replies, "The merged summary.")
+	f.replies = append(f.replies, summaryReply("The merged summary."))
 	got, err := Composer{Chat: f}.Compose(context.Background(), text, Labels{Me: "Anatoly", Them: "Other"}, "en")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.reqs) != n+1 || f.reqs[0].Schema == nil || f.reqs[n].Schema != nil {
-		t.Fatalf("calls = %d (want %d structured + 1 free text)", len(f.reqs), n)
+	if len(f.reqs) != n+1 || f.reqs[0].Schema == nil || !isSummaryCall(f.reqs[n]) {
+		t.Fatalf("calls = %d (want %d chunk calls + 1 summary call)", len(f.reqs), n)
 	}
 	if got.Summary != "The merged summary." || len(got.ActionItems) != 1 {
 		t.Fatalf("notes = %+v, want one deduped item and the merged summary", got)

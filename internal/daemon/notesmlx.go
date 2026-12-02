@@ -159,14 +159,25 @@ func mlxLoadModel(ctx context.Context, base, key, id string) error {
 	return nil
 }
 
-// mlxCheckThinkingOff asks for one short completion with enable_thinking:false and refuses a server whose answer
-// still carries reasoning: a separate reasoning block, or a think tag in the text.
+// mlxThinkingOffFields are the top-level fields oMLX needs, beside chat_template_kwargs.enable_thinking:false, to turn
+// reasoning off for the model it serves. Templates differ in the switch they read: Qwen's reads enable_thinking, Inkling's
+// chat_template.jinja has no enable_thinking and reads reasoning_effort (default 0.9, "none" is 0). oMLX's OpenAI-style
+// reasoning_effort:"none" sets enable_thinking:false AND forwards the effort to the template, so one field covers both
+// (api/utils.py merge_reasoning_effort_chat_template_kwargs); thinking_budget:0 ends a reasoning phase an
+// effort-ignoring template would still open. One definition: production requests and the readiness probe use it.
+func mlxThinkingOffFields() map[string]any {
+	return map[string]any{"reasoning_effort": "none", "thinking_budget": 0}
+}
+
+func (mlxBackend) ThinkingOff() map[string]any { return mlxThinkingOffFields() }
+
+// mlxCheckThinkingOff asks for one short completion with the same thinking-off fields production sends and refuses a
+// server whose answer still carries reasoning: a separate reasoning block, or a think tag in the text.
 func mlxCheckThinkingOff(ctx context.Context, base, key, id string) error {
-	req, err := json.Marshal(map[string]any{
-		"model": id, "max_tokens": notesMLXProbeTokens, "temperature": 0,
-		"messages":             []map[string]string{{"role": "user", "content": "Reply with one word: ok"}},
-		"chat_template_kwargs": map[string]any{"enable_thinking": false},
-	})
+	body := meeting.ThinkingOffFields(mlxThinkingOffFields()) // the same builder production's request uses
+	body["model"], body["max_tokens"], body["temperature"] = id, notesMLXProbeTokens, 0
+	body["messages"] = []map[string]string{{"role": "user", "content": "Reply with one word: ok"}}
+	req, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
@@ -191,7 +202,7 @@ func mlxCheckThinkingOff(ctx context.Context, base, key, id string) error {
 	}
 	m := out.Choices[0].Message
 	if strings.TrimSpace(m.ReasoningContent) != "" || strings.TrimSpace(m.Reasoning) != "" || strings.Contains(strings.ToLower(m.Content), "<think") {
-		return errors.New("notes: the MLX server ignores chat_template_kwargs.enable_thinking:false (its answer carries reasoning), so it is not used")
+		return errors.New("notes: the MLX server ignores the thinking-off request (enable_thinking:false, reasoning_effort:none, thinking_budget:0; its answer carries reasoning), so it is not used")
 	}
 	return nil
 }
@@ -304,11 +315,9 @@ func (d *Daemon) notesAnswers(ctx context.Context, base, model string) bool {
 	if err != nil {
 		return false
 	}
-	body := map[string]any{
-		"max_tokens": 1, "temperature": 0,
-		"messages":             []map[string]string{{"role": "user", "content": "ok"}},
-		"chat_template_kwargs": map[string]any{"enable_thinking": false},
-	}
+	body := meeting.ThinkingOffFields(mlxThinkingOffFields())
+	body["max_tokens"], body["temperature"] = 1, 0
+	body["messages"] = []map[string]string{{"role": "user", "content": "ok"}}
 	if model != "" {
 		body["model"] = model
 	}

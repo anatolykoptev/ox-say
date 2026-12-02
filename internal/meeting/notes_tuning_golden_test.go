@@ -25,8 +25,9 @@ type recordingServer struct {
 	bodies []string
 }
 
-// kindOf tells the calls apart by what the request carries: the chunk schema has "points", the pair schema
-// "settles", and the summary merge has no schema.
+// kindOf tells the calls apart by what the request carries: the chunk schema has "points", the pair schema "settles",
+// and the summary merge's schema is the one-property {"summary"} object. Anything else is "unknown", which the server
+// refuses (a new kind of request must be classified here on purpose, never answered as a summary by default).
 func kindOf(body []byte) string {
 	var b struct {
 		RF *struct {
@@ -40,11 +41,13 @@ func kindOf(body []byte) string {
 	_ = json.Unmarshal(body, &b)
 	switch {
 	case b.RF == nil:
-		return "merge"
+		return "unknown"
 	case b.RF.JS.Schema.Props["points"] != nil:
 		return "chunk"
 	case b.RF.JS.Schema.Props["settles"] != nil:
 		return "pair"
+	case len(b.RF.JS.Schema.Props) == 1 && b.RF.JS.Schema.Props["summary"] != nil:
+		return "summary"
 	default:
 		return "unknown"
 	}
@@ -59,7 +62,14 @@ func newRecordingServer(t *testing.T, reply func(kind string, n int, body []byte
 		rs.bodies = append(rs.bodies, string(b))
 		n := len(rs.bodies)
 		rs.mu.Unlock()
-		content, status := reply(kindOf(b), n, b)
+		kind := kindOf(b)
+		if kind == "unknown" {
+			t.Errorf("the recording server met a request of no known kind: %.200s", b)
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":{"type":"test","message":"unknown request kind"}}`))
+			return
+		}
+		content, status := reply(kind, n, b)
 		if status != 0 && status != http.StatusOK {
 			w.WriteHeader(status)
 			_, _ = w.Write([]byte(`{"error":{"type":"x","message":"y"}}`))
@@ -95,8 +105,10 @@ func goldenReply(kind string, n int, body []byte) (string, int) {
 		return `{"summary":"Later part.","points":[{"text":"The client pays for the venue","status":"decided","quote":"happy to start with the status of the proposal"}],"action_items":[],"numbers":[]}`, 0
 	case "pair":
 		return `{"settles":[]}`, 0
+	case "summary":
+		return `{"summary":"One merged summary."}`, 0
 	}
-	return "One merged summary.", 0
+	return "", http.StatusInternalServerError
 }
 
 // The default pipeline's request bytes are pinned for a whole run, so a prompt or schema change is deliberate

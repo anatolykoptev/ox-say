@@ -474,7 +474,7 @@ func (c llmChat) Complete(ctx context.Context, r meeting.Request) (string, error
 	}
 	callCtx, cancel := context.WithTimeout(ctx, notesCallTimeout)
 	defer cancel()
-	out, err := meeting.HTTPChat{BaseURL: base, Key: c.d.notesKey, Model: backend.Model(spawned)}.Complete(callCtx, r)
+	out, err := meeting.HTTPChat{BaseURL: base, Key: c.d.notesKey, Model: backend.Model(spawned), Extra: backend.ThinkingOff()}.Complete(callCtx, r)
 	c.d.notesReqSlot.release()
 	if err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) || callCtx.Err() != context.DeadlineExceeded {
 		return out, err

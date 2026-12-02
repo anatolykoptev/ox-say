@@ -320,12 +320,14 @@ if [ "$fails" = 0 ] && [ "$up" = 1 ]; then
     start_sampler "$tmp/nettop-job.csv"
 
     t0=$(date +%s)
-    code=$(curl -s -o "$tmp/notes.json" -w '%{http_code}' -m 30 -X POST "$base/v1/meetings/$mid/notes")
+    code=$(curl -s -o "$tmp/notes.json" -w '%{http_code}' -m 30 -X POST -H 'Content-Type: application/json' -d '{}' "$base/v1/meetings/$mid/notes")
     final=
     if [ "$code" = 202 ]; then
         for _ in $(seq 1 3600); do
             final=$(jget "/v1/meetings/$mid" | jq -r '.status // empty')
-            case $final in done | failed) break ;; esac
+            # done: notes written. failed: the job failed. transcribed: the notes stage failed and the meeting went back to its
+            # transcript (the notes engine could not run): the wait ends there as well, it would not change.
+            case $final in done | failed | transcribed) break ;; esac
             sleep 1
         done
     fi
@@ -336,7 +338,8 @@ if [ "$fails" = 0 ] && [ "$up" = 1 ]; then
     if [ "$code" != 202 ]; then
         record FAIL notes "POST notes answered $code"
     elif [ "$final" != done ]; then
-        record FAIL notes "the meeting ended as '${final:-timeout}' after ${wall} s"
+        mdetail=$(jget "/v1/meetings/$mid" | jq -r '[.notes_pending // empty, .fail_reason // empty, .error // empty] | map(select(. != "")) | join(" / ")' | head -c 200)
+        record FAIL notes "the meeting ended as '${final:-timeout}' after ${wall} s${mdetail:+ ($mdetail)}"
     else
         record PASS notes "notes written (status done)"
     fi

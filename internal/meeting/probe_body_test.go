@@ -10,7 +10,7 @@ import (
 // and system prompt, or the gate proves nothing about the notes run.
 // Mutation: ChunkProbeBody, build the request with a stand-in schema (map[string]any{"type":"object"}) -> RED.
 func TestChunkProbeBodyIsTheProductionRequest(t *testing.T) {
-	raw, err := ChunkProbeBody("m")
+	raw, err := ChunkProbeBody("m", map[string]any{"reasoning_effort": "none"})
 	if err != nil {
 		t.Fatal(err)
 	}
