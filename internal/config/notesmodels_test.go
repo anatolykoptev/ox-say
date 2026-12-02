@@ -886,10 +886,13 @@ func TestNotesUnknownMemoryNeverPicksALargeModel(t *testing.T) {
 	}
 }
 
-// The same predicate gates admission: an explicit id, a pin or a saved pick of a row above the lowest tier is refused
-// while the memory is unreadable, in words that say so, so no 16.87 GB download starts on a guess. The 4B (16 GB) is
-// not refused. Mutation: NotesBlock, drop the unknown-memory branch -> the Inkling rows go RED (no verdict).
-func TestNotesBlockRefusesALargeRowWhenMemoryIsUnknown(t *testing.T) {
+// Unknown memory blocks DOWNLOADS, never an installed model. Install admission (NotesInstallMemoryBlock, the same
+// notesFits as automatic selection) refuses a not-yet-installed row above the lowest tier in words that say the memory
+// could not be read; a complete installed Inkling or 9B keeps resolving and NotesBlock does not call it unsupported.
+// Mutations: NotesInstallMemoryBlock, return "" -> the refusal rows go RED; ResolveNotesModel, drop the
+// `|| in.Host.HostMem == 0` on the installed check -> the installed rows resolve to the 4B and go RED; NotesBlock,
+// put an unknown-memory refusal back -> the installed rows go RED (unsupported).
+func TestUnknownMemoryBlocksDownloadsNotInstalledModels(t *testing.T) {
 	cfg := &Config{NotesBin: writeFakeExe(t, filepath.Join(t.TempDir(), "ox-llm")), NotesMLXPackDir: filepath.Join(t.TempDir(), "pack")}
 	if err := os.MkdirAll(filepath.Dir(cfg.NotesMLXPython()), 0o755); err != nil {
 		t.Fatal(err)
@@ -901,27 +904,43 @@ func TestNotesBlockRefusesALargeRowWhenMemoryIsUnknown(t *testing.T) {
 	for i := range NotesCatalog {
 		byID[NotesCatalog[i].ID] = &NotesCatalog[i]
 	}
-	host := notesHost(0, "arm64", 15, true)
+	dir := "/models"
 	for _, tc := range []struct {
-		name      string
-		id        string
-		installed bool
-		want      string
+		name   string
+		arch   string
+		id     string
+		wantID string
 	}{
-		{"an explicit Inkling install", "inkling-2-mini-oq4e", true, NotesReasonUnsupported}, // admission passes Installed: true
-		{"a saved Inkling, not installed", "inkling-2-mini-oq4e", false, NotesReasonUnsupported},
-		{"the 4B is the lowest tier", "qwen3.5-4b", false, NotesReasonModelMissing},
+		{"installed Inkling on arm64", "arm64", "inkling-2-mini-oq4e", "inkling-2-mini-oq4e"},
+		{"installed 9B on arm64", "arm64", "qwen3.5-9b", "qwen3.5-9b"},
+		{"installed 9B on Intel", "x86_64", "qwen3.5-9b", "qwen3.5-9b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			host := notesHost(0, tc.arch, 15, tc.arch == "arm64")
 			e := byID[tc.id]
-			code, reason := cfg.NotesBlock(NotesResolution{Source: NotesSourceSaved, ID: e.ID, Entry: e, Installed: tc.installed, Host: host})
-			if code != tc.want {
-				t.Fatalf("NotesBlock = %q (%s), want %q", code, reason, tc.want)
+			got := ResolveNotesModel(NotesResolveInput{ModelsDir: dir, Host: host, Catalog: NotesCatalog, Installed: notesHave(e.Path(dir))})
+			if got.ID != tc.wantID || !got.Installed {
+				t.Fatalf("resolved %s installed=%v, want the installed %s to keep serving", got.ID, got.Installed, tc.wantID)
 			}
-			if tc.want == NotesReasonUnsupported && !strings.Contains(reason, "memory could not be read") {
-				t.Fatalf("the reason %q does not say the memory could not be read", reason)
+			if code, reason := cfg.NotesBlock(got); code == NotesReasonUnsupported {
+				t.Fatalf("NotesBlock = %q (%s): an installed model must keep serving on unreadable memory", code, reason)
 			}
 		})
+	}
+	for _, tc := range []struct {
+		id      string
+		refused bool
+	}{{"inkling-2-mini-oq4e", true}, {"qwen3.5-9b", true}, {"qwen3.5-4b", false}} {
+		code, reason := NotesInstallMemoryBlock(byID[tc.id], 0)
+		if tc.refused && (code != NotesReasonUnsupported || !strings.Contains(reason, "memory could not be read")) {
+			t.Errorf("install admission of %s with unknown memory = %q (%s), want the unreadable-memory refusal", tc.id, code, reason)
+		}
+		if !tc.refused && code != "" {
+			t.Errorf("install admission of %s (the lowest tier) = %q, want none", tc.id, code)
+		}
+	}
+	if code, _ := NotesInstallMemoryBlock(byID["inkling-2-mini-oq4e"], 48<<30); code != "" {
+		t.Errorf("known memory is NotesBlock's business, got %q from install admission", code)
 	}
 }
 

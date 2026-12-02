@@ -1037,7 +1037,7 @@ func TestConcurrentNotesModelChoicesKeepAWholeFile(t *testing.T) {
 
 // With memory that could not be read, an explicit install of a row above the lowest tier is refused in words that say
 // so, and nothing is fetched: automatic selection and admission share one rule (review of #708).
-// Mutation: NotesBlock, drop the unknown-memory branch -> RED (the 16.9 GB download starts).
+// Mutation: InstallNotesModel, drop the NotesInstallMemoryBlock call -> RED (the 16.9 GB download starts).
 func TestInstallRefusesALargeRowWhenMemoryIsUnknown(t *testing.T) {
 	d := installFixtureConfig(t, "#!/bin/sh\nexit 0\n", func(c *config.Config) {
 		c.HostMemoryBytes = 0

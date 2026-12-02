@@ -199,6 +199,17 @@ var NotesMLXPacks = []NotesMLXPack{
 	},
 }
 
+// NotesInstallMemoryBlock is the install-admission check for a row that is not on disk yet: with memory that could not
+// be read, a row above the lowest tier is not downloaded on a guess, however it was chosen (an id, a pin, a saved pick).
+// It shares notesFits with automatic selection. "" when the download may start (known memory is gated by NotesBlock).
+func NotesInstallMemoryBlock(e *NotesModelEntry, hostMem uint64) (code, reason string) {
+	if e == nil || hostMem != 0 || notesFits(e, hostMem) {
+		return "", ""
+	}
+	return NotesReasonUnsupported, fmt.Sprintf("This Mac's memory could not be read, and %s needs at least %d GB. Restart ox-say, or choose a smaller notes model.",
+		e.Name, e.MinMemoryGB)
+}
+
 // NotesMLXModelTypeAllowed reports whether a user's own MLX directory with this config.json model_type is admitted:
 // any non-empty one. It is deliberately independent of the catalog: a row declaring its ModelType must not turn into an
 // allowlist that refuses a custom folder the engine could load (the load itself is the next check). A catalog-owned
@@ -401,9 +412,9 @@ func NotesEngineOf(r NotesResolution) string {
 	return NotesEngineMLX
 }
 
-// notesFits reports whether this Mac's memory runs the entry in an automatic pick. An unknown size (0) is treated as
-// the smallest Mac any catalog model is offered on (NotesMinMemoryGB): a 16 GB Mac whose memory read failed must never
-// be handed a 17 GB model. An explicit choice (an id, a pin, a saved pick) does not go through here.
+// notesFits reports whether this Mac's memory runs the entry as a DOWNLOAD target. An unknown size (0) is treated as the
+// smallest Mac any catalog model is offered on (NotesMinMemoryGB): a 16 GB Mac whose memory read failed must never be
+// handed a 17 GB model. A model already installed is not held to it (ResolveNotesModel, NotesBlock): it keeps serving.
 func notesFits(e *NotesModelEntry, hostMem uint64) bool {
 	if hostMem == 0 {
 		hostMem = NotesMinMemoryGB * bytesPerGB
@@ -691,16 +702,19 @@ func ResolveNotesModel(in NotesResolveInput) NotesResolution {
 	var firstFit *NotesModelEntry
 	for _, c := range notesAutomaticCandidates(in.Catalog, in.Host, true) {
 		e := c.entry
-		if !notesFits(e, in.Host.HostMem) {
+		fits := notesFits(e, in.Host.HostMem)
+		path := e.Path(in.ModelsDir)
+		// A model already on disk keeps serving when the memory could not be read: only a DOWNLOAD target is held to
+		// the lowest tier (notesFits). Notes never stop because a sysctl failed.
+		if installed(path) && (fits || in.Host.HostMem == 0) {
+			out.ID, out.Entry, out.Path, out.Installed = e.ID, e, path, true
+			break
+		}
+		if !fits {
 			continue
 		}
 		if firstFit == nil {
 			firstFit = e
-		}
-		path := e.Path(in.ModelsDir)
-		if installed(path) {
-			out.ID, out.Entry, out.Path, out.Installed = e.ID, e, path, true
-			break
 		}
 	}
 	if out.Entry == nil {
