@@ -669,6 +669,10 @@ func notesLowerHex(s string) bool {
 	return s != ""
 }
 
+// mlx4BRowID is the one MLX row exempted from the resident + 17 GB overhead rule: the Qwen3.5-4B row sits at the
+// catalog's lowest tier (NotesMinMemoryGB) and its floor comment explains why the overhead does not scale down to it.
+const mlx4BRowID = "qwen3.5-4b-mlx"
+
 // notesF2FloorGB is the plan's F2 bound, the one place it is computed: ceil(TotalBytes/GiB x 1.2) + 12, in integers
 // (TotalBytes x 12 / (10 x GiB), rounded up).
 func notesF2FloorGB(totalBytes int64) int {
@@ -697,8 +701,8 @@ func notesMLXRowProblems(catalog []NotesModelEntry) []string {
 		}
 		if e.ResidentBytes <= 0 {
 			out = append(out, fmt.Sprintf("%s: ResidentBytes = %d, want the model's resident memory", e.ID, e.ResidentBytes))
-		} else if need := e.ResidentBytes + 17*bytesPerGB; e.MinMemoryGB != NotesMinMemoryGB && int64(e.MinMemoryGB)*bytesPerGB < need {
-			// A row at the catalog's lowest tier is bound by the F2 bound alone: see the floor comment of the
+		} else if need := e.ResidentBytes + 17*bytesPerGB; e.ID != mlx4BRowID && int64(e.MinMemoryGB)*bytesPerGB < need {
+			// The 4B row is bound by the F2 bound alone: see the floor comment of the
 			// Qwen3.5-4B MLX row for why the 17 GB overhead does not scale down to it.
 			out = append(out, fmt.Sprintf("%s: MinMemoryGB = %d, want at least %.1f GB resident + 17 GB overhead", e.ID, e.MinMemoryGB, float64(e.ResidentBytes)/bytesPerGB))
 		}
@@ -810,6 +814,8 @@ func TestNotesCatalogMLXFloorIsBoundByBothRules(t *testing.T) {
 		{"Inkling 36 -> 31 (resident rule)", ink, 31, "MinMemoryGB = 31"},
 		{"9B-shaped 24", nine, 24, ""},
 		{"9B-shaped 24 -> 19 (resident rule)", nine, 19, "MinMemoryGB = 19"},
+		// A non-4B row at the lowest-tier floor is NOT exempted: the resident rule must still fire (the F2 bound also fires).
+		{"9B-shaped at 16 (resident rule fires)", nine, NotesMinMemoryGB, "GB resident + 17 GB overhead"},
 		{"20 GiB download at 36", big, 36, ""},
 		{"20 GiB download 36 -> 35 (F2 download bound)", big, 35, "F2"},
 	} {
