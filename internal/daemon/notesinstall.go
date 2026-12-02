@@ -87,10 +87,15 @@ func (d *Daemon) notesPackToFetch() (*config.NotesMLXPack, error) {
 
 // notesDirFetchArgs is the fetch script's --notes-dir argument list for an MLX catalog entry: derived from its manifest,
 // never typed twice.
-func notesDirFetchArgs(e *config.NotesModelEntry, dest string) []string {
+func notesDirFetchArgs(e *config.NotesModelEntry, dest string, staged ...string) []string {
 	args := []string{"--notes-dir", e.Dir, e.URL}
 	for _, f := range e.Files {
 		args = append(args, f.Name+":"+f.SHA256+":"+strconv.FormatInt(f.Bytes, 10))
+	}
+	// Files a verified local copy already supplied (their size and sha256 were checked by the daemon): the script skips
+	// hashing them again.
+	for _, name := range staged {
+		args = append(args, "--staged-verified", name)
 	}
 	// The ownership marker is defined here and nowhere else: the script takes its name from this argument.
 	return append(args, "--install-marker", notesInstallMarker, dest)
@@ -132,6 +137,7 @@ func (d *Daemon) startMLXInstall(target *config.NotesModelEntry, file, dest, fal
 		total += pack.Bytes
 	}
 	d.notes.running, d.notes.err, d.notes.code = true, "", ""
+	d.notes.reused = nil
 	d.notes.file, d.notes.bytes, d.notes.fallback = file, total, fallback
 	d.notes.progressFn = func() int64 {
 		var got int64
@@ -161,7 +167,11 @@ func (d *Daemon) startMLXInstall(target *config.NotesModelEntry, file, dest, fal
 		}
 		var tail strings.Builder
 		if err == nil && fetchModel {
-			cmd := exec.CommandContext(ctx, script, notesDirFetchArgs(target, dest)...)
+			reused, staged := d.seedNotesStaging(ctx, target, dest)
+			d.notes.mu.Lock()
+			d.notes.reused = reused
+			d.notes.mu.Unlock()
+			cmd := exec.CommandContext(ctx, script, notesDirFetchArgs(target, dest, staged...)...)
 			cmd.Stderr = &tailWriter{b: &tail}
 			// The fetch gets the lock as fd 3 and its own process group, so killing it takes curl with it.
 			cmd.ExtraFiles = []*os.File{lock}

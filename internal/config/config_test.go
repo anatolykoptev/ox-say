@@ -332,6 +332,7 @@ func TestEnvKeysAllLoaded(t *testing.T) {
 		{"OX_SAY_NOTES_BIN", "/tmp/oxk-4917/ox-llm-x", "/tmp/oxk-4917/ox-llm-x", func(c *Config) string { return c.NotesBin }},
 		{"OX_SAY_NOTES_MODEL", "/tmp/oxk-4917/notes-x.gguf", "/tmp/oxk-4917/notes-x.gguf", func(c *Config) string { return c.NotesModel }},
 		{"OX_SAY_NOTES_PORT", "18098", "18098", func(c *Config) string { return strconv.Itoa(c.NotesPort) }},
+		{"OX_SAY_MODELS_FROM", "/models/here", "/models/here", func(c *Config) string { return c.NotesModelsFrom }},
 		{"OX_SAY_NOTES_IDLE_STOP_SECS", "67", "1m7s", func(c *Config) string { return c.NotesIdleStop.String() }},
 		{"OX_SAY_DIAR_BIN", "/tmp/oxk-4917/ox-diar-x", "/tmp/oxk-4917/ox-diar-x", func(c *Config) string { return c.DiarBin }},
 		{"OX_SAY_CLEAN_BIN", "/tmp/oxk-4917/ox-clean-x", "/tmp/oxk-4917/ox-clean-x", func(c *Config) string { return c.CleanBin }},

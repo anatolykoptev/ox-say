@@ -107,6 +107,9 @@ type notesStatus struct {
 	// missing) — reported while an installed legacy engine stands in for it, so the app can offer "Upgrade notes engine
 	// (N GB)" without a catalog of its own. Absent when there is nothing to upgrade to.
 	InstallBytes int64 `json:"install_bytes,omitempty"`
+	// InstallReused lists the model files the install took from a verified local copy instead of downloading, each as
+	// "<file>: <cloned|copied> from <where>" (the Hugging Face cache, LM Studio, or a listed directory).
+	InstallReused []string `json:"install_reused,omitempty"`
 	// Fit is how the last engine start landed in the free GPU budget:
 	// "full" — the plan is a full-offload fit; "fitted" — an out-of-memory
 	// start raised the fit target; "fallback_4b" — the compact model ran instead (an
@@ -808,6 +811,10 @@ type notesInstall struct {
 	// progressFn, when set, is the bytes the whole install has fetched so far (an MLX install spans the engine pack and
 	// the model directory); nil means the model's single .part file is the measure.
 	progressFn func() int64
+	// hashes caches the sha256 of local files an install verified (notesreuse.go); reused is what the running or last
+	// MLX install took from a local copy instead of downloading.
+	hashes notesHashCache
+	reused []notesReuse
 	// ctx ends the download with the daemon: Shutdown cancels it and waits on wg.
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -1271,6 +1278,11 @@ func (d *Daemon) notesStatus() notesStatus {
 	// One evaluation serves availability, reason and the offered size: the installer can finish between two of them.
 	blockCode, blockReason := notesBlockOf(d.Cfg, res)
 	out.InstallBytes = d.notesOfferBytes(res, blockCode)
+	d.notes.mu.Lock()
+	for _, r := range d.notes.reused {
+		out.InstallReused = append(out.InstallReused, r.String())
+	}
+	d.notes.mu.Unlock()
 	if d.fitDescribes(out.Engine) {
 		out.Fit, out.FitReason = d.fitSnapshot()
 		out.Offload = d.offloadSnapshot()
