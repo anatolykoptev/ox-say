@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/anatolykoptev/ox-say/internal/config"
@@ -583,6 +584,10 @@ func (d *Daemon) checkRemovableDir(path string, e *config.NotesModelEntry) (stri
 			return "", 0, &modelError{http.StatusNotFound, "this model is not installed"}
 		}
 		return "", 0, &modelError{http.StatusBadRequest, "this model folder was not created by ox-say; remove it yourself"}
+	}
+	// The removal is recursive: files that are not the model's (the user's, put there since) are never taken with it.
+	if extras := notesTreeExtras(path, e); len(extras) > 0 {
+		return "", 0, &modelError{http.StatusBadRequest, "this model folder holds files that are not part of the model (" + strings.Join(extras, ", ") + "); move them away first"}
 	}
 	return path, e.TotalBytes(), nil
 }

@@ -452,6 +452,14 @@ fi
 stall_secs=${OX_SAY_STALL_SECS:-30}
 
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+# file_id <file>: the file's identity (device, inode, size, mtime, ctime). A file that was hashed and is then replaced by
+# another of the same size has another one, so the identity taken after the hash is compared again at publication.
+if stat -c '%Z' / >/dev/null 2>&1; then
+    file_id() { stat -c '%d:%i:%s:%Y:%Z' "$1"; }
+else
+    file_id() { stat -f '%d:%i:%z:%m:%c' "$1"; }
+fi
+notes_ids=()
 
 # human_size <bytes>: "3 MB" from one MiB up, "12 KB" from one KiB up, else "512 bytes" ("1 byte") (a small .part is never "0 MB").
 human_size() {
@@ -537,9 +545,18 @@ for entry in "${models[@]}"; do
     remote=${remote:-$name}
     target="$dest/$name"
     mkdir -p "$(dirname "$target")"
-    if [ -f "$target" ] && [ "$(sha "$target")" = "$want" ]; then
-        echo "ok      $name"
-        continue
+    if [ -f "$target" ]; then
+        id_before=$(file_id "$target")
+        have=$(sha "$target")
+        if [ "$have" = "$want" ]; then
+            if [ "$(file_id "$target")" != "$id_before" ]; then
+                echo "$name changed while it was being checked; not published" >&2
+                exit 1
+            fi
+            [ "$notes_dir_only" != 1 ] || notes_ids+=("$name|$id_before")
+            echo "ok      $name"
+            continue
+        fi
     fi
     # A staged model file that fails its checksum is not reused: it goes before its replacement is fetched, so the two
     # never share the disk (the daemon's disk check credits a staged file on that understanding).
@@ -596,13 +613,20 @@ for entry in "${models[@]}"; do
             exit 1
         fi
     fi
+    id_before=$(file_id "$part")
     got=$(sha "$part")
     if [ "$got" != "$want" ]; then
         rm -f "$part"
         echo "checksum mismatch for $name: got $got, want $want" >&2
         exit 1
     fi
+    if [ "$(file_id "$part")" != "$id_before" ]; then
+        rm -f "$part"
+        echo "$name changed while it was being checked; not published" >&2
+        exit 1
+    fi
     mv "$part" "$target"
+    [ "$notes_dir_only" != 1 ] || notes_ids+=("$name|$(file_id "$target")")
     echo "ok      $name"
 done
 
@@ -617,6 +641,14 @@ if [ "$notes_dir_only" = 1 ]; then
         if [ "$got_size" != "${rest#*:}" ]; then
             rm -f "$dest/$notes_dir.part/${spec%%:*}"
             echo "size mismatch for ${spec%%:*}: got $got_size bytes, want ${rest#*:}" >&2
+            exit 1
+        fi
+    done
+    # Hash and publish are one decision: every file must still be the one that was hashed (a replacement of the same size
+    # after its check changes the identity), re-read right before the directory takes its final name.
+    for rec in ${notes_ids[@]+"${notes_ids[@]}"}; do
+        if [ "$(file_id "$dest/${rec%%|*}")" != "${rec#*|}" ]; then
+            echo "${rec%%|*} changed after it was checked; not published" >&2
             exit 1
         fi
     done

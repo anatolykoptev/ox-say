@@ -16,6 +16,7 @@
 #   * pin: take the sha256 of an LFS download from the API oid instead of the file -> "a download that is not the LFS
 #     object is an error" fails
 #   * pin: drop `set -o pipefail` and the 64-hex check -> "a failing digest command is an error" fails
+#   * pin: drop the file-name check (the case after the flat-name check) -> "the name ... is refused" fails
 #   * pin: build the URL from the branch name instead of $commit -> "the URL is pinned to the commit" fails
 set -u
 
@@ -139,6 +140,14 @@ run FAKE_TREE=tree-plain.json PATH="$tmp/badsha:$tmp/bin:$PATH" bash "$pin" acme
 printf '#!/bin/sh\necho nothex\n' >"$tmp/badsha/shasum"
 run FAKE_TREE=tree-plain.json PATH="$tmp/badsha:$tmp/bin:$PATH" bash "$pin" acme/model
 [ "$rc" != 0 ] && ! has 'Files:' && grep -q '64 lowercase hex' "$tmp/err" && pass "a digest that is not 64 hex is refused" || fail "a digest that is not 64 hex is refused (rc=$rc)"
+
+# A name the fetcher's manifest would split or refuse (a space, a colon) is refused when the row is pinned.
+for bad in "has space.json" "a:b.json"; do
+    printf '[%s]' "$(plain "$bad")" >"$fx/tree-name.json"
+    printf 'x' >"$fx/files/$bad"
+    run FAKE_TREE=tree-name.json bash "$pin" acme/model
+    [ "$rc" != 0 ] && grep -q "not a file name the fetcher" "$tmp/err" && ! has 'Files:' && pass "the name '$bad' is refused" || fail "the name '$bad' is refused (rc=$rc)"
+done
 
 printf '{"id":"acme/model","sha":"main"}' >"$fx/model-bad.json"
 run FAKE_MODEL=model-bad.json bash "$pin" acme/model

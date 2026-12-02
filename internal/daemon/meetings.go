@@ -813,7 +813,6 @@ type notesInstall struct {
 	progressFn func() int64
 	// hashes caches the sha256 of local files an install verified (notesreuse.go); reused is what the running or last
 	// MLX install took from a local copy instead of downloading.
-	hashes notesHashCache
 	reused []notesReuse
 	// ctx ends the download with the daemon: Shutdown cancels it and waits on wg.
 	ctx     context.Context

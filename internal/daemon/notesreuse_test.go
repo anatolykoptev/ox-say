@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -193,7 +194,7 @@ func noClone(t *testing.T) {
 // Across volumes there is never a second physical copy: a source directory with the whole verified model is used in place
 // (through a link at the usual path, with a sentence that says so); a partial set is downloaded, with the reason.
 // Mutations: seedNotesStaging, copy the bytes when the clone fails -> the staged-file asserts RED; drop the whole-model
-// check -> the partial row goes RED (it links an incomplete directory).
+// check -> the partial test goes RED (it links an incomplete directory).
 func TestSeedUsesAWholeModelInPlaceAndNeverCopiesAcrossVolumes(t *testing.T) {
 	d, home := reuseDaemon(t)
 	noClone(t)
@@ -213,7 +214,7 @@ func TestSeedUsesAWholeModelInPlaceAndNeverCopiesAcrossVolumes(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dest, "model.part")); err == nil {
 		t.Fatal("a staging directory with a second copy was left")
 	}
-	if err := d.notesLinkInPlace(&e, dest, seed.InPlace); err != nil {
+	if err := d.notesLinkInPlace(&e, dest, seed.InPlace, seed.InPlaceIDs); err != nil {
 		t.Fatal(err)
 	}
 	final := filepath.Join(dest, "model")
@@ -243,25 +244,22 @@ func TestSeedUsesAWholeModelInPlaceAndNeverCopiesAcrossVolumes(t *testing.T) {
 	if _, err := os.Lstat(final); err != nil {
 		t.Fatal("a link the daemon did not make was removed")
 	}
-	if err := d.notesLinkInPlace(&e, dest, lm); err == nil {
+	if err := d.notesLinkInPlace(&e, dest, lm, nil); err == nil {
 		t.Fatal("a foreign link was replaced")
 	}
 }
 
-func TestSeedDownloadsTheRestAndSaysWhyWhenOnlyAPartIsOnAnotherVolume(t *testing.T) {
+func TestSeedStopsWithAnExplanationWhenOnlyAPartIsOnAnotherVolume(t *testing.T) {
 	d, home := reuseDaemon(t)
 	noClone(t)
 	e := reuseEntry(reuseFiles, reuseOrder...)
 	reuseWrite(t, filepath.Join(home, ".lmstudio", "models", "org", "model", "config.json"), reuseFiles["config.json"])
 	dest := t.TempDir()
 	seed, err := d.seedNotesStaging(context.Background(), &e, dest)
-	if err != nil || seed.InPlace != "" {
-		t.Fatalf("seed %+v err %v, want no in-place use of a partial model", seed, err)
+	if err == nil || seed.InPlace != "" || !strings.Contains(err.Error(), "no second copy") || !strings.Contains(err.Error(), "config.json") {
+		t.Fatalf("seed %+v err %v, want a stop that names the file and says no second copy is made", seed, err)
 	}
-	if len(seed.Reused) != 1 || !strings.Contains(seed.Reused[0].String(), "downloaded") || !strings.Contains(seed.Reused[0].String(), "config.json") {
-		t.Fatalf("the sentence = %v, want the reason and the file", seed.Reused)
-	}
-	if entries, _ := os.ReadDir(filepath.Join(dest, "model.part")); len(entries) != 0 {
+	if entries, _ := os.ReadDir(filepath.Join(dest, "model.part")); len(entries) > 1 { // the marker alone
 		t.Fatalf("staging holds %v: a copy was made", entries)
 	}
 }
@@ -377,6 +375,7 @@ func TestSeedPlacementIsAnchoredToTheStagingDirectory(t *testing.T) {
 	if err := os.MkdirAll(staging, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	reuseWrite(t, filepath.Join(staging, notesInstallMarker), "") // the installer's own staging
 	reuseWrite(t, filepath.Join(staging, "config.json"), reuseFiles["config.json"])
 	listed := t.TempDir()
 	if err := os.Symlink(staging, filepath.Join(listed, "model")); err != nil { // the listed source IS the staging directory
@@ -514,5 +513,248 @@ func TestNotesModelSourcesSettingValidatesAndIsOwnerOnly(t *testing.T) {
 	}
 	if got := list("/a/./b", "/a/b").applyTo(meeting.Settings{}).NotesModelSources; len(got) != 1 || got[0] != "/a/b" {
 		t.Errorf("stored list = %v, want the cleaned, deduplicated path", got)
+	}
+}
+
+// ---- #712 hardening ----
+
+// (1) Placement goes only into a staging directory the installer made (it carries the marker): an empty one is adopted, a
+// marked one is reused, and one that holds files and no marker is somebody's and is left untouched.
+// Mutation: notesOpenStaging, accept an unmarked non-empty directory -> RED (the user's file named like a manifest file
+// is unlinked).
+func TestSeedPlacesOnlyIntoAStagingDirectoryTheInstallerMade(t *testing.T) {
+	skipWithoutClone(t)
+	d, home := reuseDaemon(t)
+	e := reuseEntry(reuseFiles, "config.json")
+	reuseWrite(t, filepath.Join(home, ".lmstudio", "models", "org", "model", "config.json"), reuseFiles["config.json"])
+
+	foreign := t.TempDir()
+	reuseWrite(t, stagedFile(foreign, "config.json"), "the user's own file")
+	seed, err := d.seedNotesStaging(context.Background(), &e, foreign)
+	if err != nil || len(seed.Reused) != 1 || !strings.Contains(seed.Reused[0].String(), "was not made by ox-say") {
+		t.Fatalf("seed %+v err %v, want a note that nothing is placed into a directory that is not ours", seed, err)
+	}
+	if got, _ := os.ReadFile(stagedFile(foreign, "config.json")); string(got) != "the user's own file" {
+		t.Fatalf("a file in a directory that is not ours was changed: %q", got)
+	}
+
+	empty := t.TempDir()
+	if err := os.Mkdir(filepath.Join(empty, "model.part"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if seed, err := d.seedNotesStaging(context.Background(), &e, empty); err != nil || len(seed.Reused) != 1 {
+		t.Fatalf("an empty directory was not adopted: %+v %v", seed, err)
+	}
+	if st, err := os.Lstat(filepath.Join(empty, "model.part", notesInstallMarker)); err != nil || !st.Mode().IsRegular() {
+		t.Fatalf("the adopted directory has no marker: %v", err)
+	}
+	// Our own staging (marker present) is reused on the next install.
+	if seed, err := d.seedNotesStaging(context.Background(), &e, empty); err != nil || len(seed.Reused) != 1 || seed.Reused[0].How != "already in place" && seed.Reused[0].How != "cloned" {
+		t.Fatalf("our staging was not reused: %+v %v", seed, err)
+	}
+}
+
+// (3) Nothing the user added is taken by a recursive delete of the model directory: removal through the API, replacing an
+// owned partial directory by the in-place link, and removing the staging directory all refuse when the tree holds files
+// outside the manifest.
+// Mutation: drop notesTreeExtras from checkRemovableDir -> RED (the DELETE answers 204 and removes the user's file).
+func TestRecursiveDeletesRefuseAModelDirectoryWithUserFiles(t *testing.T) {
+	const rev = "0123456789abcdef0123456789abcdef01234567"
+	e := reuseEntry(reuseFiles, reuseOrder...)
+	e.ID = "mlx-test"
+	e.Dir = "mlx-test-dir"
+	e.URL = "https://huggingface.co/x/y/resolve/" + rev
+	e.MinMemoryGB, e.MinMacOS, e.Arch = 16, 15, "arm64"
+	old := config.NotesCatalog
+	config.NotesCatalog = append([]config.NotesModelEntry{e}, old...)
+	t.Cleanup(func() { config.NotesCatalog = old })
+	d, base, models := modelsServer(t)
+	dir := filepath.Join(models, e.Dir)
+	for _, f := range e.Files {
+		reuseWrite(t, filepath.Join(dir, f.Name), reuseFiles[f.Name])
+	}
+	reuseWrite(t, filepath.Join(dir, notesInstallMarker), "")
+	reuseWrite(t, filepath.Join(dir, "my-notes.txt"), "mine")
+	if code, body := doJSON(t, http.MethodDelete, base+"/v1/models/notes:mlx-test", ""); code != http.StatusBadRequest || !strings.Contains(body, "my-notes.txt") {
+		t.Fatalf("DELETE = %d %s, want 400 naming the user's file", code, body)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "my-notes.txt")); string(got) != "mine" {
+		t.Fatal("the user's file is gone")
+	}
+	// Replacing that owned directory by an in-place link is refused as well.
+	if err := d.notesLinkInPlace(&e, models, t.TempDir(), nil); err == nil || !strings.Contains(err.Error(), "my-notes.txt") {
+		t.Fatalf("notesLinkInPlace over a directory with user files: %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "my-notes.txt")); string(got) != "mine" {
+		t.Fatal("the user's file is gone after the link attempt")
+	}
+}
+
+// (4) A link the daemon recorded whose target no longer satisfies the manifest is dropped for the repair, once the link
+// still points at the recorded source; a link that was changed, or one that is not recorded, stays.
+// Mutation: notesDropOwnInPlaceLink, drop the manifest test (drop only dangling links) -> the repair row goes RED.
+func TestRepairDropsARecordedInPlaceLinkThatNoLongerMatchesTheManifest(t *testing.T) {
+	d, home := reuseDaemon(t)
+	noClone(t)
+	e := reuseEntry(reuseFiles, reuseOrder...)
+	src := filepath.Join(home, ".lmstudio", "models", "org", "model")
+	for _, f := range e.Files {
+		reuseWrite(t, filepath.Join(src, f.Name), reuseFiles[f.Name])
+	}
+	dest := t.TempDir()
+	seed, err := d.seedNotesStaging(context.Background(), &e, dest)
+	if err != nil || seed.InPlace != src {
+		t.Fatalf("setup: %+v %v", seed, err)
+	}
+	if err := d.notesLinkInPlace(&e, dest, seed.InPlace, seed.InPlaceIDs); err != nil {
+		t.Fatal(err)
+	}
+	final := filepath.Join(dest, "model")
+	d.notesDropOwnInPlaceLink(&e, dest)
+	if _, err := os.Lstat(final); err != nil {
+		t.Fatal("a link whose model is complete was dropped")
+	}
+	reuseWrite(t, filepath.Join(src, "w.safetensors"), "short") // the target no longer satisfies the manifest
+	other := t.TempDir()
+	if err := os.Remove(final); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, final); err != nil { // the link was changed since it was recorded
+		t.Fatal(err)
+	}
+	d.notesDropOwnInPlaceLink(&e, dest)
+	if _, err := os.Lstat(final); err != nil {
+		t.Fatal("a link that no longer points at the recorded source was dropped")
+	}
+	if err := os.Remove(final); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(src, final); err != nil {
+		t.Fatal(err)
+	}
+	d.notesDropOwnInPlaceLink(&e, dest)
+	if _, err := os.Lstat(final); err == nil {
+		t.Fatal("the stuck link was not dropped: repair cannot proceed")
+	}
+}
+
+// (5) A FIFO at a manifest file name never hangs the install; it is just not a candidate.
+// Mutation: notesOpenVerified, open with os.Open (blocking) -> the test times out (RED).
+func TestSeedIgnoresAFifoNamedLikeAManifestFile(t *testing.T) {
+	d, home := reuseDaemon(t)
+	e := reuseEntry(reuseFiles, "config.json")
+	lm := filepath.Join(home, ".lmstudio", "models", "org", "model")
+	if err := os.MkdirAll(lm, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(filepath.Join(lm, "config.json"), 0o600); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	done := make(chan error, 1)
+	var seed notesSeed
+	go func() {
+		var err error
+		seed, err = d.seedNotesStaging(context.Background(), &e, t.TempDir())
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil || len(seed.Reused) != 0 {
+			t.Fatalf("seed %+v err %v, want nothing from a FIFO", seed, err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the install hangs on a FIFO named like a manifest file")
+	}
+}
+
+// (6) A model used in place is verified again, before it is loaded, when a file changed since the link was made: the
+// recorded identity binds it. Changed bytes are refused; a touched but identical file passes and its record is updated.
+// Mutation: notesVerifyInPlace, return nil -> RED (changed bytes would be loaded).
+func TestInPlaceModelIsVerifiedAgainBeforeItIsLoadedWhenItChanged(t *testing.T) {
+	d, home := reuseDaemon(t)
+	noClone(t)
+	e := reuseEntry(reuseFiles, reuseOrder...)
+	old := config.NotesCatalog
+	e.Engine = config.NotesEngineMLX
+	config.NotesCatalog = append([]config.NotesModelEntry{e}, old...)
+	t.Cleanup(func() { config.NotesCatalog = old })
+	src := filepath.Join(home, ".lmstudio", "models", "org", "model")
+	for _, f := range e.Files {
+		reuseWrite(t, filepath.Join(src, f.Name), reuseFiles[f.Name])
+	}
+	dest := d.Cfg.ModelsDir()
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	seed, err := d.seedNotesStaging(context.Background(), &e, dest)
+	if err != nil || seed.InPlace != src {
+		t.Fatalf("setup: %+v %v", seed, err)
+	}
+	if err := d.notesLinkInPlace(&e, dest, seed.InPlace, seed.InPlaceIDs); err != nil {
+		t.Fatal(err)
+	}
+	res := config.NotesResolution{Entry: &e, ID: e.ID, Path: filepath.Join(dest, "model"), Installed: true}
+	ctx := context.Background()
+	if err := notesVerifyInPlace(ctx, d.Cfg, res); err != nil {
+		t.Fatalf("an unchanged model was refused: %v", err)
+	}
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(src, "config.json"), later, later); err != nil { // touched, same bytes
+		t.Fatal(err)
+	}
+	if err := notesVerifyInPlace(ctx, d.Cfg, res); err != nil {
+		t.Fatalf("a touched but identical file was refused: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "w.safetensors"), []byte(strings.Repeat("WEIGHTS-", 64)), 0o600); err != nil { // same size, other bytes
+		t.Fatal(err)
+	}
+	if err := notesVerifyInPlace(ctx, d.Cfg, res); err == nil || !strings.Contains(err.Error(), "w.safetensors") {
+		t.Fatalf("changed bytes were accepted for loading: %v", err)
+	}
+	// Not an in-place link of ours: not this function's business.
+	if err := notesVerifyInPlace(ctx, d.Cfg, config.NotesResolution{Entry: &e, Path: "/elsewhere"}); err != nil && !strings.Contains(err.Error(), "w.safetensors") {
+		t.Fatalf("unexpected: %v", err)
+	}
+}
+
+// (8) fetch-models.sh publishes the bytes it hashed: a same-size replacement of a file after its hash passed (here the
+// first file, replaced while the second is hashed) is caught by the identity re-check at publication.
+// Mutation: drop the identity loop before the marker write -> RED (the replaced file is published).
+func TestFetchScriptRefusesAFileReplacedAfterItsHash(t *testing.T) {
+	script, err := filepath.Abs("../../scripts/fetch-models.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	dest := filepath.Join(root, "models")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	real, err := exec.LookPath("shasum")
+	if err != nil {
+		t.Skip("no shasum")
+	}
+	hashed := filepath.Join(dest, "model.part", "w.safetensors")
+	victim := filepath.Join(dest, "model.part", "config.json")
+	// A shasum that, while it hashes the weights (the second file), swaps the first file, already hashed, for other bytes
+	// of the same size: only the identity re-check at publication can see it.
+	wrapper := "#!/bin/bash\nout=$('" + real + "' \"$@\")\nrc=$?\nfor a in \"$@\"; do if [ \"$a\" = '" + hashed + "' ]; then printf '%s' '{\"model_type\":\"y\"}' > '" + victim + ".new'; mv '" + victim + ".new' '" + victim + "'; fi; done\nprintf '%s\\n' \"$out\"\nexit $rc\n"
+	if err := os.WriteFile(filepath.Join(bin, "shasum"), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{"config.json": `{"model_type":"x"}`, "w.safetensors": "weights-weights-"}
+	e := reuseEntry(files, "config.json", "w.safetensors")
+	for name, c := range files {
+		reuseWrite(t, filepath.Join(dest, "model.part", name), c)
+	}
+	cmd := exec.Command("bash", append([]string{script}, notesDirFetchArgs(&e, dest)...)...)
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "OX_SAY_RETRY_SLEEP_UNIT=0")
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "changed") {
+		t.Fatalf("a file replaced after its hash was published: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "model")); err == nil {
+		t.Fatal("a model directory with the replaced file was published")
 	}
 }

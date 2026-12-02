@@ -175,7 +175,7 @@ func (d *Daemon) startMLXInstall(target *config.NotesModelEntry, file, dest, fal
 			case serr != nil:
 				err = serr
 			case seed.InPlace != "":
-				err = d.notesLinkInPlace(target, dest, seed.InPlace)
+				err = d.notesLinkInPlace(target, dest, seed.InPlace, seed.InPlaceIDs)
 				inPlace = true
 			default:
 				if derr := d.checkFreeBytesWith(freeFn, dest, notesModelRemaining(file, target)+notesDiskMargin); derr != nil {

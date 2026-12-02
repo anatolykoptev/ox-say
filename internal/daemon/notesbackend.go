@@ -161,7 +161,13 @@ func notesEngineConfig(cfg *config.Config, logger *slog.Logger, plan func() note
 			_, b := cur.get(cfg)
 			return b.Env(cfg)
 		},
-		Prepare: func() error { return notesPrepare(cfg) },
+		Prepare: func() error {
+			// A model used in place is verified again if its files changed since the link was made, before it is loaded.
+			if err := notesVerifyInPlace(context.Background(), cfg, notesResolveFor(cfg)); err != nil {
+				return err
+			}
+			return notesPrepare(cfg)
+		},
 		Verify: func(ctx context.Context, base string) error {
 			if err := notesVerifyAuth(ctx, base); err != nil {
 				return err
