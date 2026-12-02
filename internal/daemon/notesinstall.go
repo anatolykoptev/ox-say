@@ -149,6 +149,7 @@ func (d *Daemon) startMLXInstall(target *config.NotesModelEntry, file, dest, fal
 		return got + notesPartBytes(file+".part")
 	}
 	ctx := d.notes.ctx
+	freeFn := freeBytes // captured with the trigger, like the upstream probe's HEAD function was
 	d.notes.wg.Add(1)
 	go func() {
 		defer d.notes.wg.Done()
@@ -177,7 +178,7 @@ func (d *Daemon) startMLXInstall(target *config.NotesModelEntry, file, dest, fal
 				err = d.notesLinkInPlace(target, dest, seed.InPlace)
 				inPlace = true
 			default:
-				if derr := d.checkFreeBytes(dest, notesModelRemaining(file, target)+notesDiskMargin); derr != nil {
+				if derr := d.checkFreeBytesWith(freeFn, dest, notesModelRemaining(file, target)+notesDiskMargin); derr != nil {
 					err, code = derr, "disk_full"
 				}
 			}
@@ -742,7 +743,13 @@ func (d *Daemon) checkMLXInstallDisk(dest, file string, target *config.NotesMode
 // checkFreeBytes refuses when dir's volume has less than need free; an unreadable free space does not block (the fetch
 // itself fails loudly on a full disk), but is logged.
 func (d *Daemon) checkFreeBytes(dir string, need int64) error {
-	free, err := freeBytes(notesExistingDir(dir))
+	return d.checkFreeBytesWith(freeBytes, dir, need)
+}
+
+// checkFreeBytesWith is checkFreeBytes over a free-space function taken by the caller: the install goroutine uses the one
+// captured when the install started, so it never reads the package variable a test swaps (and restores) later.
+func (d *Daemon) checkFreeBytesWith(freeFn func(string) (int64, error), dir string, need int64) error {
+	free, err := freeFn(notesExistingDir(dir))
 	if err != nil {
 		d.log.Warn("notes install: cannot read the free disk space, installing without the check", "error", err)
 		return nil

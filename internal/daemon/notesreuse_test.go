@@ -425,6 +425,11 @@ func TestInstallBudgetsOnlyWhatIsLeftToDownloadWhenALocalCopyExists(t *testing.T
 	}
 	// And without a local copy (and nothing staged) the same free space is refused up front.
 	t.Setenv("HOME", t.TempDir())
+	// Off APFS the first install used the whole model in place (a link at the model path, which reads as installed): take
+	// that, and the staging directory a clone leaves on macOS, away so the second install starts from nothing.
+	if st, err := os.Lstat(filepath.Join(d.Cfg.ModelsDir(), "model")); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		_ = os.Remove(filepath.Join(d.Cfg.ModelsDir(), "model"))
+	}
 	staging := filepath.Join(d.Cfg.ModelsDir(), "model.part")
 	entries, _ := os.ReadDir(staging)
 	for _, en := range entries {
