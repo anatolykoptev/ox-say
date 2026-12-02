@@ -137,18 +137,16 @@ func TestModelsListReportsInstalledAndSizes(t *testing.T) {
 	}
 }
 
-// An Apple Silicon package with no ox-llm has no automatic GGUF row at all
-// during the engine transition; the models list still renders its catalog
-// rows instead of dereferencing that absent default.
+// A host no catalog row serves has no automatic entry at all (every Apple Silicon and Intel Mac is served one); the
+// models list still renders its catalog rows instead of dereferencing that absent default.
 func TestNotesModelRowsTolerateNoAutomaticEntry(t *testing.T) {
 	d, _ := meetingFixture(t, func(c *config.Config) {
-		c.HostArch = "arm64"
+		c.HostArch = "riscv64"
 		c.HostMacOSMajor = 15
 		c.HostMemoryBytes = 32 << 30
-		c.NotesBin = filepath.Join(c.Home, "engine", "ox-llm")
 	})
 	if got := d.Cfg.NotesAutomaticDefault(); got != nil {
-		t.Fatalf("automatic default = %+v, want nil without ox-llm (test setup)", got)
+		t.Fatalf("automatic default = %+v, want nil on an architecture no row serves (test setup)", got)
 	}
 	if row := d.notesModelEntry(); row.Default {
 		t.Fatalf("notes row = %+v, want no default without an automatic entry", row)

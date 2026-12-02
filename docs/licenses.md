@@ -40,6 +40,8 @@ publisher's license:
 - Whisper large-v3-turbo (optional): MIT (OpenAI)
 - Qwen3.5-9B and Qwen3.5-4B Q4_K_M, the meeting-notes models (downloaded on first use of notes): Apache-2.0
   (Qwen team, Alibaba), the GGUF conversions by Unsloth
+- Qwen3.5-9B and Qwen3.5-4B MLX 4-bit, Inkling-2-Mini oQ4e, oQ3e and oQ2.5e, the Apple Silicon notes models:
+  Apache-2.0, the MLX conversions by mlx-community
 - Huihui-Qwen3.8-27B-abliterated UD Q5_K_XL, the optional uncensored notes model: Apache-2.0, the GGUF conversion
   by huihui-ai (an abliterated Qwen3.8 derivative)
 - Core ML speaker models for `ox-diar`: CC-BY-4.0. They are Fluid Inference's conversions of

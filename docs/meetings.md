@@ -42,9 +42,14 @@ app can copy a sentence for that to the clipboard (**Copy consent phrase**).
   Model**) or with `POST /v1/meetings/notes-model/install`. Until then a meeting shows "transcript only".
   The model is loaded for a notes run and stopped after
   `OX_SAY_NOTES_IDLE_STOP_SECS` of idleness (120 s by default); it holds 4–7 GB while loaded.
-  **The model is your choice.** The catalog: **Qwen3.5-9B Q4_K_M** (standard, the automatic default on a Mac with 24 GB or more, 5.7 GB; a 16–23 GB Mac keeps the room for the browser running the call and gets the 4B, and refuses an explicit pick of the 9B),
-  **Qwen3.5-4B Q4_K_M** (the lighter compact model, 2.7 GB — the automatic choice on a 16–23 GB Mac, and the download falls back to it when the disk cannot
-  hold the 9B, and a Mac that already had it keeps running it after an update), and
+  **The model is your choice.** On Apple Silicon (macOS 15 or later) the automatic choice follows the Mac's memory:
+  **Inkling-2-Mini oQ4e** (MLX, 16.9 GB) from 36 GB, **Inkling-2-Mini oQ3e** (13.7 GB) at 32–35 GB, **Qwen3.5-9B MLX 4-bit**
+  (6.0 GB) at 24–31 GB and **Qwen3.5-4B MLX 4-bit** (3.1 GB) at 16–23 GB; a Mac keeps the room for the browser running the
+  call and refuses an explicit pick of a row above its memory. **Inkling-2-Mini oQ2.5e** (11.6 GB) is the lighter Inkling
+  for a Mac with 32 GB or more: selectable, never picked automatically. On an Intel Mac the catalog is the llama.cpp
+  models: **Qwen3.5-9B Q4_K_M** (the automatic default from 24 GB, 5.7 GB) and **Qwen3.5-4B Q4_K_M** (the lighter compact
+  model, 2.7 GB — the automatic choice on a 16–23 GB Mac, and the download falls back to it when the disk cannot
+  hold the 9B; an Apple Silicon Mac that already had either keeps running it after an update), and
   **Qwen3.8-27B abliterated** (an optional uncensored model for a Mac with 32 GB or more, 20.7 GB — never picked
   automatically). `PUT /v1/meetings/notes-model` switches: it saves the choice, refuses while a meeting needs the
   model (`409`), and the next notes run loads the new file without a restart. `{"path":"…"}` names your own

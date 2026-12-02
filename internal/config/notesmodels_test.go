@@ -85,8 +85,8 @@ func TestResolveNotesModel(t *testing.T) {
 			wantInstalled: true, wantCatalog: true,
 		},
 		{
-			name:          "nothing installed on 24 GB: the automatic pick is the 9B, not installed",
-			in:            NotesResolveInput{ModelsDir: dir, Host: host(24), Catalog: NotesCatalog, Installed: notesHave()},
+			name:          "nothing installed on an Intel 24 GB Mac: the automatic pick is the 9B GGUF, not installed",
+			in:            NotesResolveInput{ModelsDir: dir, Host: notesHost(24, "x86_64", 15, false), Catalog: NotesCatalog, Installed: notesHave()},
 			wantID:        "qwen3.5-9b",
 			wantSrc:       NotesSourceAutomatic,
 			wantPath:      filepath.Join(dir, "Qwen3.5-9B-Q4_K_M.gguf"),
@@ -183,8 +183,8 @@ func TestResolveNotesModel(t *testing.T) {
 		{
 			// Mutation: internal/config/notesmodels.go qwen3.5-9b MinMemoryGB
 			// 24 -> 16 -> RED (the 16 GB Mac is answered the 9B).
-			name:          "the 9B on a 16 GB Mac is not automatic: memory keeps the 4B",
-			in:            NotesResolveInput{ModelsDir: dir, Host: host(16), Catalog: NotesCatalog, Installed: notesHave()},
+			name:          "the 9B on an Intel 16 GB Mac is not automatic: memory keeps the 4B",
+			in:            NotesResolveInput{ModelsDir: dir, Host: notesHost(16, "x86_64", 15, false), Catalog: NotesCatalog, Installed: notesHave()},
 			wantID:        "qwen3.5-4b", // the 9B needs 24 GB: a 16 GB Mac keeps room for the call
 			wantSrc:       NotesSourceAutomatic,
 			wantPath:      filepath.Join(dir, "Qwen3.5-4B-Q4_K_M.gguf"),
@@ -471,41 +471,48 @@ func TestResolveNotesModelDropsAnUnknownSavedID(t *testing.T) {
 		ModelsDir: "/m", Host: notesHost(0, "arm64", 15, true), Catalog: NotesCatalog,
 		Installed: func(string) bool { return false },
 	})
-	if got.Source != NotesSourceAutomatic || got.ID != "qwen3.5-4b" {
-		t.Fatalf("an unknown saved id resolved to %+v, want the automatic pick of an unknown-memory Mac (the 4B)", got)
+	if got.Source != NotesSourceAutomatic || got.ID != "qwen3.5-4b-mlx" {
+		t.Fatalf("an unknown saved id resolved to %+v, want the automatic pick of an unknown-memory Apple Silicon Mac (the MLX 4B)", got)
 	}
 }
 
-// The llama.cpp rows are all a 32 GB host is offered (the MLX row starts at 36 GB), so both today's supported host
-// families resolve exactly the entries they resolved before the schema
-// migration. The arm64 rows run under Transition; removing that fallback
-// leaves this test with no entry at all.
+// An Intel host resolves the llama.cpp rows it always did. An Apple Silicon host that still runs a GGUF under the
+// engine transition keeps it while it is installed (the installed fitting row wins), and is then told it is a
+// legacy-engine stand-in because its tier has an MLX target; with nothing installed it is answered that MLX target.
+// Mutation: ResolveNotesModel, drop the installed-first branch -> the arm64 "installed GGUF" rows go RED.
 func TestResolveNotesModelKeepsTodaysHostsOnTheSameRows(t *testing.T) {
 	dir := "/models"
 	for _, arch := range []string{"arm64", "x86_64"} {
 		t.Run(arch, func(t *testing.T) {
 			host := notesHost(32, arch, 15, true)
+			wantEmpty, wantFallback := "qwen3.5-9b", ""
+			if arch == "arm64" {
+				wantEmpty, wantFallback = "inkling-2-mini-oq3e", "" // the 32 GB tier's MLX row, not a stand-in
+			}
 			got := ResolveNotesModel(NotesResolveInput{
 				ModelsDir: dir, Host: host, Catalog: NotesCatalog, Installed: notesHave(),
 			})
-			if got.ID != "qwen3.5-9b" || got.Entry == nil || got.Fallback != "" {
-				t.Fatalf("nothing installed resolved to %+v, want the 9B with no fallback", got)
+			if got.ID != wantEmpty || got.Entry == nil || got.Fallback != wantFallback {
+				t.Fatalf("nothing installed resolved to %+v, want %s with fallback %q", got, wantEmpty, wantFallback)
 			}
 			for i := range NotesCatalog {
 				row := &NotesCatalog[i]
 				if row.Engine == NotesEngineMLX {
-					continue // the MLX row starts at 36 GB: this host (32 GB) is exactly the one it must not change
+					continue
 				}
 				installed := row.Path(dir)
 				got = ResolveNotesModel(NotesResolveInput{
 					ModelsDir: dir, Host: host, Catalog: NotesCatalog, Installed: notesHave(installed),
 				})
-				want := row.ID
+				want, wantFallback := row.ID, ""
 				if row.Kind == NotesKindUncensored {
-					want = "qwen3.5-9b" // opt-in rows are never automatic
+					want = wantEmpty // opt-in rows are never automatic
 				}
-				if got.ID != want || got.Entry == nil || got.Fallback != "" {
-					t.Fatalf("only %s installed resolved to %+v, want %q with no fallback", row.ID, got, want)
+				if arch == "arm64" && want == row.ID {
+					wantFallback = NotesFallbackLegacyEngine
+				}
+				if got.ID != want || got.Entry == nil || got.Fallback != wantFallback {
+					t.Fatalf("only %s installed resolved to %+v, want %q with fallback %q", row.ID, got, want, wantFallback)
 				}
 			}
 		})
@@ -598,7 +605,7 @@ func notesOneFile(t *testing.T, e NotesModelEntry) NotesFile {
 // what this table is for: the fetch downloads what these rows name.
 func TestNotesCatalogPins(t *testing.T) {
 	bin := writeFakeExe(t, filepath.Join(t.TempDir(), "ox-llm"))
-	cfg := &Config{NotesBin: bin, NotesPackagedBin: bin, HostArch: "arm64", HostMacOSMajor: 15, HostMemoryBytes: 32 << 30}
+	cfg := &Config{NotesBin: bin, NotesPackagedBin: bin, HostArch: "x86_64", HostMacOSMajor: 15, HostMemoryBytes: 32 << 30}
 	if got := cfg.NotesAutomaticDefault(); got == nil || got.ID != "qwen3.5-9b" {
 		t.Fatalf("automatic default = %v, want the 9B", got)
 	}
@@ -662,6 +669,12 @@ func notesLowerHex(s string) bool {
 	return s != ""
 }
 
+// notesF2FloorGB is the plan's F2 bound, the one place it is computed: ceil(TotalBytes/GiB x 1.2) + 12, in integers
+// (TotalBytes x 12 / (10 x GiB), rounded up).
+func notesF2FloorGB(totalBytes int64) int {
+	return int((totalBytes*12+10*bytesPerGB-1)/(10*bytesPerGB) + 12)
+}
+
 func notesMLXRowProblems(catalog []NotesModelEntry) []string {
 	var out []string
 	for i := range catalog {
@@ -684,11 +697,12 @@ func notesMLXRowProblems(catalog []NotesModelEntry) []string {
 		}
 		if e.ResidentBytes <= 0 {
 			out = append(out, fmt.Sprintf("%s: ResidentBytes = %d, want the model's resident memory", e.ID, e.ResidentBytes))
-		} else if need := e.ResidentBytes + 17*bytesPerGB; int64(e.MinMemoryGB)*bytesPerGB < need {
+		} else if need := e.ResidentBytes + 17*bytesPerGB; e.MinMemoryGB != NotesMinMemoryGB && int64(e.MinMemoryGB)*bytesPerGB < need {
+			// A row at the catalog's lowest tier is bound by the F2 bound alone: see the floor comment of the
+			// Qwen3.5-4B MLX row for why the 17 GB overhead does not scale down to it.
 			out = append(out, fmt.Sprintf("%s: MinMemoryGB = %d, want at least %.1f GB resident + 17 GB overhead", e.ID, e.MinMemoryGB, float64(e.ResidentBytes)/bytesPerGB))
 		}
-		// The plan's F2 bound: ceil(TotalBytes/GiB * 1.2) + 12, in integers (TotalBytes*12 / (10*GiB), rounded up).
-		if bound := (e.TotalBytes()*12+10*bytesPerGB-1)/(10*bytesPerGB) + 12; int64(e.MinMemoryGB) < bound {
+		if bound := notesF2FloorGB(e.TotalBytes()); e.MinMemoryGB < bound {
 			out = append(out, fmt.Sprintf("%s: MinMemoryGB = %d, want at least ceil(TotalBytes %d / GiB x 1.2) + 12 = %d (F2)", e.ID, e.MinMemoryGB, e.TotalBytes(), bound))
 		}
 	}
@@ -782,6 +796,7 @@ func TestNotesCatalogMLXFloorIsBoundByBothRules(t *testing.T) {
 		Files:         []NotesFile{{Name: "w.safetensors", Bytes: 20 << 30, SHA256: strings.Repeat("b", 64)}},
 		ResidentBytes: 1 << 30, MinMemoryGB: 36, MinMacOS: 15, Arch: "arm64",
 	}
+	four := *NotesModelByID(NotesCatalog, "qwen3.5-4b-mlx")
 	for _, tc := range []struct {
 		name  string
 		row   NotesModelEntry
@@ -789,6 +804,9 @@ func TestNotesCatalogMLXFloorIsBoundByBothRules(t *testing.T) {
 		want  string // "" = no problem
 	}{
 		{"the real Inkling floor", ink, ink.MinMemoryGB, ""},
+		// The lowest tier is bound by F2 alone (the 4B row's floor comment): 16 passes, 15 fails F2.
+		{"the real 4B MLX floor", four, four.MinMemoryGB, ""},
+		{"4B MLX 16 -> 15 (F2 bound)", four, NotesMinMemoryGB - 1, "F2"},
 		{"Inkling 36 -> 31 (resident rule)", ink, 31, "MinMemoryGB = 31"},
 		{"9B-shaped 24", nine, 24, ""},
 		{"9B-shaped 24 -> 19 (resident rule)", nine, 19, "MinMemoryGB = 19"},
@@ -809,17 +827,103 @@ func TestNotesCatalogMLXFloorIsBoundByBothRules(t *testing.T) {
 	}
 	// The F2 bound is what the Inkling row would be allowed down to by the download alone; the 36 above it is the
 	// resident rule's. Both are checked on the row as shipped.
-	if bound := (ink.TotalBytes()*12+10*bytesPerGB-1)/(10*bytesPerGB) + 12; bound != 31 {
+	if bound := notesF2FloorGB(ink.TotalBytes()); bound != 31 {
 		t.Fatalf("F2 bound for the Inkling row = %d, want 31 (the plan's oQ4e figure)", bound)
 	}
 }
 
-// The catalog as it ships, per host: Apple Silicon from 36 GB is answered the MLX Inkling row; below it (32, 24, 16)
-// nothing changed, the GGUF rows serve it; macOS 14 on Apple Silicon has no notes engine; Intel keeps its GGUFs
-// (16 GB the 4B, 24 GB the 9B). Nothing installed, the engine pack in place, so the answer is the download target.
-// Mutations: the Inkling row's MinMemoryGB 36 -> 32 -> the 32 GB row goes RED; its Arch "arm64" -> "" or MinMacOS 15 -> 14
-// -> TestNotesCatalogMLXRowsArePinned / ...FloorIsBoundByBothRules go RED (the host table alone cannot see them: the
-// engine preference keeps Intel on GGUF and the arm64 OS floor already blocks macOS 14).
+// notesArm64Tiers is the owner's tier table for the automatic choice on Apple Silicon (T8b, ADDENDUM12): the row each
+// memory tier is answered, with the tier's lowest Mac size. It is the one oracle the tier tests share; the catalog's
+// MinMemoryGB values are checked against it, not the other way round. Lowest tier first.
+var notesArm64Tiers = []struct {
+	floorGB int
+	id      string
+}{
+	{NotesMinMemoryGB, "qwen3.5-4b-mlx"},
+	{24, "qwen3.5-9b-mlx"},
+	{32, "inkling-2-mini-oq3e"},
+	{36, "inkling-2-mini-oq4e"},
+}
+
+// The catalog as it ships, per Apple Silicon memory tier: every Mac size from 16 GB up is answered the tier's MLX row,
+// at the tier's own floor and one GB below it, with the engine transition open (an arm64 Mac with ox-llm, where the
+// small Qwen GGUF rows are still eligible and must lose to the MLX rows). Nothing installed, so the answer is the
+// download target. Mutations: the arm64 preference reverted (notesPreferredEngine -> llama.cpp, or the Qwen MLX rows
+// dropped from the catalog) -> the 16 and 24 GB tiers answer the GGUF rows and go RED; a row's MinMemoryGB moved off
+// its tier -> its boundary rows go RED.
+func TestNotesCatalogArm64Tiers(t *testing.T) {
+	answer := func(memGB int) NotesResolution {
+		return ResolveNotesModel(NotesResolveInput{ModelsDir: "/models", Host: notesHost(memGB, "arm64", 15, true), Catalog: NotesCatalog, Installed: notesHave()})
+	}
+	for i, tier := range notesArm64Tiers {
+		row := NotesModelByID(NotesCatalog, tier.id)
+		if row == nil {
+			t.Fatalf("the catalog has no %s row", tier.id)
+		}
+		if row.MinMemoryGB != tier.floorGB || row.Engine != NotesEngineMLX || row.Arch != "arm64" {
+			t.Errorf("%s: floor %d engine %s arch %q, want floor %d on mlx arm64", tier.id, row.MinMemoryGB, row.Engine, row.Arch, tier.floorGB)
+		}
+		top := 64 // the last tier is answered every Mac above its floor
+		if i+1 < len(notesArm64Tiers) {
+			top = notesArm64Tiers[i+1].floorGB - 1
+		}
+		for _, mem := range []int{tier.floorGB, (tier.floorGB + top) / 2, top} {
+			if got := answer(mem); got.ID != tier.id || got.Installed || got.Fallback != "" {
+				t.Errorf("arm64 %d GB resolved %+v, want %s (not installed, no fallback)", mem, got, tier.id)
+			}
+		}
+	}
+}
+
+// The optional Inkling oQ2.5e row is a choice, never the automatic answer, at any Mac size; a user who picks it gets it
+// from 32 GB and is refused below.
+func TestNotesCatalogInklingOQ25IsSelectableNeverAutomatic(t *testing.T) {
+	const id = "inkling-2-mini-oq2.5e"
+	row := NotesModelByID(NotesCatalog, id)
+	if row == nil || row.Kind != NotesKindOptional {
+		t.Fatalf("the %s row = %+v, want an optional-kind row", id, row)
+	}
+	for mem := 8; mem <= 128; mem++ {
+		host := notesHost(mem, "arm64", 15, true)
+		if got := ResolveNotesModel(NotesResolveInput{ModelsDir: "/models", Host: host, Catalog: NotesCatalog, Installed: notesHave()}); got.ID == id {
+			t.Fatalf("arm64 %d GB: the automatic choice is the optional row", mem)
+		}
+		// Installed, it still does not outrank the tier's own row.
+		if got := ResolveNotesModel(NotesResolveInput{ModelsDir: "/models", Host: host, Catalog: NotesCatalog, Installed: notesHave(row.Path("/models"))}); got.ID == id {
+			t.Fatalf("arm64 %d GB: an installed optional row became the automatic choice", mem)
+		}
+		if want := mem >= row.MinMemoryGB; NotesOffered(row, host) != want {
+			t.Errorf("arm64 %d GB: NotesOffered(%s) = %v, want %v (floor %d)", mem, id, !want, want, row.MinMemoryGB)
+		}
+	}
+	got := ResolveNotesModel(NotesResolveInput{
+		Choice: &NotesChoice{ID: id}, ModelsDir: "/models", Host: notesHost(32, "arm64", 15, true), Catalog: NotesCatalog, Installed: notesHave(),
+	})
+	if got.ID != id || got.Source != NotesSourceSaved {
+		t.Fatalf("a saved pick of %s resolved %+v, want it", id, got)
+	}
+}
+
+// Intel keeps the llama.cpp rows at every memory size: no MLX row is ever offered or answered there.
+func TestNotesCatalogIntelKeepsGGUF(t *testing.T) {
+	for _, tc := range []struct {
+		memGB int
+		id    string
+	}{{16, "qwen3.5-4b"}, {23, "qwen3.5-4b"}, {24, "qwen3.5-9b"}, {36, "qwen3.5-9b"}, {48, "qwen3.5-9b"}, {96, "qwen3.5-9b"}} {
+		got := ResolveNotesModel(NotesResolveInput{ModelsDir: "/models", Host: notesHost(tc.memGB, "x86_64", 15, false), Catalog: NotesCatalog, Installed: notesHave()})
+		if got.ID != tc.id || got.Entry == nil || got.Entry.Engine != NotesEngineLlamaCpp {
+			t.Errorf("Intel %d GB resolved %+v, want the GGUF row %s", tc.memGB, got, tc.id)
+		}
+	}
+	for i := range NotesCatalog {
+		if e := &NotesCatalog[i]; e.Engine == NotesEngineMLX && NotesOffered(e, notesHost(96, "x86_64", 15, false)) {
+			t.Errorf("%s is offered on an Intel Mac", e.ID)
+		}
+	}
+}
+
+// The catalog as it ships, per host, through NotesBlock: the engine pack in place, every Apple Silicon tier is a missing
+// download (model_missing), macOS 14 on Apple Silicon has no notes engine, and a Mac below the lowest tier is refused.
 func TestNotesCatalogPerHost(t *testing.T) {
 	pack := filepath.Join(t.TempDir(), "pack")
 	bin := filepath.Join(t.TempDir(), "ox-llm")
@@ -833,22 +937,27 @@ func TestNotesCatalogPerHost(t *testing.T) {
 	if err := os.WriteFile(cfg.NotesMLXPython(), []byte("x"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
+	hosts := []struct {
 		name   string
 		host   NotesHost
 		wantID string // "" = no catalog row offered
 		code   string
 	}{
-		{"arm64 48 GB", notesHost(48, "arm64", 15, true), "inkling-2-mini-oq4e", NotesReasonModelMissing},
-		{"arm64 36 GB", notesHost(36, "arm64", 15, true), "inkling-2-mini-oq4e", NotesReasonModelMissing},
-		{"arm64 32 GB", notesHost(32, "arm64", 15, true), "qwen3.5-9b", NotesReasonModelMissing},
-		{"arm64 24 GB", notesHost(24, "arm64", 15, true), "qwen3.5-9b", NotesReasonModelMissing},
-		{"arm64 16 GB", notesHost(16, "arm64", 15, true), "qwen3.5-4b", NotesReasonModelMissing},
 		{"arm64 macOS 14", notesHost(48, "arm64", 14, true), "", NotesReasonUnsupportedOS},
+		{"arm64 15 GB", notesHost(NotesMinMemoryGB-1, "arm64", 15, true), "", NotesReasonUnsupported},
 		{"x86 16 GB", notesHost(16, "x86_64", 15, false), "qwen3.5-4b", NotesReasonModelMissing},
 		{"x86 24 GB", notesHost(24, "x86_64", 15, false), "qwen3.5-9b", NotesReasonModelMissing},
 		{"x86 48 GB", notesHost(48, "x86_64", 15, false), "qwen3.5-9b", NotesReasonModelMissing},
-	} {
+	}
+	for _, tier := range notesArm64Tiers {
+		hosts = append(hosts, struct {
+			name   string
+			host   NotesHost
+			wantID string
+			code   string
+		}{fmt.Sprintf("arm64 %d GB", tier.floorGB), notesHost(tier.floorGB, "arm64", 15, true), tier.id, NotesReasonModelMissing})
+	}
+	for _, tc := range hosts {
 		t.Run(tc.name, func(t *testing.T) {
 			got := ResolveNotesModel(NotesResolveInput{ModelsDir: "/models", Host: tc.host, Catalog: NotesCatalog, Installed: notesHave()})
 			if tc.wantID != "" && got.ID != tc.wantID {
@@ -876,8 +985,8 @@ func TestNotesUnknownMemoryNeverPicksALargeModel(t *testing.T) {
 	for _, arch := range []string{"arm64", "x86_64"} {
 		t.Run(arch, func(t *testing.T) {
 			got := ResolveNotesModel(NotesResolveInput{ModelsDir: "/models", Host: notesHost(0, arch, 15, arch == "arm64"), Catalog: NotesCatalog, Installed: notesHave()})
-			if got.ID != "qwen3.5-4b" || got.Entry == nil || got.Entry.MinMemoryGB > NotesMinMemoryGB {
-				t.Fatalf("unknown memory on %s resolved to %s, want the 16 GB row qwen3.5-4b", arch, got.ID)
+			if want := map[string]string{"arm64": "qwen3.5-4b-mlx", "x86_64": "qwen3.5-4b"}[arch]; got.ID != want || got.Entry == nil || got.Entry.MinMemoryGB > NotesMinMemoryGB {
+				t.Fatalf("unknown memory on %s resolved to %s, want the 16 GB row %s", arch, got.ID, want)
 			}
 			if code, reason := cfg.NotesBlock(got); code != NotesReasonModelMissing || strings.Contains(reason, "Inkling") {
 				t.Fatalf("NotesBlock = %q (%s), want model_missing for the low-tier row", code, reason)
@@ -1234,5 +1343,22 @@ func TestNotesBlockKeepsEngineMissingForACustomMLXFolder(t *testing.T) {
 	code, reason := c.NotesBlock(res)
 	if code != NotesReasonEngineMissing || reason == "" {
 		t.Fatalf("custom MLX folder, no pack: %q %q, want engine_missing with a reason", code, reason)
+	}
+}
+
+// A row's file names (config.json, tokenizer.json) are shared by every MLX directory, so a path inside one MLX row's
+// folder belongs to that row, never to an earlier row that happens to list the same file name. Mutation: restore the
+// file-name match for rows with a Dir -> the Qwen paths below resolve to the first MLX row and go RED.
+func TestNotesEntryForPathNamesAnMLXRowByItsDirectory(t *testing.T) {
+	for i := range NotesCatalog {
+		e := &NotesCatalog[i]
+		if e.Dir == "" {
+			continue
+		}
+		for _, f := range e.Files {
+			if got := NotesEntryForPath(NotesCatalog, filepath.Join("/models", e.Dir, f.Name)); got == nil || got.ID != e.ID {
+				t.Errorf("%s/%s resolved to %v, want %s", e.Dir, f.Name, got, e.ID)
+			}
+		}
 	}
 }

@@ -275,7 +275,9 @@ func TestAForeignListenerOnTheNotesPortFailsTheStart(t *testing.T) {
 // `func(context.Context) error { return nil }` -> RED; deleting the
 // `Before:` line -> RED.
 func TestInitMeetingsWiresTheDependencies(t *testing.T) {
-	discrete := newTestDaemonSTT(t, t.TempDir(), nil, nil, nil)
+	// An Intel host: an Apple Silicon one has an MLX row to download for every memory size, so it answers model_missing
+	// where this test wants the missing engine of the llama.cpp rows.
+	discrete := newTestDaemonSTT(t, t.TempDir(), func(c *config.Config) { c.HostArch = "amd64" }, nil, nil)
 	if got := discrete.Meet.PieceSeconds; got != cpuPieceSeconds {
 		t.Errorf("discrete GPU: PieceSeconds = %d, want %d", got, cpuPieceSeconds)
 	}
