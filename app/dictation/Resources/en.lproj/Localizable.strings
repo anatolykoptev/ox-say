@@ -90,6 +90,7 @@
 "menu.meeting.keep_forever" = "Never delete";
 "menu.meeting.your_name" = "Your Name in Transcripts…";
 "menu.meeting.install_model" = "Download Notes Model (2.7 GB)…";
+"menu.meeting.upgrade_engine" = "Upgrade notes engine (%@ GB)…";
 "menu.meeting.downloading" = "Downloading notes model… %@";
 "menu.meeting.notes_need_update" = "Notes need an OxSay update";
 "menu.meeting.notes_unsupported" = "Notes are not available on this Mac";

@@ -84,6 +84,7 @@ public enum L10nKey: String, CaseIterable {
     case menuMeetingKeepForever = "menu.meeting.keep_forever"
     case menuMeetingYourName = "menu.meeting.your_name"
     case menuMeetingInstallModel = "menu.meeting.install_model"
+    case menuMeetingUpgradeEngine = "menu.meeting.upgrade_engine"
     case menuMeetingDownloading = "menu.meeting.downloading"
     case menuMeetingNotesNeedUpdate = "menu.meeting.notes_need_update"
     case menuMeetingNotesUnsupported = "menu.meeting.notes_unsupported"

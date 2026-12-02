@@ -1,0 +1,95 @@
+package daemon
+
+// The arm64 transition as /status shows it: an installed legacy GGUF keeps notes running and says the upgrade to the MLX
+// default exists and how big it is; an MLX install, a Mac that never had the choice, and macOS 14 report nothing of the
+// kind; and none of it downloads anything unasked.
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/anatolykoptev/ox-say/internal/config"
+)
+
+// legacyTransition is an arm64 macOS 26.2 daemon whose only installed notes model is a GGUF row, with the two MLX test
+// rows in the catalog (the standard one is the automatic default).
+func legacyTransition(t *testing.T, edit func(*config.Config)) *mlxInstall {
+	t.Helper()
+	m := startMLXInstall(t, edit)
+	gguf := config.NotesModelEntry{
+		ID: "gguf-std", Kind: config.NotesKindStandard, Name: "gguf-std", Engine: config.NotesEngineLlamaCpp,
+		Files:       []config.NotesFile{{Name: "gguf-std.gguf", Bytes: 1, SHA256: strings.Repeat("c", 64)}},
+		URL:         "https://huggingface.co/example/gguf/resolve/0123456789abcdef0123456789abcdef01234567",
+		MinMemoryGB: 16,
+	}
+	config.NotesCatalog = append(config.NotesCatalog, gguf) // withMLXCatalog restores the catalog
+	if err := os.MkdirAll(m.d.Cfg.ModelsDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.d.Cfg.ModelsDir(), "gguf-std.gguf"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// An installed legacy GGUF keeps notes available, is marked legacy_engine, and /status reports what the upgrade would
+// download: the MLX default's files, plus the engine pack while it is not installed.
+// Mutation: notesStatus, drop InstallBytes -> RED; count the model only when the pack is missing -> the first row RED.
+func TestNotesStatusOffersTheUpgradeWithItsSize(t *testing.T) {
+	packs := startPackServer(t, nil)
+	packBytes := int64(len(packs.blobs["macos26"]))
+	m := legacyTransition(t, nil)
+	modelBytes := mlxTestRows()[0].TotalBytes()
+	st := m.d.notesStatus()
+	if !st.Available || st.Fallback != config.NotesFallbackLegacyEngine || st.Engine != config.NotesEngineLlamaCpp {
+		t.Fatalf("status available=%v fallback=%q engine=%q, want the GGUF running with legacy_engine", st.Available, st.Fallback, st.Engine)
+	}
+	if st.InstallBytes != modelBytes+packBytes {
+		t.Fatalf("install_bytes = %d, want model %d + pack %d", st.InstallBytes, modelBytes, packBytes)
+	}
+	m.placePack(t) // with the pack there, the model alone is the upgrade
+	if got := m.d.notesStatus().InstallBytes; got != modelBytes {
+		t.Fatalf("install_bytes with the pack installed = %d, want the model's %d", got, modelBytes)
+	}
+	if m.d.notesInstalling() != 0 {
+		t.Fatal("a status read started a download")
+	}
+	if _, err := os.Stat(filepath.Join(m.logDir, "argv")); err == nil {
+		t.Fatal("the fetch script ran without anybody asking")
+	}
+}
+
+// Once the MLX default is installed there is no upgrade to offer.
+func TestNotesStatusOffersNoUpgradeOnceMLXIsInstalled(t *testing.T) {
+	m := legacyTransition(t, nil)
+	m.placePack(t)
+	mlxModelDir(t, mlxTestRows()[0].Path(m.d.Cfg.ModelsDir()), "qwen3_5")
+	st := m.d.notesStatus()
+	if st.Fallback != "" || st.InstallBytes != 0 || st.Engine != config.NotesEngineMLX {
+		t.Fatalf("status fallback=%q install_bytes=%d engine=%q, want the MLX row with nothing to upgrade", st.Fallback, st.InstallBytes, st.Engine)
+	}
+}
+
+// Apple Silicon on macOS 14 has no notes engine even with the transition open and a GGUF installed: unsupported_os, and
+// no upgrade offer a Mac like that cannot take.
+// Mutation: config.notesMinMacOSFor, no arm64 floor for GGUF rows -> RED.
+func TestNotesStatusOnMacOS14IsUnsupportedOS(t *testing.T) {
+	m := legacyTransition(t, func(c *config.Config) { c.HostMacOSMajor, c.HostMacOSMinor = 14, 0 })
+	st := m.d.notesStatus()
+	if st.Available || st.ReasonCode != config.NotesReasonUnsupportedOS || st.InstallBytes != 0 {
+		t.Fatalf("status available=%v reason=%q install_bytes=%d, want unsupported_os and no upgrade offer", st.Available, st.ReasonCode, st.InstallBytes)
+	}
+}
+
+// Nothing installed is the plain Download case (model_missing), not an upgrade: no install_bytes is offered under it.
+// Mutation: notesUpgradeBytes, drop the legacy_engine guard -> RED.
+func TestNotesStatusOffersNoUpgradeWhenNothingIsInstalled(t *testing.T) {
+	m := startMLXInstall(t, nil)
+	m.placePack(t) // the engine is there: what is missing is the model
+	st := m.d.notesStatus()
+	if st.ReasonCode != config.NotesReasonModelMissing || st.Fallback != "" || st.InstallBytes != 0 {
+		t.Fatalf("status reason=%q fallback=%q install_bytes=%d, want model_missing and no upgrade offer", st.ReasonCode, st.Fallback, st.InstallBytes)
+	}
+}
