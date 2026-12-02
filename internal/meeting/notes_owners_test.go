@@ -414,7 +414,7 @@ func TestComposeSurvivesAFailedReduceCall(t *testing.T) {
 		"ids out of range": {`{"settles":[{"open":-1,"decided":[99]},{"open":0,"decided":[0,7]}]}`, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := &fakeChat{replies: []string{fx.replies[0], fx.replies[1], tc.reply, "merged"}, errs: []error{nil, nil, tc.err}}
+			f := &fakeChat{replies: []string{fx.replies[0], fx.replies[1], tc.reply, summaryReply("merged")}, errs: []error{nil, nil, tc.err}}
 			n := composeWith(t, f, fx.transcript, Labels{}, "en")
 			if len(f.reqs) != 4 {
 				t.Fatalf("%d calls, want 2 chunks + 1 reduce + 1 summary", len(f.reqs))

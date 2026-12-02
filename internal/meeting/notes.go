@@ -988,12 +988,33 @@ func (c Composer) mergeSummary(ctx context.Context, parts []ChunkNotes, fallback
 	if c.Before != nil && c.Before(ctx) != nil {
 		return fallback
 	}
-	out, err := c.call(ctx, Request{System: mergeSystem(lang), User: b.String(), MaxTokens: mergeAnswer})
-	out = strings.TrimSpace(out)
-	if err != nil || out == "" || runeLen(out) > 2000 {
+	// The call carries the {"summary"} schema, as the evaluated pipeline did (-summary-schema): a schema-less call on a
+	// thinking model spends its whole budget on reasoning and returns nothing.
+	out, err := c.call(ctx, Request{System: mergeSystem(lang), User: b.String(), MaxTokens: mergeAnswer, Schema: summarySchema()})
+	if err != nil {
+		return fallback
+	}
+	var ans struct {
+		Summary string `json:"summary"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(out)), &ans) != nil {
+		return fallback
+	}
+	out = strings.TrimSpace(ans.Summary)
+	if out == "" || runeLen(out) > 2000 {
 		return fallback
 	}
 	return out
+}
+
+// summarySchema is the answer shape of the merge-summary call: one object with the summary text.
+func summarySchema() map[string]any {
+	return map[string]any{
+		"type":                 "object",
+		"properties":           map[string]any{"summary": map[string]any{"type": "string"}},
+		"required":             []string{"summary"},
+		"additionalProperties": false,
+	}
 }
 
 func (c Composer) logf(msg string, args ...any) {

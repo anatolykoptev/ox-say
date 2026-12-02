@@ -44,7 +44,14 @@ type notesBackend interface {
 	// Model is the id the child knows the loaded model by, sent as the request's model; "" when the engine takes
 	// none (llama-server serves the one model it was started with).
 	Model(res config.NotesResolution) string
+	// ThinkingOff is the extra top-level request fields this engine needs, beside chat_template_kwargs.enable_thinking:
+	// false, to honour "no reasoning" for the model it serves; nil when the engine honours enable_thinking alone.
+	ThinkingOff() map[string]any
 }
+
+// NotesThinkingOff is the extra top-level request fields the named engine (mlx or llamacpp) needs to honour "no thinking":
+// what production sends and the release gate's F1 body must carry.
+func NotesThinkingOff(engine string) map[string]any { return notesBackendByName(engine).ThinkingOff() }
 
 // notesBackendByName is the backend a spawn record names. The classification of a resolution (notesBackendFor) is
 // made once, with the spawn plan; everything after reads the recorded name instead of classifying again.
@@ -172,6 +179,9 @@ func notesEngineConfig(cfg *config.Config, logger *slog.Logger, plan func() note
 // llamaBackend is the ox-llm (llama.cpp) child: today's fit plan, argv and OOM ladder, moved behind the interface
 // unchanged.
 type llamaBackend struct{}
+
+// ThinkingOff: llama-server honours chat_template_kwargs.enable_thinking, as the Qwen rows were measured; nothing is added.
+func (llamaBackend) ThinkingOff() map[string]any { return nil }
 
 func (llamaBackend) Name() string                  { return config.NotesEngineLlamaCpp }
 func (llamaBackend) Bin(cfg *config.Config) string { return notesBinPath(cfg) }

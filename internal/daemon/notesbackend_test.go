@@ -440,7 +440,7 @@ func TestNotesMLXRefusesAServerThatIgnoresEnableThinking(t *testing.T) {
 	t.Setenv("OXSAY_FAKE_MLX_IGNORE_THINKING", "1")
 	d, _, _ := startMLXFake(t, true)
 	_, err := d.LLMSup.EnsureReady(context.Background())
-	if err == nil || !engine.IsVerifyRefusal(err) || !strings.Contains(err.Error(), "enable_thinking") {
+	if err == nil || !engine.IsVerifyRefusal(err) || !strings.Contains(err.Error(), "thinking") {
 		t.Fatalf("EnsureReady = %v; want a verify refusal that names enable_thinking", err)
 	}
 }
@@ -450,6 +450,93 @@ func TestNotesMLXUsesAServerThatHonoursEnableThinking(t *testing.T) {
 	d, _, _ := startMLXFake(t, true)
 	if _, err := d.LLMSup.EnsureReady(context.Background()); err != nil {
 		t.Fatalf("a server that honours enable_thinking:false was refused: %v", err)
+	}
+}
+
+// The served model decides the switch: Inkling's chat template has no enable_thinking and reads reasoning_effort, so a
+// server whose template only honours the effort must be accepted with the thinking-off fields production sends, and the
+// production request must carry exactly those fields. Before this, the probe sent enable_thinking alone and the gate run
+// refused the default model.
+// Mutation: mlxCheckThinkingOff, probe with chat_template_kwargs only -> the first test RED; llamaBackend.ThinkingOff
+// returning fields, or mlxBackend.ThinkingOff returning nil -> the last two RED.
+func TestNotesMLXAcceptsAnEffortOnlyTemplateWithTheThinkingOffFields(t *testing.T) {
+	t.Setenv("OXSAY_FAKE_MLX_EFFORT_ONLY", "1")
+	d, _, _ := startMLXFake(t, true)
+	if _, err := d.LLMSup.EnsureReady(context.Background()); err != nil {
+		t.Fatalf("an Inkling-style server that honours reasoning_effort:none was refused: %v", err)
+	}
+}
+
+func TestNotesMLXStillRefusesAnEffortOnlyServerThatIgnoresTheEffort(t *testing.T) {
+	t.Setenv("OXSAY_FAKE_MLX_EFFORT_ONLY", "1")
+	t.Setenv("OXSAY_FAKE_MLX_IGNORE_THINKING", "1")
+	d, _, _ := startMLXFake(t, true)
+	if _, err := d.LLMSup.EnsureReady(context.Background()); err == nil || !engine.IsVerifyRefusal(err) {
+		t.Fatalf("EnsureReady = %v, want a verify refusal for a server that returns reasoning under the thinking-off fields", err)
+	}
+}
+
+func TestNotesProductionRequestCarriesTheEnginesThinkingOffFields(t *testing.T) {
+	t.Setenv("OXSAY_FAKE_MLX_EFFORT_ONLY", "1")
+	d, _, dir := startMLXFake(t, true)
+	if _, err := (llmChat{d: d}).Complete(context.Background(), meeting.Request{System: "s", User: "a notes call"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "mlx-req.log"))
+	var chat string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, "chat body=") && strings.Contains(line, "a notes call") {
+			chat = line
+		}
+	}
+	for _, want := range []string{`"reasoning_effort":"none"`, `"thinking_budget":0`, `"enable_thinking":false`} {
+		if !strings.Contains(chat, want) {
+			t.Fatalf("the production request lacks %s: %s", want, chat)
+		}
+	}
+}
+
+// F1's body is the production request: the release gate's chunk body (meeting.ChunkProbeBody with the MLX backend's
+// fields, as cmd/ox-say-gate-info prints it) equals, byte for byte, what the production path sends the MLX child.
+// Mutation: ChunkProbeBody, serialize without the extras (or with a different serializer than HTTPChat.Body) -> RED.
+func TestGateBodyIsTheProductionMLXChunkRequest(t *testing.T) {
+	d, _, dir := startMLXFake(t, true)
+	req := meeting.ChunkProbeRequest()
+	if _, err := (llmChat{d: d}).Complete(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "mlx-req.log"))
+	var sent string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if body, ok := strings.CutPrefix(line, "chat body="); ok && strings.Contains(body, "Dana will update the changelog") {
+			sent = body
+		}
+	}
+	if sent == "" {
+		t.Fatal("the fake saw no chunk request")
+	}
+	var model struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal([]byte(sent), &model); err != nil {
+		t.Fatal(err)
+	}
+	gate, err := meeting.ChunkProbeBody(model.Model, NotesThinkingOff(config.NotesEngineMLX))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gate) != sent {
+		t.Fatalf("the gate's F1 body differs from the production request:\n gate: %.400s\n sent: %.400s", gate, sent)
+	}
+}
+
+func TestThinkingOffFieldsComeFromTheBackend(t *testing.T) {
+	if got := (llamaBackend{}).ThinkingOff(); got != nil {
+		t.Fatalf("llama.cpp adds %v: the Qwen rows were measured with enable_thinking alone", got)
+	}
+	got := (mlxBackend{}).ThinkingOff()
+	if got["reasoning_effort"] != "none" || got["thinking_budget"] != 0 {
+		t.Fatalf("mlx adds %v, want reasoning_effort none and thinking_budget 0", got)
 	}
 }
 

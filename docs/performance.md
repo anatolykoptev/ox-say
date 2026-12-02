@@ -185,3 +185,48 @@ The shipped default is parakeet-ultra q8_0. These rows were measured on v3 q8_0;
   113–255 ms).
 - M5 Pro vs this Intel Mac on the same rows: 60 s whole-clip Metal decode 0.38 s vs 2.50 s;
   TTS 0.6B RTF 0.22 vs ~0.6.
+
+## Meeting notes
+
+Notes on Apple Silicon need macOS 15. On an Apple Silicon Mac with 36 GB of memory or more, the notes model
+is Inkling-2-Mini oQ4e (MLX, with its MTP head), served by oMLX 0.8.4 from an engine pack that downloads
+with the model. Below 36 GB, and on Intel Macs, notes keep running on the Qwen3.5 GGUF models through
+llama.cpp.
+
+Both models below ran through the same notes pipeline on the same development set (2026-11-29).
+
+| | Qwen3.8-27B abliterated UD-Q5_K_XL (llama.cpp), the previous model, no longer offered | Inkling-2-Mini oQ4e (oMLX 0.8.4) |
+|---|---|---|
+| Coverage, Russian | 0.918 | 0.915 |
+| Coverage, English | 0.933 | 0.969 |
+| Hallucinations per 12 meetings (mean of 2 samples) | 1.0 | 2.0 ± 1.4 |
+| Notes for a 60-minute meeting | 9.47 min | 3.25 min (2.8–3.3 across runs) |
+| Generation speed | 13 tok/s | 48.5 tok/s |
+| Peak resident memory | 22.0–22.3 GB | 11.8–13.2 GB |
+
+Inkling's download is 16.9 GB for the model plus 0.37–0.41 GB for the engine pack. On the 12 real meetings
+(below) the notes contained 0 invented numbers in the shipped format.
+
+Method and caveats:
+
+- Development set: 12 meetings (4 Russian, 8 English), 2 samples each, scored with scorer v2.1. The coverage figures
+  are the observed scores of those runs.
+- A hallucination is a distinct claim the transcript does not support, counted by one blind judge (a Claude
+  model, shown the outputs under blind letters per meeting). The table's count is, for each of the 2 samples, the
+  total over the 12 meetings, then the mean of the 2 samples; the "±" is the standard deviation across those 2
+  samples. Inkling's 2.0 ± 1.4 is all English number-format slips (for example "$3,350" for $350) and none are in
+  Russian. One judge and two samples make the counts coarse.
+- The real-meeting check used 12 meetings recorded on 2026-11-30 and 2026-12-01: real-ASR transcripts of public
+  hearings plus two of the owner's own recordings, 2 samples each, judged blind and pairwise. It checks
+  numbers, not coverage.
+- Times are wall time for one 60-minute meeting on a 48 GB M-series Mac, with the oMLX SSD cache off. Peak
+  resident memory is sampled on the same runs. Inkling's weights are about 15.7 GiB, which resident memory
+  undercounts (they are memory-mapped), so the 36 GB floor is set from the weights plus the context and the
+  call's own memory, not from the RSS peak.
+- The Qwen3.5 9B and 4B rows that serve Macs below 36 GB were not part of this comparison; no numbers are
+  given for them here.
+- Before a release, an operator can run `scripts/probe-notes-mlx.sh` on a real meeting transcript of about 60
+  minutes. It starts an isolated daemon, checks the engine's OpenAI contract with the production notes request,
+  and fails if the notes take longer than its wall gate (240 s by default) or if the TCP peers it samples from
+  the engine during the run include anything but loopback. It is a manual gate, not part of CI or of the release
+  workflow.

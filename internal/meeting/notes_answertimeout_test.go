@@ -17,6 +17,9 @@ type overtimeChat struct {
 }
 
 func (o *overtimeChat) Complete(_ context.Context, r Request) (string, error) {
+	if isSummaryCall(r) {
+		return summaryReply("merged summary"), nil
+	}
 	if r.Schema == nil {
 		return "merged summary", nil
 	}

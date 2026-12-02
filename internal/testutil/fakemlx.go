@@ -19,6 +19,8 @@ package testutil
 //	OXSAY_FAKE_MLX_JSON           the message content a completion returns (default "the canned notes")
 //	OXSAY_FAKE_MLX_IGNORE_THINKING=1  a server that ignores chat_template_kwargs.enable_thinking:false: its answer
 //	                              carries a reasoning_content block
+//	OXSAY_FAKE_MLX_EFFORT_ONLY=1  Inkling's template: only a top-level reasoning_effort:"none" turns reasoning off;
+//	                              chat_template_kwargs.enable_thinking:false alone is ignored
 //	OXSAY_FAKE_MLX_HANG_MS        sleep this long before answering a completion
 //	OXSAY_FAKE_MLX_HANG_AFTER=n    the first n completions of a child answer at once (the readiness probe), the
 //	                              hang starts with the next one
@@ -151,6 +153,7 @@ func runFakeMLX(args []string) int {
 			Kwargs struct {
 				EnableThinking *bool `json:"enable_thinking"`
 			} `json:"chat_template_kwargs"`
+			ReasoningEffort any `json:"reasoning_effort"`
 		}
 		_ = json.Unmarshal(body, &parsed)
 		if n := int(served.Add(1)); hang > 0 && n > hangAfter && (hangCount == 0 || n <= hangAfter+hangCount) {
@@ -162,7 +165,17 @@ func runFakeMLX(args []string) int {
 			}
 		}
 		message := map[string]string{"role": "assistant", "content": reply}
-		honoured := parsed.Kwargs.EnableThinking != nil && !*parsed.Kwargs.EnableThinking
+		// oMLX: a top-level reasoning_effort of none turns thinking off for a template that reads the effort (Inkling's) and
+		// also sets enable_thinking:false for one that reads that (Qwen's). The default fake honours either knob; the
+		// effort-only fake is Inkling's template, which has no enable_thinking at all.
+		effortNone := false
+		if e, ok := parsed.ReasoningEffort.(string); ok && e == "none" {
+			effortNone = true
+		}
+		honoured := effortNone
+		if os.Getenv("OXSAY_FAKE_MLX_EFFORT_ONLY") != "1" {
+			honoured = honoured || (parsed.Kwargs.EnableThinking != nil && !*parsed.Kwargs.EnableThinking)
+		}
 		if !honoured || os.Getenv("OXSAY_FAKE_MLX_IGNORE_THINKING") == "1" {
 			message["reasoning_content"] = "let me think about this first"
 		}
