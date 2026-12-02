@@ -159,7 +159,7 @@ func TestComposeMapsEveryChunkThenMergesTheSummary(t *testing.T) {
 		f.replies = append(f.replies, replyJSON(t, ChunkNotes{Summary: "part summary", ActionItems: []ActionItem{{What: "send the deck"}}}))
 	}
 	f.replies = append(f.replies, summaryReply("The merged summary."))
-	got, err := Composer{Chat: f}.Compose(context.Background(), text, Labels{Me: "Anatoly", Them: "Other"}, "en")
+	got, err := Composer{NoGlean: true, Chat: f}.Compose(context.Background(), text, Labels{Me: "Anatoly", Them: "Other"}, "en")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestComposeRetriesOnceThenSkipsAndSaysSo(t *testing.T) {
 	for i := 1; i < n; i++ {
 		f.replies = append(f.replies, "{broken", "{broken") // chunk i fails twice
 	}
-	got, err := Composer{Chat: f}.Compose(context.Background(), text, Labels{}, "en")
+	got, err := Composer{NoGlean: true, Chat: f}.Compose(context.Background(), text, Labels{}, "en")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestComposeRetriesOnceThenSkipsAndSaysSo(t *testing.T) {
 
 func TestComposeFailsWhenEveryChunkFails(t *testing.T) {
 	f := &fakeChat{errs: []error{errors.New("down"), errors.New("down")}}
-	_, err := Composer{Chat: f}.Compose(context.Background(), "[0:01] Me: hello there everyone\n", Labels{}, "en")
+	_, err := Composer{NoGlean: true, Chat: f}.Compose(context.Background(), "[0:01] Me: hello there everyone\n", Labels{}, "en")
 	if !errors.Is(err, ErrNoNotes) {
 		t.Fatalf("err = %v, want ErrNoNotes", err)
 	}
@@ -215,7 +215,7 @@ func TestComposeFailsWhenEveryChunkFails(t *testing.T) {
 func TestComposeCallsBeforeEveryModelCall(t *testing.T) {
 	f := &fakeChat{replies: []string{replyJSON(t, ChunkNotes{Summary: "s"})}}
 	calls := 0
-	_, err := Composer{Chat: f, Before: func(context.Context) error { calls++; return nil }}.
+	_, err := Composer{NoGlean: true, Chat: f, Before: func(context.Context) error { calls++; return nil }}.
 		Compose(context.Background(), "[0:01] Me: hello there everyone\n", Labels{}, "en")
 	if err != nil || calls != 1 {
 		t.Fatalf("Before ran %d times (err %v), want once per call", calls, err)
@@ -253,7 +253,7 @@ func TestComposeNamesTheOutputLanguageInBothPrompts(t *testing.T) {
 			f.replies = append(f.replies, replyJSON(t, ChunkNotes{Summary: "s"}))
 		}
 		f.replies = append(f.replies, "merged")
-		if _, err := (Composer{Chat: f}).Compose(context.Background(), text, Labels{Me: "A", Them: "B"}, tc.lang); err != nil {
+		if _, err := (Composer{NoGlean: true, Chat: f}).Compose(context.Background(), text, Labels{Me: "A", Them: "B"}, tc.lang); err != nil {
 			t.Fatal(err)
 		}
 		if len(f.reqs) != n+1 {
@@ -269,7 +269,7 @@ func TestComposeNamesTheOutputLanguageInBothPrompts(t *testing.T) {
 
 func TestComposeUnknownLanguageFallsBackToTheTranscriptsOwn(t *testing.T) {
 	f := &fakeChat{replies: []string{replyJSON(t, ChunkNotes{Summary: "s"})}}
-	if _, err := (Composer{Chat: f}).Compose(context.Background(), "[0:01] Me: hello there everyone\n", Labels{}, "ja"); err != nil {
+	if _, err := (Composer{NoGlean: true, Chat: f}).Compose(context.Background(), "[0:01] Me: hello there everyone\n", Labels{}, "ja"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(f.reqs[0].System, "same language as the transcript") {

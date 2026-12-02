@@ -65,7 +65,7 @@ func TestOneNotesRunOfTwoChunksCostsOneStart(t *testing.T) {
 	d, dir := startNotesFake(t)
 	t.Setenv("OXSAY_FAKE_LLM_OPEN", "1")
 	text := strings.Repeat("word ", meeting.ChunkChars/5*2)
-	_, err := meeting.Composer{Chat: llmChat{d: d}}.Compose(context.Background(), text, meeting.Labels{}, "en")
+	_, err := meeting.Composer{NoGlean: true, Chat: llmChat{d: d}}.Compose(context.Background(), text, meeting.Labels{}, "en")
 	var down *meeting.EngineDownError
 	if !errors.As(err, &down) || !strings.Contains(err.Error(), "running open") {
 		t.Fatalf("compose err = %v, want the engine-down error with its cause", err)
@@ -126,7 +126,7 @@ func notesCold(t *testing.T, d *Daemon, neverHealthy int) {
 func TestAColdStartTimeoutGetsOneMoreStartInTheSameRun(t *testing.T) {
 	d, dir := startNotesFake(t)
 	notesCold(t, d, 1)
-	n, err := meeting.Composer{Chat: llmChat{d: d}}.Compose(context.Background(), "hello there everyone", meeting.Labels{}, "en")
+	n, err := meeting.Composer{NoGlean: true, Chat: llmChat{d: d}}.Compose(context.Background(), "hello there everyone", meeting.Labels{}, "en")
 	if err != nil || n.Summary == "" {
 		t.Fatalf("notes = %+v, err = %v, want notes after the second start", n, err)
 	}
@@ -143,7 +143,7 @@ func TestAColdStartThatTimesOutTwiceStopsTheRunAfterTwoStarts(t *testing.T) {
 	d, dir := startNotesFake(t)
 	notesCold(t, d, 9)
 	text := strings.Repeat("word ", meeting.ChunkChars/5*2)
-	_, err := meeting.Composer{Chat: llmChat{d: d}}.Compose(context.Background(), text, meeting.Labels{}, "en")
+	_, err := meeting.Composer{NoGlean: true, Chat: llmChat{d: d}}.Compose(context.Background(), text, meeting.Labels{}, "en")
 	var down *meeting.EngineDownError
 	if !errors.As(err, &down) || !strings.Contains(err.Error(), "healthy") {
 		t.Fatalf("err = %v, want the engine-down error naming the health timeout", err)

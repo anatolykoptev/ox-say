@@ -33,7 +33,12 @@ app can copy a sentence for that to the clipboard (**Copy consent phrase**).
   it keeps one label and offers **split by voice**. You can name a speaker, merge two voices, or split them
   again; the transcript is rewritten and the notes are made again. Without this step the whole far side is one label.
 - **Notes.** A local model (run by `ox-llm`) writes a summary, decisions, action items, open
-  questions and key numbers, in the meeting's own language. Install it from the Meetings menu (**Download Notes
+  questions and key numbers, in the meeting's own language, then a last section, **Details** («Подробности»): a second
+  look at each part of the transcript for facts, numbers and tasks the first pass missed, with what the first pass already
+  says taken out (a model judges the overlap, then a line filter drops short fragments and lines the sections above
+  already hold). It costs a second pass over each part (about two and a half times the time of the first pass alone on
+  the evaluated model); if that pass fails, the notes are the first pass's, unchanged. The notes JSON carries it as
+  `details`. Install it from the Meetings menu (**Download Notes
   Model**) or with `POST /v1/meetings/notes-model/install`. Until then a meeting shows "transcript only".
   The model is loaded for a notes run and stopped after
   `OX_SAY_NOTES_IDLE_STOP_SECS` of idleness (120 s by default); it holds 4–7 GB while loaded.

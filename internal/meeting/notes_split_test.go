@@ -57,7 +57,7 @@ func TestComposeSplitsAChunkWhoseAnswerOverflows(t *testing.T) {
 	if n := len(Chunk(text, ChunkChars)); n != 1 {
 		t.Fatalf("fixture is %d chunks, want 1", n)
 	}
-	n, err := (Composer{Chat: chat}).Compose(context.Background(), text, Labels{Me: "Me"}, "en")
+	n, err := (Composer{NoGlean: true, Chat: chat}).Compose(context.Background(), text, Labels{Me: "Me"}, "en")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestComposeSplitsAChunkWhoseAnswerOverflows(t *testing.T) {
 // Mutation: internal/meeting/notes.go maxSplitDepth = 2 -> 1000 -> RED (many more calls).
 func TestComposeSplitDepthIsBounded(t *testing.T) {
 	chat := &overflowChat{t: t, maxLines: 0}
-	_, err := (Composer{Chat: chat}).Compose(context.Background(), splitTranscript(150), Labels{Me: "Me"}, "en")
+	_, err := (Composer{NoGlean: true, Chat: chat}).Compose(context.Background(), splitTranscript(150), Labels{Me: "Me"}, "en")
 	if !errors.Is(err, ErrNoNotes) {
 		t.Fatalf("err = %v, want ErrNoNotes: every piece overflowed", err)
 	}
@@ -93,7 +93,7 @@ func TestComposeSplitDepthIsBounded(t *testing.T) {
 // so the notes say a part is missing.
 func TestComposeKeepsThePiecesThatFit(t *testing.T) {
 	chat := &overflowChat{t: t, maxLines: 40}
-	n, err := (Composer{Chat: chat}).Compose(context.Background(), splitTranscript(100), Labels{Me: "Me"}, "en")
+	n, err := (Composer{NoGlean: true, Chat: chat}).Compose(context.Background(), splitTranscript(100), Labels{Me: "Me"}, "en")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestComposeKeepsThePiecesThatFit(t *testing.T) {
 		t.Fatalf("skipped %v decisions %q, want none skipped and 4 decisions", n.SkippedChunks, n.Decisions)
 	}
 	chat = &overflowChat{t: t, maxLines: 20}
-	n, err = (Composer{Chat: chat}).Compose(context.Background(), splitTranscript(100), Labels{Me: "Me"}, "en")
+	n, err = (Composer{NoGlean: true, Chat: chat}).Compose(context.Background(), splitTranscript(100), Labels{Me: "Me"}, "en")
 	if !errors.Is(err, ErrNoNotes) {
 		t.Fatalf("err = %v, want ErrNoNotes when no quarter fits", err)
 	}
@@ -112,7 +112,7 @@ func TestComposeKeepsThePiecesThatFit(t *testing.T) {
 // A failure that is not a truncation keeps its one retry and then loses the chunk, as before.
 func TestComposeNonTruncationFailureStillRetriesOnce(t *testing.T) {
 	f := &fakeChat{errs: []error{errors.New("boom"), errors.New("boom")}}
-	_, err := (Composer{Chat: f}).Compose(context.Background(), splitTranscript(10), Labels{Me: "Me"}, "en")
+	_, err := (Composer{NoGlean: true, Chat: f}).Compose(context.Background(), splitTranscript(10), Labels{Me: "Me"}, "en")
 	if !errors.Is(err, ErrNoNotes) {
 		t.Fatalf("err = %v", err)
 	}

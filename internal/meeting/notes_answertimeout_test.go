@@ -43,7 +43,7 @@ func TestComposeSplitsAChunkWhoseAnswerRanOutOfTime(t *testing.T) {
 	if n := len(Chunk(text, ChunkChars)); n != 1 {
 		t.Fatalf("fixture is %d chunks, want 1", n)
 	}
-	n, err := (Composer{Chat: chat}).Compose(context.Background(), text, Labels{Me: "Me"}, "en")
+	n, err := (Composer{NoGlean: true, Chat: chat}).Compose(context.Background(), text, Labels{Me: "Me"}, "en")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestComposeSplitsAChunkWhoseAnswerRanOutOfTime(t *testing.T) {
 func TestComposeDoesNotSplitAnUnmarkedDeadline(t *testing.T) {
 	chat := &scriptChat{errs: []error{context.DeadlineExceeded}}
 	text := splitTranscript(150)
-	_, err := (Composer{Chat: chat}).Compose(context.Background(), text, Labels{Me: "Me"}, "en")
+	_, err := (Composer{NoGlean: true, Chat: chat}).Compose(context.Background(), text, Labels{Me: "Me"}, "en")
 	if !errors.Is(err, ErrNoNotes) {
 		t.Fatalf("err = %v, want ErrNoNotes: the one chunk is lost, not split", err)
 	}
@@ -98,7 +98,7 @@ func TestACancelledRunIsNotSplit(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	chat := &cancelChat{cancel: cancel}
-	_, err := (Composer{Chat: chat}).Compose(ctx, splitTranscript(150), Labels{Me: "Me"}, "en")
+	_, err := (Composer{NoGlean: true, Chat: chat}).Compose(ctx, splitTranscript(150), Labels{Me: "Me"}, "en")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want the run's own cancellation, not a split or a lost chunk", err)
 	}

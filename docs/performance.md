@@ -204,6 +204,10 @@ Both models below ran through the same notes pipeline on the same development se
 | Generation speed | 13 tok/s | 48.5 tok/s |
 | Peak resident memory | 22.0–22.3 GB | 11.8–13.2 GB |
 
+The table's times are the first pass, as compared. The shipped notes add a second look at each part of the transcript
+(the Details section): on the same model and Mac that took 7.1–7.2 minutes per 60 minutes of audio, about 2.5 times
+the first pass (ADDENDUM13, arm GDD against 2.75–2.89 minutes for the first pass alone).
+
 Inkling's download is 16.9 GB for the model plus 0.37–0.41 GB for the engine pack. On the 12 real meetings
 (below) the notes contained 0 invented numbers in the shipped format.
 
@@ -227,6 +231,6 @@ Method and caveats:
   given for them here.
 - Before a release, an operator can run `scripts/probe-notes-mlx.sh` on a real meeting transcript of about 60
   minutes. It starts an isolated daemon, checks the engine's OpenAI contract with the production notes request,
-  and fails if the notes take longer than its wall gate (240 s by default) or if the TCP peers it samples from
+  and fails if the notes take longer than its wall gate (600 s by default, sized for the first pass plus the Details pass) or if the TCP peers it samples from
   the engine during the run include anything but loopback. It is a manual gate, not part of CI or of the release
   workflow.

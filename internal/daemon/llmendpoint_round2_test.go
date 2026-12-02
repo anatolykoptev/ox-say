@@ -40,7 +40,7 @@ func TestAQueuedNotesCallKeepsItsWholeGenerationAllowance(t *testing.T) {
 		time.Sleep(time.Second)
 		d.notesReqSlot.release()
 	}()
-	n, err := meeting.Composer{Chat: llmChat{d: d}, CallTimeout: 1500 * time.Millisecond}.
+	n, err := meeting.Composer{NoGlean: true, Chat: llmChat{d: d}, CallTimeout: 1500 * time.Millisecond}.
 		Compose(t.Context(), "hello there everyone", meeting.Labels{}, "en")
 	if err != nil || n.Summary == "" {
 		t.Fatalf("notes = %+v, err = %v: the queued call lost generation time to the wait", n, err)

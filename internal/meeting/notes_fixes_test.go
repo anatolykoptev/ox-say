@@ -192,7 +192,7 @@ func (b *blockingChat) Complete(ctx context.Context, _ Request) (string, error) 
 func TestComposeBoundsEachModelCallWithADeadline(t *testing.T) {
 	f := &blockingChat{}
 	start := time.Now()
-	_, err := Composer{Chat: f, CallTimeout: 50 * time.Millisecond}.
+	_, err := Composer{NoGlean: true, Chat: f, CallTimeout: 50 * time.Millisecond}.
 		Compose(context.Background(), "[0:01] Me: hello there everyone\n", Labels{}, "en")
 	if !errors.Is(err, ErrNoNotes) {
 		t.Fatalf("err = %v, want ErrNoNotes after the deadline", err)
@@ -216,7 +216,7 @@ func TestComposeBacksOffBeforeRetryingABusyServer(t *testing.T) {
 	} {
 		f := &fakeChat{errs: []error{first}, replies: []string{"", good}}
 		start := time.Now()
-		got, err := Composer{Chat: f, RetryDelay: 80 * time.Millisecond}.
+		got, err := Composer{NoGlean: true, Chat: f, RetryDelay: 80 * time.Millisecond}.
 			Compose(context.Background(), "[0:01] Me: hello there everyone\n", Labels{}, "en")
 		if err != nil || got.Summary != "s" || len(f.reqs) != 2 {
 			t.Fatalf("%s: notes %+v, err %v, calls %d: the retry after the delay must succeed", name, got, err, len(f.reqs))
@@ -231,7 +231,7 @@ func TestComposeDoesNotBackOffAfterAParseError(t *testing.T) {
 	good := replyJSON(t, ChunkNotes{Summary: "s"})
 	f := &fakeChat{replies: []string{"{broken", good}}
 	start := time.Now()
-	got, err := Composer{Chat: f, RetryDelay: 10 * time.Second}.
+	got, err := Composer{NoGlean: true, Chat: f, RetryDelay: 10 * time.Second}.
 		Compose(context.Background(), "[0:01] Me: hello there everyone\n", Labels{}, "en")
 	if err != nil || got.Summary != "s" {
 		t.Fatalf("notes %+v, err %v", got, err)
@@ -247,13 +247,13 @@ func TestComposeDoesNotBackOffAfterAParseError(t *testing.T) {
 func TestComposeTreatsAnAllEmptyAnswerAsAFailure(t *testing.T) {
 	empty := replyJSON(t, ChunkNotes{})
 	f := &fakeChat{replies: []string{empty, empty}}
-	_, err := Composer{Chat: f}.Compose(context.Background(), "[0:01] Me: hello there everyone\n", Labels{}, "en")
+	_, err := Composer{NoGlean: true, Chat: f}.Compose(context.Background(), "[0:01] Me: hello there everyone\n", Labels{}, "en")
 	if !errors.Is(err, ErrNoNotes) || len(f.reqs) != 2 {
 		t.Fatalf("err = %v after %d calls, want ErrNoNotes after a retry", err, len(f.reqs))
 	}
 	good := replyJSON(t, ChunkNotes{Summary: "s"})
 	f = &fakeChat{replies: []string{empty, good}}
-	got, err := Composer{Chat: f}.Compose(context.Background(), "[0:01] Me: hello there everyone\n", Labels{}, "en")
+	got, err := Composer{NoGlean: true, Chat: f}.Compose(context.Background(), "[0:01] Me: hello there everyone\n", Labels{}, "en")
 	if err != nil || got.Summary != "s" {
 		t.Fatalf("the retry after an empty answer must be used: %+v, %v", got, err)
 	}
@@ -270,7 +270,7 @@ func TestComposeKeepsPartialSummariesWhenTheMergeCallIsCutOff(t *testing.T) {
 	f.replies = append(f.replies, "a cut-off merged sum")
 	f.errs = make([]error, n+1)
 	f.errs[n] = ErrTruncated
-	got, err := Composer{Chat: f}.Compose(context.Background(), text, Labels{}, "en")
+	got, err := Composer{NoGlean: true, Chat: f}.Compose(context.Background(), text, Labels{}, "en")
 	if err != nil || !strings.Contains(got.Summary, "part 0 summary") || strings.Contains(got.Summary, "cut-off") {
 		t.Fatalf("summary = %q, err %v, want the joined partial summaries", got.Summary, err)
 	}

@@ -46,7 +46,7 @@ func (s *sleeps) total() (sum time.Duration) {
 func TestComposeWaitsOutMemoryPressureThenSucceeds(t *testing.T) {
 	f := &fakeChat{errs: []error{memErr(507, false)}, replies: []string{"", replyJSON(t, ChunkNotes{Summary: "got it"})}}
 	s := &sleeps{f: f}
-	n, err := Composer{Chat: f, Sleep: s.sleep}.Compose(context.Background(), pressureText(), Labels{}, "en")
+	n, err := Composer{NoGlean: true, Chat: f, Sleep: s.sleep}.Compose(context.Background(), pressureText(), Labels{}, "en")
 	if err != nil {
 		t.Fatalf("Compose = %v", err)
 	}
@@ -72,7 +72,7 @@ func TestComposeSplitsAChunkTheMemoryGuardRejected(t *testing.T) {
 	f := &fakeChat{errs: []error{memErr(400, true)}, replies: []string{"", replyJSON(t, ChunkNotes{Summary: "a"}), replyJSON(t, ChunkNotes{Summary: "b"})}}
 	s := &sleeps{f: f}
 	restarts := 1
-	parts, lost, err := Composer{Chat: f, Sleep: s.sleep}.summarise(context.Background(), Labels{}, "en", 0, 1, text, &restarts, 0)
+	parts, lost, err := Composer{NoGlean: true, Chat: f, Sleep: s.sleep}.summarise(context.Background(), Labels{}, "en", 0, 1, text, &restarts, 0)
 	if err != nil || lost || len(parts) != 2 {
 		t.Fatalf("summarise = %d parts, lost %v, err %v; want the two halves' notes", len(parts), lost, err)
 	}
@@ -93,7 +93,7 @@ func TestComposeSplitsAChunkTheMemoryGuardRejected(t *testing.T) {
 func TestComposeDoesNotSplitOnA507(t *testing.T) {
 	f := &fakeChat{errs: []error{memErr(507, false)}, replies: []string{"", replyJSON(t, ChunkNotes{Summary: "whole"})}}
 	restarts := 1
-	parts, _, err := Composer{Chat: f, Sleep: (&sleeps{f: f}).sleep}.summarise(context.Background(), Labels{}, "en", 0, 1, pressureText(), &restarts, 0)
+	parts, _, err := Composer{NoGlean: true, Chat: f, Sleep: (&sleeps{f: f}).sleep}.summarise(context.Background(), Labels{}, "en", 0, 1, pressureText(), &restarts, 0)
 	if err != nil || len(parts) != 1 || len(f.reqs) != 2 {
 		t.Fatalf("summarise = %d parts, %d requests, err %v; want one part from the whole chunk asked twice", len(parts), len(f.reqs), err)
 	}
@@ -107,7 +107,7 @@ func TestComposeLeavesAnOrdinary400Alone(t *testing.T) {
 	f := &fakeChat{errs: []error{plain, plain}}
 	s := &sleeps{f: f}
 	restarts := 1
-	parts, lost, err := Composer{Chat: f, Sleep: s.sleep}.summarise(context.Background(), Labels{}, "en", 0, 1, pressureText(), &restarts, 0)
+	parts, lost, err := Composer{NoGlean: true, Chat: f, Sleep: s.sleep}.summarise(context.Background(), Labels{}, "en", 0, 1, pressureText(), &restarts, 0)
 	if err != nil || len(parts) != 0 || !lost {
 		t.Fatalf("summarise = %d parts, lost %v, err %v; want the piece lost", len(parts), lost, err)
 	}
@@ -127,7 +127,7 @@ func TestComposeGivesUpAfterTheCapAndLosesTheChunk(t *testing.T) {
 	f := &fakeChat{errs: errs}
 	s := &sleeps{f: f}
 	var logs bytes.Buffer
-	c := Composer{Chat: f, Sleep: s.sleep, Log: slog.New(slog.NewJSONHandler(&logs, nil))}
+	c := Composer{NoGlean: true, Chat: f, Sleep: s.sleep, Log: slog.New(slog.NewJSONHandler(&logs, nil))}
 	restarts := 1
 	parts, lost, err := c.summarise(context.Background(), Labels{}, "en", 0, 1, pressureText(), &restarts, 0)
 	if err != nil || len(parts) != 0 || !lost {
@@ -160,7 +160,7 @@ func TestComposeCapIsSharedByTheHalves(t *testing.T) {
 	}
 	f := &fakeChat{errs: errs}
 	s := &sleeps{f: f}
-	_, err := Composer{Chat: f, Sleep: s.sleep}.Compose(context.Background(), pressureText(), Labels{}, "en")
+	_, err := Composer{NoGlean: true, Chat: f, Sleep: s.sleep}.Compose(context.Background(), pressureText(), Labels{}, "en")
 	if !errors.Is(err, ErrNoNotes) {
 		t.Fatalf("Compose = %v, want ErrNoNotes once every piece is lost", err)
 	}
@@ -177,7 +177,7 @@ func TestComposeBackoffObeysCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := Composer{Chat: f}.Compose(ctx, pressureText(), Labels{}, "en")
+		_, err := Composer{NoGlean: true, Chat: f}.Compose(ctx, pressureText(), Labels{}, "en")
 		done <- err
 	}()
 	deadline := time.Now().Add(5 * time.Second)
@@ -208,7 +208,7 @@ func TestComposeReportsTheMemoryWait(t *testing.T) {
 	f := &fakeChat{errs: []error{memErr(507, false)}, replies: []string{"", replyJSON(t, ChunkNotes{Summary: "s"})}}
 	var during []bool
 	waiting := false
-	c := Composer{Chat: f, OnMemoryWait: func(w bool) { waiting = w }}
+	c := Composer{NoGlean: true, Chat: f, OnMemoryWait: func(w bool) { waiting = w }}
 	c.Sleep = func(context.Context, time.Duration) error {
 		during = append(during, waiting)
 		return nil

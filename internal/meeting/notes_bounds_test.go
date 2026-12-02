@@ -79,7 +79,7 @@ func TestCJKMeetingPromptsFitTheContext(t *testing.T) {
 	}
 	f.replies = append(f.replies, `{"settles":[]}`, "合并的摘要。")
 	ctx := NotesContextTokens()
-	if _, err := (Composer{Chat: f}).Compose(t.Context(), text, Labels{Me: "我", Them: "对方"}, "zh"); err != nil {
+	if _, err := (Composer{NoGlean: true, Chat: f}).Compose(t.Context(), text, Labels{Me: "我", Them: "对方"}, "zh"); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.reqs) != n+2 {
@@ -287,7 +287,7 @@ func TestReducePromptStopsAtItsTokenBudget(t *testing.T) {
 	}
 	f := &fakeChat{replies: []string{`{"settles":[]}`}}
 	parts := []ChunkNotes{{Points: open}, {Points: decided}}
-	if _, err := (Composer{Chat: f}).pairPoints(t.Context(), parts); err != nil {
+	if _, err := (Composer{NoGlean: true, Chat: f}).pairPoints(t.Context(), parts); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.reqs) != 1 {
@@ -319,7 +319,7 @@ func TestMergePromptStopsAtItsTokenBudget(t *testing.T) {
 		parts = append(parts, ChunkNotes{Summary: part})
 	}
 	f := &fakeChat{replies: []string{"合并的摘要。"}}
-	(Composer{Chat: f}).mergeSummary(t.Context(), parts, "fallback", "zh")
+	(Composer{NoGlean: true, Chat: f}).mergeSummary(t.Context(), parts, "fallback", "zh")
 	if got := strings.Count(f.reqs[0].User, "--- PART"); got != 3 {
 		t.Errorf("%d parts in the merge prompt, want 3: five digit-heavy parts of %d runes cost more than the token budget, and the rune budget alone would allow 4", got, utf8.RuneCountInString(part))
 	}
@@ -329,7 +329,7 @@ func TestMergePromptStopsAtItsTokenBudget(t *testing.T) {
 
 	f = &fakeChat{replies: []string{"ok"}}
 	big := ChunkNotes{Summary: strings.Repeat("项", 30000)}
-	(Composer{Chat: f}).mergeSummary(t.Context(), []ChunkNotes{big, {Summary: "second"}}, "fallback", "zh")
+	(Composer{NoGlean: true, Chat: f}).mergeSummary(t.Context(), []ChunkNotes{big, {Summary: "second"}}, "fallback", "zh")
 	user := f.reqs[0].User
 	if !strings.HasPrefix(user, "--- PART 1 ---") || utf8.RuneCountInString(user) < 1000 {
 		t.Errorf("an oversized first summary sent %d runes %q, want its head", utf8.RuneCountInString(user), user[:min(len(user), 40)])

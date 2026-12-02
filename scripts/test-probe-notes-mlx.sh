@@ -37,7 +37,7 @@ rc() { bash "$probe" "$@" >"$tmp/out" 2>"$tmp/err"; echo $?; }
 [ "$(rc --dry-run --ox-say "$tmp/bin" --fixture "$tmp/fx.json")" = 0 ] && pass "a dry run with valid arguments exits 0" || fail "a dry run with valid arguments exits 0"
 grep -q '2 turns' "$tmp/out" && pass "the plan counts the fixture's turns" || fail "the plan counts the fixture's turns"
 grep -q '8098 8133 8134 8188' "$tmp/out" && pass "plan names the forbidden ports" || fail "plan names the forbidden ports"
-grep -q 'gate 240 s' "$tmp/out" && pass "the default wall gate is 240 s" || fail "the default wall gate is 240 s"
+grep -q 'gate 600 s' "$tmp/out" && pass "the default wall gate is 600 s" || fail "the default wall gate is 600 s"
 [ "$(rc --dry-run --ox-say "$tmp/bin" --fixture "$tmp/fx.json" --max-wall 90 --models-from "$tmp/models")" = 0 ] && grep -q 'gate 90 s' "$tmp/out" && grep -q "OX_SAY_MODELS_FROM=$tmp/models" "$tmp/out" && pass "--max-wall and --models-from reach the plan" || fail "--max-wall and --models-from reach the plan"
 
 [ "$(rc --dry-run --fixture "$tmp/fx.json")" = 2 ] && pass "no --ox-say is a usage error" || fail "no --ox-say is a usage error"
