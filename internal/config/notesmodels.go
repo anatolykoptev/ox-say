@@ -63,10 +63,47 @@ const (
 
 // NotesCatalog is ordered for the automatic choice: the standard model first,
 // the compact one as its lighter fallback. The uncensored entry is offered to
-// a user who asks for it, never picked on its own. Today's rows are all
-// llama.cpp GGUFs: they serve Intel Macs, and Apple Silicon Macs while the
-// engine transition is open.
+// a user who asks for it, never picked on its own. The GGUF rows serve Intel
+// Macs, and Apple Silicon Macs below 36 GB (and while the engine transition is
+// open); the MLX row serves Apple Silicon from 36 GB.
 var NotesCatalog = []NotesModelEntry{
+	{
+		// Inkling-2-Mini oQ4e with its MTP head, on the oMLX 0.8.4 pack: the automatic default on Apple Silicon from
+		// 36 GB. Measured by the notes evals (oMLX 0.8.4, pack with --no-cache): coverage RU 0.915 and EN 0.969
+		// (rubric v2.1, 12 dev meetings x 2 languages), 0 invented numbers on 12 real meetings, 47-48 tok/s, 11.8-13.2
+		// GB peak RSS on a 48 GB M-series Mac (krolik notes REPORT.md, addenda 2026-11-29, 2026-11-30 and 2026-12-01).
+		// Below 36 GB nothing changes: the GGUF rows keep serving Apple Silicon from 16 to 35 GB. Files, Revision and
+		// URL come from scripts/pin-notes-mlx-row.sh (every size and sha256 computed from the bytes it read).
+		ID: "inkling-2-mini-oq4e", Kind: NotesKindStandard, Name: "Inkling-2-Mini oQ4e (MLX)",
+		Engine: NotesEngineMLX, Dir: "Inkling-2-Mini-oQ4e-mtp",
+		Revision:  "3eea042751cd296b7266628a8342c1749242e1fe",
+		URL:       "https://huggingface.co/mlx-community/Inkling-2-Mini-oQ4e-mtp/resolve/3eea042751cd296b7266628a8342c1749242e1fe",
+		ModelType: "inkling2_loop",
+		Files: []NotesFile{
+			{Name: ".gitattributes", Bytes: 1570, SHA256: "34448b82c17d60fec9b65b1f093c115ddbaadc04beb1b0140b6bfed2e012a930"},
+			{Name: "README.md", Bytes: 2258, SHA256: "0169fca4308aea7d0a972b65d654e0859276a6ed84c30cb60127395728169163"},
+			{Name: "chat_template.jinja", Bytes: 6868, SHA256: "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc"},
+			{Name: "config.json", Bytes: 24033, SHA256: "748bb4b83536f53a6088efa7c227a0ff33a0177214b306d46e6659d0ffa058a4"},
+			{Name: "generation_config.json", Bytes: 98, SHA256: "a08737c07a65a8fdf69f7cf086576210e5aad4b241437090b26d7b0c4f7905f7"},
+			{Name: "model-00001-of-00004.safetensors", Bytes: 5077690550, SHA256: "373cb3fc7ac7062b26c5e0b7076ababf0a1e30e645559a5459bb02bc04a9c52d"},
+			{Name: "model-00002-of-00004.safetensors", Bytes: 5063799732, SHA256: "707f7027e43c4c8fd44acc14a8809acbacea8096c13599461ab2df95367ed9fb"},
+			{Name: "model-00003-of-00004.safetensors", Bytes: 5256611079, SHA256: "913fd1e825cc296957c77ae05e0fac846ce8359dd343a36cd4bd069f87c748dc"},
+			{Name: "model-00004-of-00004.safetensors", Bytes: 813590578, SHA256: "fefe61b2e58b41aabc44e1113c8d903aac0fb2472322eaba0bba78fc75de1ada"},
+			{Name: "model.safetensors.index.json", Bytes: 90429, SHA256: "b4004624596ed521094a7b2c054e12687d91a85082d5cb73e8b4935b96488e7d"},
+			{Name: "mtp.safetensors", Bytes: 635801416, SHA256: "7c3b651317f01f73bcf4e1dceba66ef8b7e1a1eac6bc171e882e690a4b10a1d2"},
+			{Name: "processor_config.json", Bytes: 461, SHA256: "d7350adce18c8be4b607f261c8f0f7eabbf720bb7aaf648a43d4f8372bbacc2d"},
+			{Name: "special_tokens_map.json", Bytes: 529, SHA256: "c16f44b3594563d82743ddb0417a2be1bfe3e2000dfad2da4b8f32554593e1a0"},
+			{Name: "tokenizer.json", Bytes: 26178678, SHA256: "7f332727f9a3f093dd452a39cc978e6757627e5dad1b0673aa4e75174f236dd6"},
+			{Name: "tokenizer_config.json", Bytes: 13235, SHA256: "bf09342d285139fd37ce10c70878af1d52cb390e9901e10248654293a80ee636"},
+		},
+		// The weights stay resident in unified memory (about 15.7 GiB with the MTP head): RSS undercounts them, so the
+		// floor is derived from this, not from the 13.2 GB RSS peak. 36 GB is resident + 17 GB (KV cache, the call's
+		// browser, macOS) rounded up to the Mac sizes that exist; the F2 bound ceil(TotalBytes/GiB*1.2)+12 is 31.
+		ResidentBytes: 17_000_000_000,
+		MinMemoryGB:   36,
+		MinMacOS:      15,
+		Arch:          "arm64",
+	},
 	{
 		ID: "qwen3.5-9b", Kind: NotesKindStandard, Name: "Qwen3.5-9B Q4_K_M",
 		Engine: NotesEngineLlamaCpp,
