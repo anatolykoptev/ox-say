@@ -96,15 +96,6 @@ func TestSeedReusesAHuggingFaceCacheSnapshotThroughItsSymlinks(t *testing.T) {
 	}
 }
 
-// skipWithoutClone skips a test that needs a real APFS clone on a temp dir that is not on APFS (Linux CI).
-func skipWithoutClone(t *testing.T) {
-	t.Helper()
-	var fs unix.Statfs_t
-	if err := unix.Statfs(t.TempDir(), &fs); err != nil || unix.ByteSliceToString(fs.Fstypename[:]) != "apfs" {
-		t.Skip("the temp dir is not on APFS")
-	}
-}
-
 // A candidate with the manifest's size but other bytes is never used, in any source.
 // Mutation: notesOpenVerified, drop the sha256 comparison -> RED.
 func TestSeedIgnoresAWrongShaCandidateOfTheRightSize(t *testing.T) {
