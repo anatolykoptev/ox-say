@@ -194,7 +194,7 @@ Neither exists yet.
   5600M is the tested case).
 - **`ffmpeg`**, from `brew install ffmpeg`. The installer never uses `sudo`.
 - **Disk.** The installer downloads about 2.5 GB on Apple Silicon and about 2.3 GB on Intel (the speech
-  models and, on Apple Silicon, the speaker models). On top of that: the notes model, 2.7 to 5.7 GB, fetched
+  models and, on Apple Silicon, the speaker models). On top of that: the notes model, 2.7 to 16.9 GB, fetched
   on first use; the studio voice, about 3 GB, opt-in; Whisper, 1.6 GB, opt-in.
 
 What your memory gets you on Apple Silicon:
@@ -202,9 +202,13 @@ What your memory gets you on Apple Silicon:
 | Memory | Notes model | Studio voice |
 |---|---|---|
 | under 16 GB | none: a meeting keeps its transcript only | no |
-| 16 to 23 GB | Qwen3.5-4B (2.7 GB) | no |
-| 24 GB or more | Qwen3.5-9B (5.7 GB) | yes |
+| 16 to 23 GB | Qwen3.5-4B MLX 4-bit (3.1 GB) | no |
+| 24 to 31 GB | Qwen3.5-9B MLX 4-bit (6.0 GB) | yes |
+| 32 to 35 GB | Inkling-2-Mini oQ3e (13.7 GB) | yes |
+| 36 GB or more | Inkling-2-Mini oQ4e (16.9 GB) | yes |
 
+Intel Macs run the Qwen3.5 GGUF models (4B from 16 GB, 9B from 24 GB) through llama.cpp. The notes model on Apple
+Silicon needs macOS 15.
 The table covers the two memory-gated features. Everything else runs on any supported Mac, and below 16 GB it was
 not measured.
 

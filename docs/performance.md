@@ -188,10 +188,21 @@ The shipped default is parakeet-ultra q8_0. These rows were measured on v3 q8_0;
 
 ## Meeting notes
 
-Notes on Apple Silicon need macOS 15. On an Apple Silicon Mac with 36 GB of memory or more, the notes model
-is Inkling-2-Mini oQ4e (MLX, with its MTP head), served by oMLX 0.8.4 from an engine pack that downloads
-with the model. Below 36 GB, and on Intel Macs, notes keep running on the Qwen3.5 GGUF models through
-llama.cpp.
+Notes on Apple Silicon need macOS 15. The notes model is an MLX build served by oMLX 0.8.4 from an engine pack that
+downloads with the model, chosen by the Mac's memory:
+
+| Apple Silicon memory | Automatic notes model | Download |
+|---|---|---|
+| 36 GB or more | Inkling-2-Mini oQ4e (MTP) | 16.9 GB |
+| 32 to 35 GB | Inkling-2-Mini oQ3e (MTP) | 13.7 GB |
+| 24 to 31 GB | Qwen3.5-9B MLX 4-bit | 6.0 GB |
+| 16 to 23 GB | Qwen3.5-4B MLX 4-bit | 3.1 GB |
+
+Inkling-2-Mini oQ2.5e (11.6 GB, MTP) is selectable on a Mac with 32 GB or more and is never picked automatically.
+Intel Macs run the Qwen3.5 GGUF models through llama.cpp. The floors come from the plan's two bounds: the download
+bound (ceil(download in GiB x 1.2) + 12) and the resident bound (the model's resident memory + 17 GB, rounded up to the
+Mac sizes that exist). The 16 GB floor of the 4B row is the download bound alone: the 17 GB of overhead was derived
+from a 7 GB model and does not scale down to a 4 GB one.
 
 Both models below ran through the same notes pipeline on the same development set (2026-11-29).
 
@@ -227,10 +238,28 @@ Method and caveats:
   resident memory is sampled on the same runs. Inkling's weights are about 15.7 GiB, which resident memory
   undercounts (they are memory-mapped), so the 36 GB floor is set from the weights plus the context and the
   call's own memory, not from the RSS peak.
-- The Qwen3.5 9B and 4B rows that serve Macs below 36 GB were not part of this comparison; no numbers are
-  given for them here.
+- The Qwen3.5 9B and 4B GGUF rows, which Intel Macs run, were not part of this comparison; no numbers are
+  given for them here. The MLX rows of the lower tiers are in the next section.
 - Before a release, an operator can run `scripts/probe-notes-mlx.sh` on a real meeting transcript of about 60
   minutes. It starts an isolated daemon, checks the engine's OpenAI contract with the production notes request,
   and fails if the notes take longer than its wall gate (600 s by default, sized for the first pass plus the Details pass) or if the TCP peers it samples from
   the engine during the run include anything but loopback. It is a manual gate, not part of CI or of the release
   workflow.
+
+### Lower memory tiers (2026-12-02)
+
+The four MLX rows below Inkling oQ4e ran on the same 12 real meetings (586.7 minutes of audio), one sample each, with
+the same pipeline and oMLX 0.8.4 (MTP on for the Inkling builds, off for Qwen). The two oQ4e samples are the noise
+yardstick; "real inventions" are audited against the transcripts.
+
+| | oQ4e (2 samples) | oQ3e | oQ2.5e | Qwen3.5-9B MLX | Qwen3.5-4B MLX |
+|---|---|---|---|---|---|
+| Grounded items | 952 / 917 | 911 | 887 | 920 | 811 |
+| Real inventions | 0 / 0 | 0 | 0 | 2 | 4 |
+| Notes for 60 min of audio, min | 2.89 / 2.75 | 2.50 | 2.52 | 3.35 | 1.96 |
+| Peak footprint, GiB (48 GB Mac) | not measured | 18.25 | 15.87 | 8.00 | 5.22 |
+
+The footprint peaks are on a 48 GB Mac without memory pressure; on a smaller Mac oMLX throttles its prefill chunks
+before the footprint gets there. The 32 GB floor of oQ3e and oQ2.5e and the 16 GB floor of the 4B row have not been
+run on a Mac of that size yet. The 4B is the weakest row measured and the only build that fits 16 to 23 GB.
+Inkling-2-Mini 3.1bpw DWQ was left out: oMLX 0.8.4's Inkling loader cannot load it.

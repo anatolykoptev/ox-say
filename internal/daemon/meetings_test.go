@@ -41,8 +41,12 @@ func meetingFixture(t *testing.T, edit func(*config.Config)) (*Daemon, *http.Ser
 	t.Cleanup(func() { pmsetOutput = oldPmset })
 	// A known memory size: unreadable memory (0) counts as the 16 GB tier, so a download of the 9B would be refused. A test
 	// about unreadable memory sets 0 itself, in edit.
+	// The fixture's notes tests are about GGUF sizes and install state, so its host is an Intel Mac: on the machine that
+	// runs them (an Apple Silicon Mac) the automatic target would otherwise be the MLX row of the memory tier. A test about
+	// the MLX engine sets its own architecture in edit.
 	d := newTestDaemonSTT(t, t.TempDir(), func(c *config.Config) {
 		c.HostMemoryBytes = 32 << 30
+		c.HostArch = "amd64"
 		if edit != nil {
 			edit(c)
 		}

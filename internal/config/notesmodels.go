@@ -28,8 +28,8 @@ type NotesFile struct {
 
 // The notes-model catalog: the one place that names the files the daemon can
 // download for meeting notes. Kind drives behaviour, not order: standard and
-// compact are the automatic choices (in this order); uncensored is offered
-// only where it fits and is never picked automatically. custom is not a row —
+// compact are the automatic choices (in this order); uncensored and optional are
+// offered only where they fit and are never picked automatically. custom is not a row —
 // it is the user's own file, which ox-say never downloads and never deletes.
 type NotesModelEntry struct {
 	ID       string // catalog id, as PUT /v1/meetings/notes-model takes it
@@ -56,6 +56,9 @@ const (
 	NotesKindStandard   = "standard"
 	NotesKindCompact    = "compact"
 	NotesKindUncensored = "uncensored"
+	// NotesKindOptional is a row a user may choose where it fits but the automatic choice never names (a lighter or
+	// heavier alternative to the row that serves its tier).
+	NotesKindOptional = "optional"
 	// NotesCustomID is the resolved id of a model that is not in the catalog:
 	// the user's own GGUF (OX_SAY_NOTES_MODEL or a saved {"path"} choice).
 	NotesCustomID = "custom"
@@ -66,18 +69,26 @@ const (
 const notesInklingRevision = "3eea042751cd296b7266628a8342c1749242e1fe"
 
 // NotesCatalog is ordered for the automatic choice: the standard model first,
-// the compact one as its lighter fallback. The uncensored entry is offered to
-// a user who asks for it, never picked on its own. The GGUF rows serve Intel
-// Macs, and Apple Silicon Macs below 36 GB (and while the engine transition is
-// open); the MLX row serves Apple Silicon from 36 GB.
+// the compact one as its lighter fallback. The uncensored and optional entries
+// are offered to a user who asks for them, never picked on their own. The GGUF
+// rows serve Intel Macs (and an Apple Silicon Mac that still runs one while the
+// engine transition is open). On Apple Silicon the automatic choice is the MLX
+// row of the Mac's memory tier, from each row's MinMemoryGB:
+//
+//	36 GB and up  Inkling-2-Mini oQ4e
+//	32-35 GB      Inkling-2-Mini oQ3e
+//	24-31 GB      Qwen3.5-9B MLX 4-bit
+//	16-23 GB      Qwen3.5-4B MLX 4-bit
+//
+// Inkling oQ2.5e is selectable at 32 GB and up, never automatic.
 var NotesCatalog = []NotesModelEntry{
 	{
 		// Inkling-2-Mini oQ4e with its MTP head, on the oMLX 0.8.4 pack: the automatic default on Apple Silicon from
 		// 36 GB. Measured by the notes evals (oMLX 0.8.4, pack with --no-cache): coverage RU 0.915 and EN 0.969
 		// (rubric v2.1, 12 dev meetings x 2 languages), 0 invented numbers on 12 real meetings, 47-48 tok/s, 11.8-13.2
 		// GB peak RSS on a 48 GB M-series Mac (krolik notes REPORT.md, addenda 2026-11-29, 2026-11-30 and 2026-12-01).
-		// Below 36 GB nothing changes: the GGUF rows keep serving Apple Silicon from 16 to 35 GB. Files, Revision and
-		// URL come from scripts/pin-notes-mlx-row.sh (every size and sha256 computed from the bytes it read).
+		// Files, Revision and URL come from scripts/pin-notes-mlx-row.sh (every size and sha256 computed from the bytes
+		// it read).
 		ID: "inkling-2-mini-oq4e", Kind: NotesKindStandard, Name: "Inkling-2-Mini oQ4e (MLX)",
 		Engine: NotesEngineMLX, Dir: "Inkling-2-Mini-oQ4e-mtp",
 		Revision:  notesInklingRevision,
@@ -105,6 +116,99 @@ var NotesCatalog = []NotesModelEntry{
 		// browser, macOS) rounded up to the Mac sizes that exist; the F2 bound ceil(TotalBytes/GiB*1.2)+12 is 31.
 		ResidentBytes: 17_000_000_000,
 		MinMemoryGB:   36,
+		MinMacOS:      15,
+		Arch:          "arm64",
+	},
+	{
+		// Inkling-2-Mini oQ3e with its MTP head: the automatic choice on Apple Silicon with 32-35 GB. T8b eval (oMLX 0.8.4,
+		// MTP on, same pipeline as oQ4e): 911 grounded items on 12 meetings against oQ4e's 917-952, 0 real inventions,
+		// 2.50 min per 60 min of audio, peak footprint 18.25 GiB on a 48 GB Mac. Floor 32 is the F2 bound (28) and
+		// resident + 17 GB (31) rounded up to the Mac sizes that exist; no real 32 GB Mac has run it yet, where oMLX's
+		// prefill guard is expected to throttle chunks, not fail calls (ADDENDUM12). Pinned by scripts/pin-notes-mlx-row.sh.
+		ID: "inkling-2-mini-oq3e", Kind: NotesKindStandard, Name: "Inkling-2-Mini oQ3e (MLX)",
+		Engine: NotesEngineMLX, Dir: "Inkling-2-Mini-oQ3e-mtp",
+		Revision:  "5552e32ec7a50fa8e9b0bfe2002aab72f8b78975",
+		URL:       "https://huggingface.co/mlx-community/Inkling-2-Mini-oQ3e-mtp/resolve/5552e32ec7a50fa8e9b0bfe2002aab72f8b78975",
+		ModelType: "inkling2_loop",
+		Files: []NotesFile{
+			{Name: ".gitattributes", Bytes: 1570, SHA256: "34448b82c17d60fec9b65b1f093c115ddbaadc04beb1b0140b6bfed2e012a930"},
+			{Name: "README.md", Bytes: 2202, SHA256: "051766c82dcb1c6c30f1f12b3c1b4e6c322e8c707d0d59b281d1b09527a01fbc"},
+			{Name: "chat_template.jinja", Bytes: 6868, SHA256: "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc"},
+			{Name: "config.json", Bytes: 15233, SHA256: "a5d4b22244cc253668eb209b617ba4dbae591bad41ec6389f7e0059a4fa46a55"},
+			{Name: "generation_config.json", Bytes: 98, SHA256: "a08737c07a65a8fdf69f7cf086576210e5aad4b241437090b26d7b0c4f7905f7"},
+			{Name: "model-00001-of-00003.safetensors", Bytes: 5210355613, SHA256: "2f5073870e115e83651541a125b1f12e231f1ea8d800920549fadb8dc2a4e8e8"},
+			{Name: "model-00002-of-00003.safetensors", Bytes: 5262058719, SHA256: "151d2d41b0c6cf1c5d8885bd0f76620804c21d0f4ba894fcbbf65ab0a8049421"},
+			{Name: "model-00003-of-00003.safetensors", Bytes: 2565819942, SHA256: "651d791ec135667bce1669b270899c7afea516970b4a014354fc3a863cf5bc60"},
+			{Name: "model.safetensors.index.json", Bytes: 90189, SHA256: "68a565a3c8561dd2ebf03a120a212e8806f61148dbd43ee3989e077c3ca63079"},
+			{Name: "mtp.safetensors", Bytes: 635801416, SHA256: "7c3b651317f01f73bcf4e1dceba66ef8b7e1a1eac6bc171e882e690a4b10a1d2"},
+			{Name: "processor_config.json", Bytes: 461, SHA256: "d7350adce18c8be4b607f261c8f0f7eabbf720bb7aaf648a43d4f8372bbacc2d"},
+			{Name: "special_tokens_map.json", Bytes: 529, SHA256: "c16f44b3594563d82743ddb0417a2be1bfe3e2000dfad2da4b8f32554593e1a0"},
+			{Name: "tokenizer.json", Bytes: 26178678, SHA256: "7f332727f9a3f093dd452a39cc978e6757627e5dad1b0673aa4e75174f236dd6"},
+			{Name: "tokenizer_config.json", Bytes: 13235, SHA256: "bf09342d285139fd37ce10c70878af1d52cb390e9901e10248654293a80ee636"},
+		},
+		ResidentBytes: 14_200_000_000,
+		MinMemoryGB:   32,
+		MinMacOS:      15,
+		Arch:          "arm64",
+	},
+	{
+		// Inkling-2-Mini oQ2.5e with its MTP head: the lighter alternative to oQ3e (3 GiB less peak footprint), selectable
+		// only. T8b eval: 887 grounded items, 0 real inventions, 2.52 min per 60 min of audio, peak 15.87 GiB. It earns no
+		// lower tier than oQ3e (floor 32: F2 bound 25, resident + 17 GB 29), so there is nothing for it to be the automatic
+		// choice of; it is never picked automatically.
+		ID: "inkling-2-mini-oq2.5e", Kind: NotesKindOptional, Name: "Inkling-2-Mini oQ2.5e (MLX)",
+		Engine: NotesEngineMLX, Dir: "Inkling-2-Mini-oQ2.5e-mtp",
+		Revision:  "d4a4f3f555fdf6f06102de1865d07e8ac5effe6d",
+		URL:       "https://huggingface.co/mlx-community/Inkling-2-Mini-oQ2.5e-mtp/resolve/d4a4f3f555fdf6f06102de1865d07e8ac5effe6d",
+		ModelType: "inkling2_loop",
+		Files: []NotesFile{
+			{Name: ".gitattributes", Bytes: 1570, SHA256: "34448b82c17d60fec9b65b1f093c115ddbaadc04beb1b0140b6bfed2e012a930"},
+			{Name: "README.md", Bytes: 2345, SHA256: "23389ddea0dbb54e2d7c091fa55052aced061a2e3e87151a32961008e3c5f9ee"},
+			{Name: "chat_template.jinja", Bytes: 6868, SHA256: "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc"},
+			{Name: "config.json", Bytes: 19437, SHA256: "50a56e1d40f81be6b4a3bb37887ac94ec0bdbd9ab2b2493c99011203c93dfe0b"},
+			{Name: "generation_config.json", Bytes: 98, SHA256: "a08737c07a65a8fdf69f7cf086576210e5aad4b241437090b26d7b0c4f7905f7"},
+			{Name: "model-00001-of-00003.safetensors", Bytes: 5046935768, SHA256: "5f456f6c1ee8023f7f353772a82de8291a5f105fb487538d962651fe182c9743"},
+			{Name: "model-00002-of-00003.safetensors", Bytes: 5045903806, SHA256: "9ecf85ccba9541134189feb2375f4b73887485e007878cce55a18c05230bc00d"},
+			{Name: "model-00003-of-00003.safetensors", Bytes: 810416000, SHA256: "c4604345eac00bf9e79a310355f6244ea3f8c0ec2f33a8ba47673605c05fe97e"},
+			{Name: "model.safetensors.index.json", Bytes: 90189, SHA256: "f1a672a872e4104f93f8b980f0d521c2cb6e52ddf4c18cccd4756d4bd0bd695a"},
+			{Name: "mtp.safetensors", Bytes: 635801416, SHA256: "7c3b651317f01f73bcf4e1dceba66ef8b7e1a1eac6bc171e882e690a4b10a1d2"},
+			{Name: "processor_config.json", Bytes: 461, SHA256: "d7350adce18c8be4b607f261c8f0f7eabbf720bb7aaf648a43d4f8372bbacc2d"},
+			{Name: "special_tokens_map.json", Bytes: 529, SHA256: "c16f44b3594563d82743ddb0417a2be1bfe3e2000dfad2da4b8f32554593e1a0"},
+			{Name: "tokenizer.json", Bytes: 26178678, SHA256: "7f332727f9a3f093dd452a39cc978e6757627e5dad1b0673aa4e75174f236dd6"},
+			{Name: "tokenizer_config.json", Bytes: 13235, SHA256: "bf09342d285139fd37ce10c70878af1d52cb390e9901e10248654293a80ee636"},
+		},
+		ResidentBytes: 12_900_000_000,
+		MinMemoryGB:   32,
+		MinMacOS:      15,
+		Arch:          "arm64",
+	},
+	{
+		// Qwen3.5-9B on MLX: the automatic choice on Apple Silicon with 24-31 GB, where no Inkling build fits (oMLX 0.8.4
+		// cannot load the one small enough). No MTP head; thinking is off in every request. T8b eval: 920 grounded items,
+		// 2 real misattributions on 12 meetings, 3.35 min per 60 min, peak 8.00 GiB. Floor 24: F2 bound 19, resident +
+		// 17 GB 24, the 9B GGUF row's floor.
+		ID: "qwen3.5-9b-mlx", Kind: NotesKindStandard, Name: "Qwen3.5-9B MLX 4-bit",
+		Engine: NotesEngineMLX, Dir: "Qwen3.5-9B-MLX-4bit",
+		Revision:  "938d8919941c6e7efd3c7150eff7fe9d12afa631",
+		URL:       "https://huggingface.co/mlx-community/Qwen3.5-9B-MLX-4bit/resolve/938d8919941c6e7efd3c7150eff7fe9d12afa631",
+		ModelType: "qwen3_5",
+		Files: []NotesFile{
+			{Name: ".gitattributes", Bytes: 1570, SHA256: "34448b82c17d60fec9b65b1f093c115ddbaadc04beb1b0140b6bfed2e012a930"},
+			{Name: "README.md", Bytes: 1954, SHA256: "7cbe4c3e07a5465d52d60c94c71f8d578113550eb767d331553f9ca19538ce56"},
+			{Name: "chat_template.jinja", Bytes: 7756, SHA256: "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715"},
+			{Name: "config.json", Bytes: 3331, SHA256: "a96942cb6a8a1d3f1d17514d81a1925d04362a6a3233b389d13012211baaa9f8"},
+			{Name: "model-00001-of-00002.safetensors", Bytes: 5349771222, SHA256: "a68b87558c6ef43f74c2bd63ce7e9092ceddc3101f3def0030774bae5f42aadd"},
+			{Name: "model-00002-of-00002.safetensors", Bytes: 600449850, SHA256: "b0a770bf8469c7f3f18756a0e0283f1c1174344a83e059a4e483f6af4907352d"},
+			{Name: "model.safetensors.index.json", Bytes: 123592, SHA256: "dd023913fb87cfdae27fb11dcf695117c925833796ccac3c64117d6652d8ff1e"},
+			{Name: "preprocessor_config.json", Bytes: 390, SHA256: "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516"},
+			{Name: "processor_config.json", Bytes: 1300, SHA256: "14932921ca485d458a04dafd8069fbb0a4505622a48208d19ed247115801385b"},
+			{Name: "tokenizer.json", Bytes: 19989343, SHA256: "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4"},
+			{Name: "tokenizer_config.json", Bytes: 1139, SHA256: "e98f1901ac6f0adff67b1d540bfa0c36ac1a0cf59eb72ed78146ef89aafa1182"},
+			{Name: "video_preprocessor_config.json", Bytes: 385, SHA256: "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13"},
+			{Name: "vocab.json", Bytes: 6722759, SHA256: "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003"},
+		},
+		ResidentBytes: 7_200_000_000,
+		MinMemoryGB:   24,
 		MinMacOS:      15,
 		Arch:          "arm64",
 	},
@@ -137,6 +241,38 @@ var NotesCatalog = []NotesModelEntry{
 		// NotesMinMemoryGB: the smallest Mac any catalog model is offered on.
 		MinMemoryGB: NotesMinMemoryGB,
 		Arch:        "",
+	},
+	{
+		// Qwen3.5-4B on MLX: the automatic choice on Apple Silicon with 16-23 GB, the only build that fits there. No MTP
+		// head. T8b eval: 811 grounded items, 4 real inventions on 12 meetings (the weakest row measured), 1.96 min per 60
+		// min, peak footprint 5.22 GiB.
+		ID: "qwen3.5-4b-mlx", Kind: NotesKindCompact, Name: "Qwen3.5-4B MLX 4-bit",
+		Engine: NotesEngineMLX, Dir: "Qwen3.5-4B-MLX-4bit",
+		Revision:  "32f3e8ecf65426fc3306969496342d504bfa13f3",
+		URL:       "https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit/resolve/32f3e8ecf65426fc3306969496342d504bfa13f3",
+		ModelType: "qwen3_5",
+		Files: []NotesFile{
+			{Name: ".gitattributes", Bytes: 1570, SHA256: "34448b82c17d60fec9b65b1f093c115ddbaadc04beb1b0140b6bfed2e012a930"},
+			{Name: "README.md", Bytes: 2273, SHA256: "49c0a725bdd22705d2d34b93cfe20463b673e3339ce4de8b81a340c05cfef5bc"},
+			{Name: "chat_template.jinja", Bytes: 7756, SHA256: "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715"},
+			{Name: "config.json", Bytes: 3366, SHA256: "f3efc81b2ea8d96a45301037d3ccccbcccdef44a961845c87f286aaddbc6eaaa"},
+			{Name: "model.safetensors", Bytes: 3034300695, SHA256: "5fb9acd0246866381cf8c5c354c6db1019f6498eec4ccb4f5edcc71ffeacb2db"},
+			{Name: "model.safetensors.index.json", Bytes: 101944, SHA256: "52e534c41f7b97708329c85f762e5882bf48bd5955a422c6ae74eba321e6048a"},
+			{Name: "preprocessor_config.json", Bytes: 390, SHA256: "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516"},
+			{Name: "processor_config.json", Bytes: 1300, SHA256: "14932921ca485d458a04dafd8069fbb0a4505622a48208d19ed247115801385b"},
+			{Name: "tokenizer.json", Bytes: 19989343, SHA256: "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4"},
+			{Name: "tokenizer_config.json", Bytes: 1139, SHA256: "e98f1901ac6f0adff67b1d540bfa0c36ac1a0cf59eb72ed78146ef89aafa1182"},
+			{Name: "video_preprocessor_config.json", Bytes: 385, SHA256: "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13"},
+			{Name: "vocab.json", Bytes: 6722759, SHA256: "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003"},
+		},
+		// The floor is the catalog's lowest tier, like the 4B GGUF row's: the F2 bound ceil(TotalBytes/GiB x 1.2) + 12 is
+		// 16. The "resident + 17 GB" bound does not govern here: its 17 GB of overhead was derived from a 7 GB resident
+		// model and does not scale down to a 4 GB one (it would put this row at 21, leaving 16-23 GB Macs without notes),
+		// and the measured peak footprint of 5.2 GiB leaves 10.8 GiB on a 16 GB Mac. Real 16 GB behaviour is unmeasured.
+		ResidentBytes: 4_300_000_000,
+		MinMemoryGB:   NotesMinMemoryGB,
+		MinMacOS:      15,
+		Arch:          "arm64",
 	},
 	{
 		ID: "qwen3.8-27b-uncensored", Kind: NotesKindUncensored, Name: "Qwen3.8-27B abliterated UD Q5_K_XL",
@@ -369,8 +505,13 @@ func NotesEntryForPath(catalog []NotesModelEntry, p string) *NotesModelEntry {
 	base := filepath.Base(clean)
 	for i := range catalog {
 		e := &catalog[i]
-		if e.Dir != "" && notesPathHasSegment(clean, e.Dir) {
-			return e
+		if e.Dir != "" {
+			// A directory row is named by its directory only: its file names (config.json, tokenizer.json) are shared by
+			// every MLX row, so a file name says nothing about which row a path belongs to.
+			if notesPathHasSegment(clean, e.Dir) {
+				return e
+			}
+			continue
 		}
 		for _, f := range e.Files {
 			if filepath.Base(f.Name) == base {
@@ -514,6 +655,11 @@ func notesPreferredEngine(h NotesHost) string {
 	return NotesEngineLlamaCpp
 }
 
+// notesKindAutomatic: only standard and compact rows are ever the automatic choice.
+func notesKindAutomatic(kind string) bool {
+	return kind == NotesKindStandard || kind == NotesKindCompact
+}
+
 func notesAutomaticKindRank(kind string) int {
 	switch kind {
 	case NotesKindStandard:
@@ -539,7 +685,7 @@ func notesAutomaticCandidates(catalog []NotesModelEntry, h NotesHost, requireOS 
 	out := make([]notesAutomaticCandidate, 0, len(catalog))
 	for i := range catalog {
 		e := &catalog[i]
-		if e.Kind == NotesKindUncensored || len(e.Files) == 0 || !notesKnownEngine(e.Engine) {
+		if !notesKindAutomatic(e.Kind) || len(e.Files) == 0 || !notesKnownEngine(e.Engine) {
 			continue
 		}
 		if !notesEngineArchSupported(e.Engine, e.Arch, h) {
