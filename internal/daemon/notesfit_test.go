@@ -63,7 +63,7 @@ func fakeBudget(t *testing.T, limitMiB, usedMiB uint64) {
 func fakeBudgetFn(t *testing.T, f func() (limit, used uint64)) {
 	t.Helper()
 	old := notesGPUWired
-	notesGPUWired = func(string) (uint64, uint64) { return f() }
+	notesGPUWired = func(metalSource) (uint64, uint64) { return f() }
 	t.Cleanup(func() { notesGPUWired = old })
 }
 

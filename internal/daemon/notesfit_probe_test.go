@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,9 +16,12 @@ func init() {
 	// The fake ox-llm is the test binary: never exec it for --list-devices —
 	// neither at daemon start nor from a spawn-time retry (the real probe
 	// would do both). A test that needs a budget installs its own.
-	notesGPUWarmup = func(string) {}
-	notesGPUWired = func(string) (uint64, uint64) { return 0, 0 }
+	notesGPUWarmup = func(metalSource) {}
+	notesGPUWired = func(metalSource) (uint64, uint64) { return 0, 0 }
 }
+
+// testLlamaSrc is the llama.cpp read the probe tests drive through a fake runner.
+var testLlamaSrc = metalSource{Bin: "ox-llm", Args: []string{"--list-devices"}, Parse: parseListDevicesTotal}
 
 // Fixtures: the two outputs measured on a stock M5 Pro, byte for byte.
 const (
@@ -101,9 +105,9 @@ func newFakeProbe(sysctlMB uint64, f *fakeRunner) *gpuProbe {
 
 // wiredWarm warms the probe and waits for the background read.
 func wiredWarm(p *gpuProbe) (uint64, uint64) {
-	p.warm("ox-llm")
+	p.warm(testLlamaSrc)
 	p.wg.Wait()
-	return p.wired("ox-llm")
+	return p.wired(testLlamaSrc)
 }
 
 // Mutation (F6): notesfit_probe.go gpuProbe.limit, return 0 instead of the
@@ -119,7 +123,7 @@ func TestProbeLimitFallsBackToMetalWhenSysctlZero(t *testing.T) {
 func TestProbeSysctlWinsOverMetal(t *testing.T) {
 	f := &fakeRunner{ioregOut: ioregFixture}
 	p := newFakeProbe(10922, f)
-	limit, _ := p.wired("ox-llm")
+	limit, _ := p.wired(testLlamaSrc)
 	if limit != 10922<<20 {
 		t.Errorf("limit = %d, want the sysctl's 10922 MiB", limit)
 	}
@@ -135,8 +139,8 @@ func TestProbeListDevicesRunsOncePerProcess(t *testing.T) {
 	f := &fakeRunner{ioregOut: ioregFixture}
 	p := newFakeProbe(0, f)
 	wiredWarm(p)
-	p.wired("ox-llm")
-	p.wired("ox-llm")
+	p.wired(testLlamaSrc)
+	p.wired(testLlamaSrc)
 	p.wg.Wait()
 	if n := f.listCalls.Load(); n != 1 {
 		t.Errorf("--list-devices ran %d times across three spawns, want 1", n)
@@ -151,11 +155,11 @@ func TestProbeListDevicesRunsOncePerProcess(t *testing.T) {
 func TestProbeUnknownUntilWarmed(t *testing.T) {
 	f := &fakeRunner{ioregOut: ioregFixture}
 	p := newFakeProbe(0, f)
-	if limit, used := p.wired("ox-llm"); limit != 0 || used != 0 {
+	if limit, used := p.wired(testLlamaSrc); limit != 0 || used != 0 {
 		t.Errorf("wired before warm = (%d,%d), want unknown (0,0)", limit, used)
 	}
 	p.wg.Wait()
-	if limit, _ := p.wired("ox-llm"); limit != 38338<<20 {
+	if limit, _ := p.wired(testLlamaSrc); limit != 38338<<20 {
 		t.Errorf("limit after the retry = %d, want 38338 MiB", limit)
 	}
 }
@@ -172,9 +176,9 @@ func TestProbeRetriesTheMetalReadWhileUnknown(t *testing.T) {
 		t.Fatalf("limit = %d after a failed read, want unknown", limit)
 	}
 	f.setListErr(nil)
-	p.wired("ox-llm") // a spawn: unknown still, starts the retry
+	p.wired(testLlamaSrc) // a spawn: unknown still, starts the retry
 	p.wg.Wait()
-	limit, used := p.wired("ox-llm")
+	limit, used := p.wired(testLlamaSrc)
 	if limit != 38338<<20 || used != 4014014464 {
 		t.Errorf("wired after the retry = (%d,%d), want (%d,%d)", limit, used, uint64(38338<<20), uint64(4014014464))
 	}
@@ -197,7 +201,7 @@ func TestProbeRetryIsSingleFlight(t *testing.T) {
 		return "", errors.New("still busy")
 	})
 	for range 5 {
-		p.wired("ox-llm")
+		p.wired(testLlamaSrc)
 	}
 	close(release)
 	p.wg.Wait()
@@ -215,7 +219,7 @@ func TestNewLLMSupervisorWarmsTheMetalRead(t *testing.T) {
 	d, _ := notesFitDaemon(t)
 	var got atomic.Value
 	old := notesGPUWarmup
-	notesGPUWarmup = func(bin string) { got.Store(bin) }
+	notesGPUWarmup = func(src metalSource) { got.Store(src.Bin) }
 	t.Cleanup(func() { notesGPUWarmup = old })
 	if _, err := newLLMSupervisor(d, nil); err != nil {
 		t.Fatal(err)
@@ -230,7 +234,7 @@ func TestProbeDiscreteCardsAreNotWarmed(t *testing.T) {
 	d.Cfg.GPUMemory = config.GPUMemoryDiscrete
 	var calls atomic.Int32
 	old := notesGPUWarmup
-	notesGPUWarmup = func(string) { calls.Add(1) }
+	notesGPUWarmup = func(metalSource) { calls.Add(1) }
 	t.Cleanup(func() { notesGPUWarmup = old })
 	if _, err := newLLMSupervisor(d, nil); err != nil {
 		t.Fatal(err)
@@ -260,3 +264,78 @@ func TestProbeFailuresAreUnknown(t *testing.T) {
 
 // Mutation (F7): notesfit_probe.go allocRe, match "In use system memory"
 // instead of "Alloc system memory" -> TestParseIoregAlloc/fixture goes RED.
+
+func TestParseMetalBytes(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		want uint64
+		ok   bool
+	}{
+		{"40200896512\n", 40200896512, true},
+		{"  40200896512  ", 40200896512, true},
+		{"0\n", 0, false},
+		{"", 0, false},
+		{"Traceback (most recent call last):\n", 0, false},
+		{"-5\n", 0, false},
+	} {
+		if got, ok := parseMetalBytes(c.in); got != c.want || ok != c.ok {
+			t.Errorf("parseMetalBytes(%q) = (%d,%v), want (%d,%v)", c.in, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+// The MLX read: an MLX install has no ox-llm, so the Metal total comes from the pack's interpreter, and a
+// missing ox-llm never matters. The runner here fails any call to ox-llm the way the kernel does.
+// Mutation: notesmlx.go mlxBackend.MetalSource, return llamaBackend{}.MetalSource(cfg) -> RED.
+func TestMLXMetalSourceReadsTotalWithoutOxLLM(t *testing.T) {
+	d, _, _ := startMLXFake(t, true)
+	src := notesBackendFor(d.notesResolve()).MetalSource(d.Cfg)
+	var gotBin string
+	p := newGPUProbe(func() uint64 { return 0 }, func(_ context.Context, name string, args ...string) (string, error) {
+		if name == ioregPath {
+			return ioregFixture, nil
+		}
+		gotBin = name
+		if filepath.Base(name) == "ox-llm" {
+			return "", errors.New("fork/exec " + name + ": no such file or directory")
+		}
+		if len(args) != 3 || args[0] != "-I" || args[1] != "-c" || !strings.Contains(args[2], "max_recommended_working_set_size") {
+			t.Errorf("python args = %q, want -I -c <metal script>", args)
+		}
+		return "40200896512\n", nil
+	})
+	limit, used := wiredWarm2(p, src)
+	if limit != 40200896512 || used != 4014014464 {
+		t.Errorf("wired = (%d,%d), want (40200896512,4014014464)", limit, used)
+	}
+	if want := d.Cfg.NotesMLXPython(); !strings.HasSuffix(gotBin, "python/bin/python3") || filepath.Base(gotBin) == "ox-llm" {
+		t.Errorf("Metal total read through %q, want the pack interpreter %q", gotBin, want)
+	}
+}
+
+func wiredWarm2(p *gpuProbe, src metalSource) (uint64, uint64) {
+	p.warm(src)
+	p.wg.Wait()
+	return p.wired(src)
+}
+
+// The daemon-start warm-up and the make-room step name the resolved engine's source, not ox-llm.
+// Mutation: meetings.go newLLMSupervisor, warm with llamaBackend{}.MetalSource(d.Cfg) -> RED;
+// notesfit.go makeNotesRoom, read notesGPUWired(llamaBackend{}.MetalSource(d.Cfg)) -> RED.
+func TestMLXEngineUsesItsMetalSourceAtWarmupAndMakeRoom(t *testing.T) {
+	d, _, _ := startMLXFake(t, true)
+	var warmed, wired atomic.Value
+	notesGPUWarmup = func(src metalSource) { warmed.Store(src.Bin) }
+	notesGPUWired = func(src metalSource) (uint64, uint64) { wired.Store(src.Bin); return 0, 0 }
+	if _, err := newLLMSupervisor(d, nil); err != nil {
+		t.Fatal(err)
+	}
+	d.makeNotesRoom(context.Background())
+	want := d.Cfg.NotesMLXPython()
+	for name, v := range map[string]*atomic.Value{"warm-up": &warmed, "make-room": &wired} {
+		got, _ := v.Load().(string)
+		if abs, _ := filepath.Abs(want); got != abs {
+			t.Errorf("%s read the Metal total through %q, want the pack interpreter %q", name, got, abs)
+		}
+	}
+}

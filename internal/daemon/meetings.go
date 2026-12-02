@@ -379,7 +379,7 @@ func notesVerifyAuth(ctx context.Context, baseURL string) error {
 // 4-7 GB while loaded, so a short idle stop returns it to zero between meetings.
 func newLLMSupervisor(d *Daemon, tune func(*engine.Config)) (*engine.Supervisor, error) {
 	if d.Cfg.UnifiedMemory() {
-		notesGPUWarmup(notesBinPath(d.Cfg)) // Metal's total, off the spawn path
+		notesGPUWarmup(notesBackendFor(d.notesResolve()).MetalSource(d.Cfg)) // Metal's total, off the spawn path
 	}
 	ec := notesEngineConfig(d.Cfg, d.log, d.notesSpawnPlan)
 	if tune != nil {

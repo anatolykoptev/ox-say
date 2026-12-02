@@ -105,8 +105,8 @@ func startMLXFake(t *testing.T, withModels bool, edits ...func(*config.Config)) 
 	t.Setenv("OXSAY_FAKE_DIR", dir)
 	t.Setenv("OXSAY_FAKE_MLX_REQLOG", filepath.Join(dir, "mlx-req.log"))
 	oldProbe, oldWarm := notesGPUWired, notesGPUWarmup
-	notesGPUWired = func(string) (uint64, uint64) { return 0, 0 }
-	notesGPUWarmup = func(string) {}
+	notesGPUWired = func(metalSource) (uint64, uint64) { return 0, 0 }
+	notesGPUWarmup = func(metalSource) {}
 	t.Cleanup(func() { notesGPUWired, notesGPUWarmup = oldProbe, oldWarm })
 	mlxPack(t, dir)
 	host := mlxHost(t, dir)
