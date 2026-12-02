@@ -80,8 +80,8 @@ var NotesCatalog = []NotesModelEntry{
 		// URL come from scripts/pin-notes-mlx-row.sh (every size and sha256 computed from the bytes it read).
 		ID: "inkling-2-mini-oq4e", Kind: NotesKindStandard, Name: "Inkling-2-Mini oQ4e (MLX)",
 		Engine: NotesEngineMLX, Dir: "Inkling-2-Mini-oQ4e-mtp",
-		Revision:  "3eea042751cd296b7266628a8342c1749242e1fe",
-		URL:       "https://huggingface.co/mlx-community/Inkling-2-Mini-oQ4e-mtp/resolve/3eea042751cd296b7266628a8342c1749242e1fe",
+		Revision:  notesInklingRevision,
+		URL:       "https://huggingface.co/mlx-community/Inkling-2-Mini-oQ4e-mtp/resolve/" + notesInklingRevision,
 		ModelType: "inkling2_loop",
 		Files: []NotesFile{
 			{Name: ".gitattributes", Bytes: 1570, SHA256: "34448b82c17d60fec9b65b1f093c115ddbaadc04beb1b0140b6bfed2e012a930"},

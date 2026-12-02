@@ -39,7 +39,14 @@ func meetingFixture(t *testing.T, edit func(*config.Config)) (*Daemon, *http.Ser
 		return []byte(" lowpowermode         0\n"), nil
 	}
 	t.Cleanup(func() { pmsetOutput = oldPmset })
-	d := newTestDaemonSTT(t, t.TempDir(), edit, nil, nil)
+	// A known memory size: unreadable memory (0) counts as the 16 GB tier, so a download of the 9B would be refused. A test
+	// about unreadable memory sets 0 itself, in edit.
+	d := newTestDaemonSTT(t, t.TempDir(), func(c *config.Config) {
+		c.HostMemoryBytes = 32 << 30
+		if edit != nil {
+			edit(c)
+		}
+	}, nil, nil)
 	d.Meet.Transcribe = func(context.Context, string) (*stt.Result, error) {
 		text := "thanks everyone for joining today we will go through the plan and the open questions now and then agree who sends what by when so that nobody leaves with doubts about the next steps"
 		var w []stt.Word

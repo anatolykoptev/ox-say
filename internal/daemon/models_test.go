@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,8 +25,9 @@ import (
 func modelsServer(t *testing.T) (d *Daemon, base, models string) {
 	t.Helper()
 	d, base, dir := metaServer(t)
-	d.Cfg.Home = dir         // the managed folder is <home>/models
-	d.Cfg.HostArch = "amd64" // these rows test sizes and install state, not the arm64 engine transition
+	d.Cfg.Home = dir                 // the managed folder is <home>/models
+	d.Cfg.HostArch = "amd64"         // these rows test sizes and install state, not the arm64 engine transition
+	d.Cfg.HostMemoryBytes = 32 << 30 // a known size: unreadable memory (0) counts as the 16 GB tier, which would make the 4B the default
 	models = filepath.Join(dir, "models")
 	if err := os.MkdirAll(models, 0o755); err != nil {
 		t.Fatal(err)
@@ -129,8 +131,9 @@ func TestModelsListReportsInstalledAndSizes(t *testing.T) {
 	if n := find(list, "notes:qwen3.8-27b-uncensored"); n == nil || n.Installed || n.Kind != "notes" {
 		t.Fatalf("notes uncensored row: %+v", n)
 	}
-	if len(list) != 9 {
-		t.Fatalf("want the nine models, got %d: %+v", len(list), list)
+	// The fixed rows, the effective "notes" row and one row per catalog model.
+	if want := len(modelTable) + 1 + len(config.NotesCatalog); len(list) != want {
+		t.Fatalf("want %d models, got %d: %+v", want, len(list), list)
 	}
 }
 
@@ -876,5 +879,30 @@ func TestMLXCatalogModelIsInstalledAndRemovableByOwnership(t *testing.T) {
 	}
 	if e := rowOf(); e.Installed {
 		t.Fatalf("a folder missing a manifest file reads installed: %+v", e)
+	}
+}
+
+// A saved custom MLX folder is installed on BOTH the effective "notes" row and the selected "notes:custom" row: the
+// custom row used fileSize, which rejects a directory, and reported it missing (re-review of #708).
+// Mutation: notesCustomEntry, back to the fileSize check for Installed -> RED.
+func TestCustomMLXFolderIsInstalledOnBothRows(t *testing.T) {
+	d, base, _ := modelsServer(t)
+	d.Cfg.HostArch, d.Cfg.HostMacOSMajor, d.Cfg.HostMemoryBytes = "arm64", 15, 64<<30
+	own := filepath.Join(t.TempDir(), "own-mlx")
+	if err := os.MkdirAll(own, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(own, "config.json"), []byte(`{"model_type":"anything"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(own, "w.safetensors"), 5)
+	if err := os.WriteFile(filepath.Join(d.Cfg.Home, notesChoiceFile), []byte(`{"path":`+strconv.Quote(own)+`}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list := listModels(t, base)
+	for _, id := range []string{"notes", "notes:custom"} {
+		if e := find(list, id); e == nil || !e.Installed {
+			t.Fatalf("%s row for a saved custom MLX folder: %+v, want installed", id, e)
+		}
 	}
 }

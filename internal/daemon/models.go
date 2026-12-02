@@ -120,7 +120,7 @@ func (d *Daemon) notesModelDefs() []modelDef {
 		file: func(d *Daemon) string { return d.notesResolve().Path },
 		pinnedFor: func(d *Daemon) string {
 			if e := d.notesResolve().Entry; e != nil {
-				return notesPinnedName(e)
+				return notesEntryName(e)
 			}
 			return ""
 		},
@@ -135,7 +135,7 @@ func (d *Daemon) notesModelDefs() []modelDef {
 			entry: func(d *Daemon) modelEntry { return d.notesCatalogEntry(e) },
 			removal: &modelRemoval{
 				file:     func(d *Daemon) string { return e.Path(d.Cfg.ModelsDir()) },
-				pinned:   notesPinnedName(e),
+				pinned:   notesEntryName(e),
 				dirEntry: func(*Daemon) *config.NotesModelEntry { return e },
 				busy:     (*Daemon).notesModelBusy,
 				engine: func(d *Daemon) *engine.Supervisor {
@@ -341,10 +341,10 @@ func (d *Daemon) notesCatalogEntry(entry *config.NotesModelEntry) modelEntry {
 // removal), so it is not optional.
 func (d *Daemon) notesCustomEntry() modelEntry {
 	res := d.notesResolve()
-	size, ok := fileSize(res.Path)
+	size, _ := fileSize(res.Path)
 	return modelEntry{
 		ID: "notes:custom", Kind: "notes", Name: filepath.Base(res.Path),
-		Bytes: size, Installed: ok, Supported: true,
+		Bytes: size, Installed: res.Installed, Supported: true, // the resolver's own verdict, as on the effective row
 		Selected: res.Entry == nil, // the row exists only while the custom file resolves
 	}
 }
@@ -555,14 +555,6 @@ func (d *Daemon) checkRemovable(rm *modelRemoval) (path string, size int64, err 
 	return path, st.Size(), nil
 }
 
-// notesPinnedName is the name ox-say downloads a catalog row under: the directory of an MLX row, the file of a GGUF.
-func notesPinnedName(e *config.NotesModelEntry) string {
-	if e.Dir != "" {
-		return e.Dir
-	}
-	return e.Files[0].Name
-}
-
 // checkRemovableDir is checkRemovable for an MLX catalog model: the directory has the row's name, sits in
 // <home>/models, is a real directory (never a link) and is the installer's own (notesOwnedDir: it carries the install
 // marker). A folder without the marker is the user's and is refused; an empty one is not an install. The size is the
@@ -584,7 +576,9 @@ func (d *Daemon) checkRemovableDir(path string, e *config.NotesModelEntry) (stri
 	if !st.IsDir() {
 		return "", 0, &modelError{http.StatusBadRequest, "this model is a link or a file, not a folder ox-say downloaded; remove it yourself"}
 	}
-	if m, merr := os.Lstat(filepath.Join(path, notesInstallMarker)); merr != nil || !m.Mode().IsRegular() {
+	if !notesHasMarker(path) {
+		// The one difference from notesOwnedDir: an empty folder is "owned" there (the installer may replace it), but it
+		// is no install here, so there is nothing to remove.
 		if entries, rerr := os.ReadDir(path); rerr == nil && len(entries) == 0 {
 			return "", 0, &modelError{http.StatusNotFound, "this model is not installed"}
 		}
