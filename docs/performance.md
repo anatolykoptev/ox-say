@@ -185,3 +185,42 @@ The shipped default is parakeet-ultra q8_0. These rows were measured on v3 q8_0;
   113–255 ms).
 - M5 Pro vs this Intel Mac on the same rows: 60 s whole-clip Metal decode 0.38 s vs 2.50 s;
   TTS 0.6B RTF 0.22 vs ~0.6.
+
+## Meeting notes
+
+Notes on Apple Silicon need macOS 15. On an Apple Silicon Mac with 36 GB of memory or more, the notes model
+is Inkling-2-Mini oQ4e (MLX, with its MTP head), served by oMLX 0.8.4 from an engine pack that downloads
+with the model. Below 36 GB, and on Intel Macs, notes keep running on the Qwen3.5 GGUF models through
+llama.cpp.
+
+| | Inkling-2-Mini oQ4e (oMLX 0.8.4) |
+|---|---|
+| Coverage, Russian (dev set, scorer v2.1) | 0.915 |
+| Coverage, English (dev set, scorer v2.1) | 0.969 |
+| Invented numbers, 12 real meetings | 0 |
+| Notes for a 60-minute meeting | 2.8–3.3 minutes |
+| Peak resident memory | 11.8–13.2 GB |
+| Download | 16.9 GB model + 0.37–0.41 GB engine pack |
+
+For reference, the Qwen3.5 GGUF rows scored, on the 18-meeting eval harness of the earlier notes report:
+
+| Model | Coverage | Hallucinated claims | Russian |
+|---|---|---|---|
+| Qwen 9B | 0.90 | 4 | 0.82 |
+| Qwen 27B | 0.87 | 3 | 0.87 |
+
+Method and caveats:
+
+- The Inkling coverage figures are from scorer v2.1 over 12 development meetings, each scored in Russian and in
+  English. The Qwen rows come from the
+  earlier 18-meeting harness, so the two coverage columns are not one scale; compare them as direction, not as a
+  difference.
+- The invented-numbers check was run on 12 real meetings.
+- The time is wall time for one 60-minute meeting on a 48 GB M-series Mac, on oMLX 0.8.4 with the SSD cache off.
+  Peak resident memory was sampled on the same runs. The weights themselves are about 15.7 GiB, which resident
+  memory undercounts (they are memory-mapped), so the 36 GB floor is set from the weights plus the context and
+  the call's own memory, not from the RSS peak.
+- The numbers come from the evals of 2026-11-29, 2026-11-30 and 2026-12-01. Release builds are re-checked with
+  `scripts/probe-notes-mlx.sh`, which runs a real meeting transcript through an isolated daemon and fails if
+  the notes take longer than its wall gate (240 s by default), if the engine speaks to anything but the loopback
+  address, or if its OpenAI contract changes.
