@@ -12,6 +12,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/anatolykoptev/go-mcpserver"
+
 	"github.com/anatolykoptev/ox-say/internal/meeting"
 )
 
@@ -300,5 +302,31 @@ func TestMeetingLiveToolUnreadableManifestIsNotMissing(t *testing.T) {
 	missing := call("nope")
 	if !strings.Contains(missing, "no such meeting") {
 		t.Fatalf("missing id answer = %s, want no-such-meeting", missing)
+	}
+}
+
+// Mutation: meetings_live_mcp.go liveToolMaxWaitS = 45 -> 100 -> this test fails.
+func TestMeetingLiveWaitCapStaysUnderTheToolTimeout(t *testing.T) {
+	d := newTestDaemon(t, t.TempDir(), nil)
+	cfg := d.ServerConfig("test")
+	got := cfg.ToolTimeouts["meeting_live"]
+	if got == 0 {
+		// No per-tool entry: resolve the config default the server would apply.
+		if cfg.ToolTimeout != 0 {
+			got = cfg.ToolTimeout
+		} else {
+			switch cfg.ToolTimeoutMode {
+			case mcpserver.ToolTimeoutModeShort:
+				got = mcpserver.ToolTimeoutShort
+			case mcpserver.ToolTimeoutModeLong:
+				got = mcpserver.ToolTimeoutLong
+			default:
+				got = mcpserver.ToolTimeoutDefault
+			}
+		}
+	}
+	want := time.Duration(liveToolMaxWaitS) * time.Second
+	if margin := 5 * time.Second; got-want < margin {
+		t.Fatalf("meeting_live wait cap %s must sit at least %s under the effective tool timeout %s", want, margin, got)
 	}
 }
