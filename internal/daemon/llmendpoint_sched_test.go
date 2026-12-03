@@ -274,10 +274,9 @@ func TestLLMEndpointSlowReaderReleasesTheSlot(t *testing.T) {
 }
 
 // One request runs at most llm_endpoint_max_s: an endless stream is ended
-// with a final SSE error event and [DONE] (never a silent EOF), the upstream
-// is cancelled and the slot is free again.
-// Mutation: llmendpoint.go llmProxy, delete the error-event write -> the max-duration test fails.
-func TestLLMEndpointMaxDurationEndsAStreamWithErrorEvent(t *testing.T) {
+// cleanly (the client sees EOF, not an error), the upstream is cancelled and
+// the slot is free again.
+func TestLLMEndpointMaxDurationEndsAStreamCleanly(t *testing.T) {
 	t.Setenv("OXSAY_FAKE_LLM_ENDLESS", "1")
 	t.Setenv("OXSAY_FAKE_LLM_CHUNK_MS", "50")
 	reqlog := filepath.Join(t.TempDir(), "req.log")
@@ -313,9 +312,6 @@ func TestLLMEndpointMaxDurationEndsAStreamWithErrorEvent(t *testing.T) {
 	}
 	if !bytes.Contains(raw, []byte(`"more `)) {
 		t.Fatalf("no chunk arrived before the cap: %q", raw)
-	}
-	if !bytes.Contains(raw, []byte(`"stream_cut"`)) || !bytes.Contains(raw, []byte("data: [DONE]")) {
-		t.Fatalf("the stream did not end with the error event and [DONE]: %q", raw)
 	}
 	waitUntil(t, 5*time.Second, "the slot to be free", func() bool { return !slotBusy(d.notesReqSlot) })
 	waitUntil(t, 5*time.Second, "the upstream to be cancelled", func() bool {
@@ -358,8 +354,41 @@ func TestLLMEndpointLogsStreamFailures(t *testing.T) {
 	}
 }
 
-// A non-SSE body cut mid-way is aborted (transport error, never a short body):
-// the handler panics with http.ErrAbortHandler after the error is logged.
+// A capped stream must end with a final SSE error event and [DONE], never a
+// silent EOF.
+// Mutation: llmendpoint.go llmProxy, delete the error-event write -> this test fails.
+func TestLLMEndpointMaxDurationEndsWithErrorEvent(t *testing.T) {
+	t.Setenv("OXSAY_FAKE_LLM_ENDLESS", "1")
+	t.Setenv("OXSAY_FAKE_LLM_CHUNK_MS", "50")
+	d, mux, _ := llmEndpointFixture(t, nil)
+	llmPutSettings(t, d, mux, `{"llm_endpoint":"on"}`)
+	err := d.Meet.Store.UpdateSettings(func(cur meeting.Settings, _ error) (meeting.Settings, error) {
+		cur.LLMEndpointMaxS = 1
+		return cur, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/chat/completions",
+		strings.NewReader(`{"model":"notes","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Authorization", "Bearer "+d.currentLLMKey())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(bufio.NewReader(resp.Body))
+	if err != nil {
+		t.Fatalf("the stream did not end cleanly: %v", err)
+	}
+	if !bytes.Contains(raw, []byte(`"stream_cut"`)) || !bytes.Contains(raw, []byte("data: [DONE]")) {
+		t.Fatalf("the stream did not end with the error event and [DONE]: %q", raw)
+	}
+}
+
+// A non-SSE body cut mid-way is aborted (transport error, never a short body).
 func TestLLMEndpointNonSSEStreamCutAbortsConnection(t *testing.T) {
 	d, _, _ := llmEndpointFixture(t, nil)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
