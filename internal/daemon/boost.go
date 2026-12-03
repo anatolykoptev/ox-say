@@ -150,6 +150,14 @@ func (d *Daemon) boostTermsFor(pairs []glossary.Pair) []string {
 	return terms
 }
 
+// wordChecker is the dictionary heardIsVetted asks; newWordChecker is the seam a test swaps for a counting fake.
+type wordChecker interface {
+	Common(string) bool
+	Err() error
+}
+
+var newWordChecker = func() wordChecker { return wordlists.New() }
+
 // heardIsVetted reports whether a heard form filed by an agent may borrow the evidence of its meant form: a single
 // word that the dictionary does not know as an ordinary word («давайте» is one). A phrase is not looked up. It
 // shares the verdict memo with the boost list; the dictionary is parsed on the first form not judged before and
@@ -165,18 +173,26 @@ func (d *Daemon) heardIsVetted(heard string) bool {
 	if ok {
 		return !v
 	}
-	ck := wordlists.New()
-	v = ck.Common(form)
-	if err := ck.Err(); err != nil {
-		d.log.Warn("glossary: a word list did not load; the pair cannot borrow evidence", slog.Any("error", err))
-		return false
-	}
-	go debug.FreeOSMemory()
+	d.vetMu.Lock()
 	d.tbVMu.Lock()
-	if d.tbVerdicts == nil {
-		d.tbVerdicts = map[string]bool{}
-	}
-	d.tbVerdicts[form] = v
+	v, ok = d.tbVerdicts[form]
 	d.tbVMu.Unlock()
+	if !ok {
+		ck := newWordChecker()
+		v = ck.Common(form)
+		if err := ck.Err(); err != nil {
+			d.vetMu.Unlock()
+			d.log.Warn("glossary: a word list did not load; the pair cannot borrow evidence", slog.Any("error", err))
+			return false
+		}
+		go debug.FreeOSMemory()
+		d.tbVMu.Lock()
+		if d.tbVerdicts == nil {
+			d.tbVerdicts = map[string]bool{}
+		}
+		d.tbVerdicts[form] = v
+		d.tbVMu.Unlock()
+	}
+	d.vetMu.Unlock()
 	return !v
 }
