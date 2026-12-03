@@ -328,6 +328,15 @@ func transcode(ctx context.Context, wav []byte, format string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// bodyTooLargeError is readAllCap's refusal for a body over the limit. The
+// caller that wants to tell "too large" apart from a read error — e.g. the
+// LLM endpoint, which answers 413 — uses errors.As on it.
+type bodyTooLargeError struct{ limit int64 }
+
+func (e *bodyTooLargeError) Error() string {
+	return fmt.Sprintf("body exceeds %d bytes", e.limit)
+}
+
 // readAllCap reads up to limit bytes and fails instead of silently
 // truncating when the body exceeds it.
 func readAllCap(r io.Reader, limit int64) ([]byte, error) {
@@ -336,7 +345,7 @@ func readAllCap(r io.Reader, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(b)) > limit {
-		return nil, fmt.Errorf("body exceeds %d bytes", limit)
+		return nil, &bodyTooLargeError{limit}
 	}
 	return b, nil
 }
