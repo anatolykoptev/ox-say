@@ -1221,6 +1221,37 @@ func TestNotesPublishDirRestoresTheOldCopyWhenCancelled(t *testing.T) {
 	}
 }
 
+// A cancellation before the rename, when no directory exists at the final path: the staging directory stays where it is.
+// Mutation: notesPublishDir, delete the ctx.Err() check in the missing-destination branch -> RED (the pack is published after the cancel).
+func TestNotesPublishDirDoesNotPublishAfterCancelWhenFinalIsMissing(t *testing.T) {
+	root := t.TempDir()
+	mk := func(name string, files ...string) string {
+		dir := filepath.Join(root, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range append(files, notesInstallMarker) {
+			if err := os.WriteFile(filepath.Join(dir, f), []byte(name), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	staging := mk("pack.part", "new.txt")
+	final := filepath.Join(root, "pack")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := notesPublishDir(ctx, final, staging); !errors.Is(err, context.Canceled) {
+		t.Fatalf("notesPublishDir = %v, want context.Canceled", err)
+	}
+	if _, err := os.Stat(final); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("final exists after a cancelled publish: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(staging, "new.txt")); err != nil {
+		t.Fatalf("the staging directory was not left where it was: %v", err)
+	}
+}
+
 // (5) One ownership rule, the one fetch-models.sh applies: a real directory that holds the marker as a regular file, or
 // is empty. A marker that is a directory or a link, a directory of anybody's files and a link to a directory are not ours.
 // Mutation: notesOwnedDir, accept any marker entry (Lstat only) -> the marker-directory and marker-link rows RED.
