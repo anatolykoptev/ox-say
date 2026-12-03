@@ -217,6 +217,11 @@ func (h HTTPChat) Complete(ctx context.Context, r Request) (string, error) {
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(data, &out); err != nil || len(out.Choices) == 0 {
+		// A memory refusal under a 200 is about this prompt's prefill, so it is reported as a 400:
+		// the Composer halves the chunk, exactly as for the same body under a real 400.
+		if hasMemoryMarker(data) {
+			return "", classifyStatus(http.StatusBadRequest, data)
+		}
 		return "", ErrUnreadableAnswer
 	}
 	if out.Choices[0].FinishReason == "length" {

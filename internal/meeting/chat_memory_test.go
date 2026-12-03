@@ -121,3 +121,44 @@ func TestMemoryPressureErrorCarriesTheServerText(t *testing.T) {
 		t.Fatalf("error = %q, want the status and the server's sentence", msg)
 	}
 }
+
+// oMLX commits a 200 once a non-streaming request runs past ~2 s, so a memory abort after that point arrives as
+// the error JSON under the 200. The refusal is reported as a 400 (prefill): the Composer halves the chunk.
+// Mutation: internal/meeting/chat.go Complete, delete the hasMemoryMarker branch -> RED.
+func TestHTTPChatReadsAMemoryRefusalUnderA200(t *testing.T) {
+	t.Run("aborted mid-prefill", func(t *testing.T) {
+		_, err := serveStatus(t, 200, omlxPrefillAborted).Complete(context.Background(), Request{})
+		if !errors.Is(err, ErrMemoryPressure) {
+			t.Fatalf("Complete = %v, want ErrMemoryPressure", err)
+		}
+		var mp *MemoryPressureError
+		if !errors.As(err, &mp) || mp.Prefill != true {
+			t.Fatalf("MemoryPressureError = %+v, want Prefill true", mp)
+		}
+	})
+	t.Run("rejected by the guard", func(t *testing.T) {
+		_, err := serveStatus(t, 200, omlxPrefillRejected).Complete(context.Background(), Request{})
+		if !errors.Is(err, ErrMemoryPressure) {
+			t.Fatalf("Complete = %v, want ErrMemoryPressure", err)
+		}
+		var mp *MemoryPressureError
+		if !errors.As(err, &mp) || mp.Prefill != true {
+			t.Fatalf("MemoryPressureError = %+v, want Prefill true", mp)
+		}
+	})
+	t.Run("error body without a memory marker", func(t *testing.T) {
+		_, err := serveStatus(t, 200, `{"error":{"message":"boom","type":"server_error"}}`).Complete(context.Background(), Request{})
+		if !errors.Is(err, ErrUnreadableAnswer) {
+			t.Fatalf("Complete = %v, want ErrUnreadableAnswer", err)
+		}
+		if errors.Is(err, ErrMemoryPressure) {
+			t.Fatalf("Complete = %v, must not be memory pressure", err)
+		}
+	})
+	t.Run("marker outside the error fields", func(t *testing.T) {
+		_, err := serveStatus(t, 200, `{"choices":[],"echo":"the memory guard"}`).Complete(context.Background(), Request{})
+		if !errors.Is(err, ErrUnreadableAnswer) {
+			t.Fatalf("Complete = %v, want ErrUnreadableAnswer", err)
+		}
+	})
+}
