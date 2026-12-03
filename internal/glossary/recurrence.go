@@ -19,7 +19,7 @@ const maxContextWords = 64
 // abbreviations are the words a "." after which does not end a sentence, besides a dotted abbreviation
 // ("e.g", "т.е": every part at most two letters, see isAbbreviation). The list is short on purpose: a word it
 // misses ("Dr" is in, "Gen" is not) only cuts a sentence where a dictation without the dot would not.
-var abbreviations = []string{"mr", "mrs", "ms", "mx", "dr", "prof", "sr", "jr", "vs", "ул", "им", "напр", "проф", "тов"}
+var abbreviations = []string{"mr", "mrs", "ms", "mx", "dr", "prof", "sr", "jr", "vs", "ул", "напр", "проф", "тов"}
 
 // maxAbbrevPart is the most letters one part of a dotted abbreviation ("e.g", "т.е", "ph.d") has.
 const maxAbbrevPart = 2
