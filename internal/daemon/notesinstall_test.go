@@ -527,6 +527,38 @@ func TestNotesInstallClimbsFromTheDiskFallbackToThePreferredMLXRow(t *testing.T)
 	}
 }
 
+// The compact MLX row is installed, its pack is missing, the preferred row is missing: the pack-only repair wins over
+// the tier climb — no model fetch, the target is the installed compact row, and the status offer sizes the pack.
+// Mutation: meetings.go notesAutomaticUpgradeTarget, delete the missing-pack return -> the install targets the preferred row -> RED.
+func TestNotesPackRepairWinsOverTheTierClimb(t *testing.T) {
+	packs := startPackServer(t, nil)
+	packBytes := int64(len(packs.blobs["macos26"]))
+	m := startTieredDiskFallbackInstall(t)
+	if err := os.Remove(filepath.Join(m.pack, "python", "bin", "python3")); err != nil {
+		t.Fatal(err)
+	}
+	withFreeBytes(t, plentyOfBytes)
+	if st := m.d.notesStatus(); st.InstallBytes != packBytes {
+		t.Fatalf("the offer is %d bytes, want the pack's %d", st.InstallBytes, packBytes)
+	}
+	if err := m.d.InstallNotesModel(""); err != nil {
+		t.Fatalf("the pack-only repair was refused: %v", err)
+	}
+	m.waitDone(t)
+	if got := m.fetchRuns(t); got != 1 {
+		t.Fatalf("the fetch ran %d times, want only the initial compact-row install", got)
+	}
+	if got := packs.hits(); !slices.Equal(got, []string{"/notes-mlx-macos26.tar.gz"}) {
+		t.Fatalf("pack requests = %v, want only the pack fetched", got)
+	}
+	if _, err := os.Stat(filepath.Join(m.logDir, "argv")); err != nil {
+		t.Fatalf("the model fetch ran for an installed compact row: %v", err)
+	}
+	if res := m.d.notesResolve(); res.ID != "mlx-b" || !res.Installed {
+		t.Fatalf("resolution = %s installed %v, want the compact row still serving", res.ID, res.Installed)
+	}
+}
+
 // The status offer names the same preferred row the id-less install will download; the app holds no catalog and cannot
 // size it otherwise.
 // Mutation: internal/daemon/meetings.go notesOfferBytes, leave the automatic-tier climb out of the offer -> RED.
