@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anatolykoptev/go-mcpserver"
+
 	"github.com/anatolykoptev/ox-say/internal/engine"
 	"github.com/anatolykoptev/ox-say/internal/meeting"
 )
@@ -351,6 +353,62 @@ func TestLLMEndpointLogsStreamFailures(t *testing.T) {
 	d.writeLLMJSON(rec, http.StatusOK, map[string]any{"bad": make(chan int)})
 	if rec.Code != http.StatusInternalServerError || !strings.Contains(buf.String(), "could not be encoded") {
 		t.Fatalf("encode failure: %d, log %q", rec.Code, buf.String())
+	}
+}
+
+// A capped stream must end with a final SSE error event and [DONE], never a
+// silent EOF.
+// Mutation: llmendpoint.go llmProxy, delete the error-event write -> this test fails.
+func TestLLMEndpointMaxDurationEndsWithErrorEvent(t *testing.T) {
+	t.Setenv("OXSAY_FAKE_LLM_ENDLESS", "1")
+	t.Setenv("OXSAY_FAKE_LLM_CHUNK_MS", "50")
+	d, mux, _ := llmEndpointFixture(t, nil)
+	llmPutSettings(t, d, mux, `{"llm_endpoint":"on"}`)
+	err := d.Meet.Store.UpdateSettings(func(cur meeting.Settings, _ error) (meeting.Settings, error) {
+		cur.LLMEndpointMaxS = 1
+		return cur, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/chat/completions",
+		strings.NewReader(`{"model":"notes","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Authorization", "Bearer "+d.currentLLMKey())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(bufio.NewReader(resp.Body))
+	if err != nil {
+		t.Fatalf("the stream did not end cleanly: %v", err)
+	}
+	if !bytes.Contains(raw, []byte(`"stream_cut"`)) || !bytes.Contains(raw, []byte("data: [DONE]")) {
+		t.Fatalf("the stream did not end with the error event and [DONE]: %q", raw)
+	}
+}
+
+// A non-SSE body cut mid-way is aborted (transport error, never a short body), also behind the server's
+// Recovery middleware, which turns a panic into a 500 text appended to the body.
+// Mutation: llmendpoint.go writeStreamCut, replace abortResponse(w) with panic(http.ErrAbortHandler) -> this test fails.
+func TestLLMEndpointNonSSEStreamCutAbortsConnection(t *testing.T) {
+	d, _, _ := llmEndpointFixture(t, nil)
+	srv := httptest.NewServer(mcpserver.Recovery(slog.New(slog.NewTextHandler(io.Discard, nil)))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"choices":[`))
+		d.writeStreamCut(w, r.Context())
+	})))
+	defer srv.Close()
+	resp, err := http.Post(srv.URL, "application/json", nil)
+	if err == nil {
+		_, err = io.ReadAll(resp.Body)
+		resp.Body.Close()
+	}
+	if err == nil {
+		t.Fatal("the client saw a clean response from a cut non-SSE body")
 	}
 }
 

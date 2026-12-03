@@ -144,7 +144,7 @@ recording or a meeting-notes job is queued or running, gets `503` with
 notes call is served before queued endpoint requests. A request that starts the
 notes engine cold is exempt from the 30 s: its model load may take up to the normal
 startup timeout. One request runs at most `llm_endpoint_max_s` (600 s by default)
-and is then ended cleanly; a client that stops reading is cut after 30 s per write.
+and is then ended: for an SSE answer the body gets one final `data: {"error":{"message":"cap reached"|"upstream failed","type":"stream_cut"}}` event followed by `data: [DONE]` (never a silent EOF); a non-SSE body is aborted mid-stream, so the client sees a transport error instead of a short body. A client that stops reading is cut after 30 s per write.
 Dictation uses the separate STT server, which this surface never waits for or
 blocks. Only the model is served: OxSay tools, meetings, glossary and MCP
 are not reachable through these routes, and request/response bodies are never
