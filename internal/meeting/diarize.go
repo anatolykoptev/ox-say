@@ -99,8 +99,9 @@ type Diarization struct {
 
 // DiarSpeaker is one cluster: its id is the index ox-diar numbers segments by.
 type DiarSpeaker struct {
-	ID      int     `json:"id"`
-	SpeechS float64 `json:"speech_s"`
+	ID        int       `json:"id"`
+	SpeechS   float64   `json:"speech_s"`
+	Embedding []float32 `json:"embedding,omitempty"`
 }
 
 // DiarSegment is one exclusive span of one cluster, in seconds of the channel.
@@ -142,7 +143,8 @@ type Plan struct {
 	Mode string
 	// Group maps a cluster id to its voice group (0..Voices-1): substantial
 	// clusters are their own group, every other cluster joins the substantial one
-	// nearest it in time. Empty when Mode is "".
+	// nearest it — by centroid (cosine) when it and every substantial cluster
+	// carry an embedding, by time when any does not. Empty when Mode is "".
 	Group map[int]int
 	// Voices is the number of substantial clusters.
 	Voices int
@@ -169,13 +171,19 @@ func Decide(d *Diarization) Plan {
 	default:
 		return Plan{Voices: len(big)}
 	}
+	byID := map[int]DiarSpeaker{}
+	for _, s := range d.Speakers {
+		byID[s.ID] = s
+	}
 	segsBySpk := map[int][]DiarSegment{}
 	for _, s := range d.Segments {
 		segsBySpk[s.Spk] = append(segsBySpk[s.Spk], s)
 	}
 	bigSegs := make([][]DiarSegment, len(big))
+	bigEmb := true
 	for g, id := range big {
 		bigSegs[g] = segsBySpk[id]
+		bigEmb = bigEmb && len(byID[id].Embedding) > 0
 	}
 	p.Group = map[int]int{}
 	for g, id := range big {
@@ -185,13 +193,40 @@ func Decide(d *Diarization) Plan {
 		if _, ok := p.Group[s.ID]; ok {
 			continue
 		}
-		p.Group[s.ID] = nearestInTime(segsBySpk[s.ID], bigSegs)
+		if len(s.Embedding) > 0 && bigEmb {
+			best, bestSim := 0, math.Inf(-1)
+			for g, id := range big {
+				if sim := cosine(s.Embedding, byID[id].Embedding); sim > bestSim {
+					best, bestSim = g, sim
+				}
+			}
+			p.Group[s.ID] = best
+		} else {
+			p.Group[s.ID] = nearestInTime(segsBySpk[s.ID], bigSegs)
+		}
 	}
 	return p
 }
 
+func cosine(a, b []float32) float64 {
+	if len(a) == 0 || len(a) != len(b) {
+		return 0
+	}
+	var dot, na, nb float64
+	for i := range a {
+		dot += float64(a[i]) * float64(b[i])
+		na += float64(a[i]) * float64(a[i])
+		nb += float64(b[i]) * float64(b[i])
+	}
+	if na == 0 || nb == 0 {
+		return 0
+	}
+	return dot / math.Sqrt(na*nb)
+}
+
 // nearestInTime joins a minor cluster to the substantial one nearest it in
-// time: the smallest sum, over the minor's segments, of the gap
+// time, the fallback when an engine emits no embeddings (Nemotron writes
+// `embedding: []`): the smallest sum, over the minor's segments, of the gap
 // from a segment to that cluster's nearest one wins, a tie going to the
 // earlier entry of big. A substantial cluster with no segments can never win
 // (its sum is infinite); a minor one with no segments joins big[0].
