@@ -610,12 +610,12 @@ func (d *Daemon) writeStreamCut(w http.ResponseWriter, uctx context.Context) {
 		}
 		fmt.Fprintf(w, "data: %s\n\n", payload)
 		fmt.Fprint(w, "data: [DONE]\n\n")
-		if rc := http.NewResponseController(w); rc != nil {
-			_ = rc.Flush()
-		}
+		_ = http.NewResponseController(w).Flush()
 		return
 	}
-	panic(http.ErrAbortHandler)
+	// The server's Recovery middleware turns a panic(http.ErrAbortHandler) into a 500 text appended to the
+	// body, so the connection is broken the way the speak route does it.
+	abortResponse(w)
 }
 
 // llmServedModel rewrites the request's model to the id the running child knows its model by. Clients name the

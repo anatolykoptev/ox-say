@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anatolykoptev/go-mcpserver"
+
 	"github.com/anatolykoptev/ox-say/internal/engine"
 	"github.com/anatolykoptev/ox-say/internal/meeting"
 )
@@ -388,15 +390,17 @@ func TestLLMEndpointMaxDurationEndsWithErrorEvent(t *testing.T) {
 	}
 }
 
-// A non-SSE body cut mid-way is aborted (transport error, never a short body).
+// A non-SSE body cut mid-way is aborted (transport error, never a short body), also behind the server's
+// Recovery middleware, which turns a panic into a 500 text appended to the body.
+// Mutation: llmendpoint.go writeStreamCut, replace abortResponse(w) with panic(http.ErrAbortHandler) -> this test fails.
 func TestLLMEndpointNonSSEStreamCutAbortsConnection(t *testing.T) {
 	d, _, _ := llmEndpointFixture(t, nil)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(mcpserver.Recovery(slog.New(slog.NewTextHandler(io.Discard, nil)))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"choices":[`))
 		d.writeStreamCut(w, r.Context())
-	}))
+	})))
 	defer srv.Close()
 	resp, err := http.Post(srv.URL, "application/json", nil)
 	if err == nil {
