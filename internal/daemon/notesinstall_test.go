@@ -557,6 +557,10 @@ func TestNotesPackRepairWinsOverTheTierClimb(t *testing.T) {
 	if res := m.d.notesResolve(); res.ID != "mlx-b" || !res.Installed {
 		t.Fatalf("resolution = %s installed %v, want the compact row still serving", res.ID, res.Installed)
 	}
+	// The repair itself completed: the pack's interpreter is back, not just requested.
+	if _, err := os.Stat(filepath.Join(m.pack, "python", "bin", "python3")); err != nil {
+		t.Fatalf("the pack was not restored: %v", err)
+	}
 }
 
 // The status offer names the same preferred row the id-less install will download; the app holds no catalog and cannot
