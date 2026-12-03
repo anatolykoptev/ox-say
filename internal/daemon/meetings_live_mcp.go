@@ -13,7 +13,7 @@ import (
 
 const (
 	// liveToolDefaultWaitS and liveToolMaxWaitS bound meeting_live's long-poll, in seconds. The cap sits under the
-	// 60 s tool timeout some MCP clients default to, and the 90 s one of go-mcpserver, so a full wait answers in time.
+	// 90 s go-mcpserver default tool timeout (no per-tool entry), so a full wait answers in time.
 	liveToolDefaultWaitS = 20
 	liveToolMaxWaitS     = 45
 	// liveToolLimit is how many captions one call returns at most (the HTTP route's own default).
