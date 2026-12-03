@@ -265,6 +265,9 @@ func notesPublishDir(ctx context.Context, final, staging string) error {
 	_, err := os.Lstat(final)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return notesRename(staging, final)
 	case err != nil:
 		return err
