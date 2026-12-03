@@ -20,9 +20,10 @@ const glossaryAddDescription = `File a heard→meant correction for a dictated m
 	`project, person, company or code name. heard is the garbled form exactly as it appears in the message, meant ` +
 	`the intended spelling, context the sentence of the message that contains the heard form. The sentence itself ` +
 	`is never stored, only a hash of it. Do NOT file ordinary typos, guesses, style rewrites, translations, common ` +
-	`words, or anything you are not sure the user meant. Filing only proposes a candidate: the pair applies ` +
-	`automatically once it has been heard in several different sentences, and the user can review it on the ` +
-	`Glossary page. The answer's result is filed (a new candidate), sighting (added to the existing pair; its ` +
+	`words, or anything you are not sure the user meant. Filing proposes a candidate: the pair applies ` +
+	`automatically once it has been heard in several different sentences, EXCEPT that a correct spelling of a term the glossary already knows ` +
+	`(a vetted form) can become active at once — so file only what you are sure of. The user can review it on the ` +
+	`Glossary page. The answer's result is filed (a new pair; its status may already be active in that exception), sighting (added to the existing pair; its ` +
 	`status comes back: candidate | active | rejected), conflict (the heard form already maps to another term, ` +
 	`named) or invalid (the pair was refused; reason says why).`
 
