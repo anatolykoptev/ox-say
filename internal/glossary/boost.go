@@ -106,5 +106,6 @@ const SpokenOnly = "@spoken-only"
 
 // wireSafe reports a form that survives the term-line format: one term per line, fields split on a tab. The
 // glossary's own validation keeps these characters out, but glossary.json is a file a person can edit, and a
-// tab or a newline in a meant form would start a new field or a new term in the decoder's list.
-func wireSafe(s string) bool { return s != SpokenOnly && !strings.ContainsAny(s, "\t\n\r") }
+// tab or a newline in a meant form would start a new field or a new term in the decoder's list. A NUL is not
+// a character of any form (validation never admits one) and has no escape in the term-line format.
+func wireSafe(s string) bool { return s != SpokenOnly && !strings.ContainsAny(s, "\t\n\r\x00") }

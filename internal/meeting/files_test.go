@@ -119,6 +119,22 @@ func TestEveryMeetingFileIsAccountedFor(t *testing.T) {
 // -> RED (the piece cache survives).
 func TestASweepTakesTheAudioAndTheWorkFilesAndKeepsTheRest(t *testing.T) {
 	f := newFixture(t)
+	s := seedSweepMeeting(t, f)
+	if n := f.r.SweepRetention(); n != 1 {
+		t.Fatalf("swept %d meetings, want 1", n)
+	}
+	assertSwept(t, s)
+}
+
+type sweepSeed struct {
+	dir   string
+	piece string
+	temps []string
+	kept  map[string]string
+}
+
+func seedSweepMeeting(t *testing.T, f *fixture) sweepSeed {
+	t.Helper()
 	id := expiredMeeting(t, f)
 	dir, _ := f.r.Store.Dir(id)
 	if err := os.MkdirAll(filepath.Join(dir, WorkDir), 0o700); err != nil {
@@ -163,38 +179,40 @@ func TestASweepTakesTheAudioAndTheWorkFilesAndKeepsTheRest(t *testing.T) {
 		kept[name] = "kept " + name
 		writeFile(t, path, kept[name])
 	}
-	if n := f.r.SweepRetention(); n != 1 {
-		t.Fatalf("swept %d meetings, want 1", n)
-	}
+	return sweepSeed{dir: dir, piece: piece, temps: temps, kept: kept}
+}
+
+func assertSwept(t *testing.T, s sweepSeed) {
+	t.Helper()
 	for _, name := range audioFiles {
-		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+		if _, err := os.Stat(filepath.Join(s.dir, name)); err == nil {
 			t.Errorf("%s survived the sweep", name)
 		}
 	}
 	for _, name := range append(slices.Clone(aecFiles), liveFiles...) {
-		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+		if _, err := os.Stat(filepath.Join(s.dir, name)); err == nil {
 			t.Errorf("%s survived the sweep", name)
 		}
 	}
 	for _, name := range workFiles {
-		if _, err := os.Stat(filepath.Join(dir, WorkDir, name)); err == nil {
+		if _, err := os.Stat(filepath.Join(s.dir, WorkDir, name)); err == nil {
 			t.Errorf("work/%s survived the sweep", name)
 		}
 	}
-	if _, err := os.Stat(piece); err == nil {
+	if _, err := os.Stat(s.piece); err == nil {
 		t.Errorf("the piece cache survived the sweep")
 	}
-	for _, p := range temps {
+	for _, p := range s.temps {
 		if _, err := os.Stat(p); err == nil {
 			t.Errorf("%s survived the sweep", p)
 		}
 	}
-	for name, want := range kept {
-		if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != want {
+	for name, want := range s.kept {
+		if got, err := os.ReadFile(filepath.Join(s.dir, name)); err != nil || string(got) != want {
 			t.Errorf("%s did not survive the sweep intact: %v", name, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(dir, ManifestFile)); err != nil {
+	if _, err := os.Stat(filepath.Join(s.dir, ManifestFile)); err != nil {
 		t.Errorf("the manifest is gone: %v", err)
 	}
 }
