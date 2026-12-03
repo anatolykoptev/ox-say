@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -439,13 +441,35 @@ func (d *Daemon) handleMeetingSettings(w http.ResponseWriter, _ *http.Request) {
 	d.writeLLMJSON(w, http.StatusOK, d.settingsAnswer())
 }
 
+// liveChoice carries a live_captions PUT: set is false when the key is absent (a PUT that changes nothing),
+// true when it is present — and val is nil when the value is JSON null, which clears the stored choice and
+// puts the Mac's default back in force. A plain *bool cannot tell an absent key from a null one.
+type liveChoice struct {
+	set bool
+	val *bool
+}
+
+func (c *liveChoice) UnmarshalJSON(b []byte) error {
+	c.set = true
+	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
+		c.val = nil
+		return nil
+	}
+	var v bool
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	c.val = &v
+	return nil
+}
+
 // meetingSettingsIn is the body of PUT /v1/meetings/settings. Pointers: an absent retention_days must not read as
 // 0, which is "never delete", and an absent live_captions must not read as "off".
 type meetingSettingsIn struct {
-	RetentionDays  *int      `json:"retention_days"`
-	LiveCaptions   *bool     `json:"live_captions"`
-	AEC            *string   `json:"meeting_aec"`
-	CodeVocabulary *[]string `json:"code_vocabulary"`
+	RetentionDays  *int       `json:"retention_days"`
+	LiveCaptions   liveChoice `json:"live_captions"`
+	AEC            *string    `json:"meeting_aec"`
+	CodeVocabulary *[]string  `json:"code_vocabulary"`
 	// NotesModelSources replaces the list; owner-only (it widens what the daemon reads).
 	NotesModelSources *[]string `json:"notes_model_sources"`
 	LLMEndpoint       *string   `json:"llm_endpoint"`
@@ -459,7 +483,7 @@ type meetingSettingsIn struct {
 }
 
 func (in *meetingSettingsIn) empty() bool {
-	return in.RetentionDays == nil && in.LiveCaptions == nil && in.AEC == nil && in.CodeVocabulary == nil &&
+	return in.RetentionDays == nil && !in.LiveCaptions.set && in.AEC == nil && in.CodeVocabulary == nil &&
 		in.NotesModelSources == nil &&
 		in.LLMEndpoint == nil && in.LLMEndpointCtx == nil && in.LLMEndpointMaxS == nil
 }
@@ -544,8 +568,8 @@ func (in *meetingSettingsIn) applyTo(cur meeting.Settings) meeting.Settings {
 	if in.RetentionDays != nil {
 		cur.RetentionDays = *in.RetentionDays
 	}
-	if in.LiveCaptions != nil {
-		cur.LiveCaptions = in.LiveCaptions
+	if in.LiveCaptions.set {
+		cur.LiveCaptions = in.LiveCaptions.val
 	}
 	if in.AEC != nil {
 		cur.AEC = *in.AEC

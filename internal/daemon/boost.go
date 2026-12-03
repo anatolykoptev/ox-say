@@ -109,8 +109,16 @@ func (d *Daemon) boostTermsFor(pairs []glossary.Pair) []string {
 	if len(pairs) == 0 {
 		return nil
 	}
-	var ck *wordlists.Checker
+	var ck wordChecker
 	failed := false
+	held := false
+	release := func() {
+		if held {
+			held = false
+			d.vetMu.Unlock()
+		}
+	}
+	defer release()
 	common := func(form string) bool {
 		d.tbVMu.Lock()
 		v, ok := d.tbVerdicts[form]
@@ -121,8 +129,19 @@ func (d *Daemon) boostTermsFor(pairs []glossary.Pair) []string {
 		if failed {
 			return true
 		}
+		if !held {
+			d.vetMu.Lock()
+			held = true
+			d.tbVMu.Lock()
+			v, ok = d.tbVerdicts[form]
+			d.tbVMu.Unlock()
+			if ok {
+				release()
+				return v
+			}
+		}
 		if ck == nil {
-			ck = wordlists.New()
+			ck = newWordChecker()
 		}
 		d.tbChecks.Add(1)
 		v = ck.Common(form)
@@ -145,6 +164,7 @@ func (d *Daemon) boostTermsFor(pairs []glossary.Pair) []string {
 	}
 	if ck != nil {
 		ck = nil
+		release()
 		go debug.FreeOSMemory()
 	}
 	return terms

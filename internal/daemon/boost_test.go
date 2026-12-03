@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -335,5 +337,63 @@ func TestUnboostedRetryReachesDaemonLog(t *testing.T) {
 	}
 	if strings.Contains(got, "OxSay") || strings.Contains(got, "оксей") {
 		t.Fatalf("a term reached the log: %q", got)
+	}
+}
+
+// sharedDictChecker is a counting fake for the dictionary seam that also signals when the first Common call
+// starts, so a test can hold a heardIsVetted in flight and watch the boost rebuild wait on the same lock.
+type sharedDictChecker struct {
+	entered     chan<- struct{}
+	once        *sync.Once
+	loads       *atomic.Int32
+	inFlight    *atomic.Int32
+	maxInFlight *atomic.Int32
+}
+
+func (c *sharedDictChecker) Common(string) bool {
+	c.loads.Add(1)
+	c.once.Do(func() { c.entered <- struct{}{} })
+	n := c.inFlight.Add(1)
+	for {
+		m := c.maxInFlight.Load()
+		if n <= m || c.maxInFlight.CompareAndSwap(m, n) {
+			break
+		}
+	}
+	time.Sleep(80 * time.Millisecond)
+	c.inFlight.Add(-1)
+	return false
+}
+
+func (c *sharedDictChecker) Err() error { return nil }
+
+// Mutation: boost.go boostTermsFor, delete the d.vetMu.Lock() line -> max in-flight 2 -> RED.
+func TestBoostRebuildAndFilingShareOneDictionaryAtATime(t *testing.T) {
+	d, _ := boostDaemon(t, map[string]string{})
+
+	entered := make(chan struct{}, 1)
+	var once sync.Once
+	var loads, inFlight, maxInFlight atomic.Int32
+	orig := newWordChecker
+	newWordChecker = func() wordChecker {
+		return &sharedDictChecker{entered: entered, once: &once, loads: &loads, inFlight: &inFlight, maxInFlight: &maxInFlight}
+	}
+	defer func() { newWordChecker = orig }()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.heardIsVetted("фильтрация")
+	}()
+	<-entered
+	approvedPair(t, d, "дэвин", "Devin")
+	d.invalidateGlossary()
+	d.refreshBoost()
+	<-done
+	if n := maxInFlight.Load(); n != 1 {
+		t.Fatalf("max in-flight = %d, want 1 (loads = %d)", n, loads.Load())
+	}
+	if n := loads.Load(); n < 2 {
+		t.Fatalf("loads = %d, want at least 2 (the derive went through the seam)", n)
 	}
 }
