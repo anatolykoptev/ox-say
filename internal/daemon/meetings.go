@@ -992,6 +992,9 @@ func (d *Daemon) notesAutomaticUpgradeTarget(res config.NotesResolution) *config
 	if !res.Installed || res.Entry.Engine != config.NotesEngineMLX || res.Entry.MinMemoryGB >= preferred.MinMemoryGB {
 		return nil
 	}
+	if !notesPackInstalled(d.Cfg) {
+		return nil
+	}
 	return preferred
 }
 
