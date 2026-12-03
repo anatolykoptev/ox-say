@@ -150,10 +150,7 @@ func (d *Daemon) boostTermsFor(pairs []glossary.Pair) []string {
 	return terms
 }
 
-// heardIsVetted reports whether a heard form filed by an agent may borrow the evidence of its meant form: a single
-// word that the dictionary does not know as an ordinary word («давайте» is one). A phrase is not looked up. It
-// shares the verdict memo with the boost list; the dictionary is parsed on the first form not judged before and
-// dropped right after. A dictionary that cannot load means "not vetted": no borrowing without the check.
+// wordChecker is the dictionary heardIsVetted asks; newWordChecker is the seam a test swaps for a counting fake.
 type wordChecker interface {
 	Common(string) bool
 	Err() error
@@ -161,6 +158,10 @@ type wordChecker interface {
 
 var newWordChecker = func() wordChecker { return wordlists.New() }
 
+// heardIsVetted reports whether a heard form filed by an agent may borrow the evidence of its meant form: a single
+// word that the dictionary does not know as an ordinary word («давайте» is one). A phrase is not looked up. It
+// shares the verdict memo with the boost list; the dictionary is parsed on the first form not judged before and
+// dropped right after. A dictionary that cannot load means "not vetted": no borrowing without the check.
 func (d *Daemon) heardIsVetted(heard string) bool {
 	form := strings.TrimSpace(heard)
 	if form == "" || len(strings.Fields(form)) != 1 {
