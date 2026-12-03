@@ -663,6 +663,55 @@ func TestAECOffRunLeavesNoAudioCopy(t *testing.T) {
 	}
 }
 
+// A run with the canceller not in use removes the published pair an earlier
+// run left behind: it is an extra copy of the owner's mic audio that nothing
+// reads any more.
+// Mutation: internal/meeting/aec.go aecStage, delete the `clearAECPublished(dir)` call -> RED
+// (the stale pair survives both runs).
+func TestAECOffRunRemovesAStalePublishedPair(t *testing.T) {
+	f := newFixture(t)
+	if err := f.r.Store.SetSettings(Settings{RetentionDays: DefaultRetention, AEC: AECOff}); err != nil {
+		t.Fatal(err)
+	}
+	id := f.start(t, 30, 30, 5000, false)
+	dir, _ := f.r.Store.Dir(id)
+	writeFile(t, filepath.Join(dir, MeAECPCM), "stale")
+	writeFile(t, filepath.Join(dir, AECJSON), "stale")
+	if err := f.r.Process(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range aecFiles {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			t.Errorf("%s survived the off-setting run", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, MePCM)); err != nil {
+		t.Errorf("me.pcm missing after the run: %v", err)
+	}
+
+	// A second meeting, on a run with no binary at all: the verdict is the
+	// missing-binary skip, and the stale pair goes too.
+	if err := f.r.Store.SetSettings(Settings{RetentionDays: DefaultRetention, AEC: AECOn}); err != nil {
+		t.Fatal(err)
+	}
+	f.r.AEC = nil
+	id2 := f.start(t, 30, 30, 5000, false)
+	dir2, _ := f.r.Store.Dir(id2)
+	writeFile(t, filepath.Join(dir2, MeAECPCM), "stale")
+	writeFile(t, filepath.Join(dir2, AECJSON), "stale")
+	if err := f.r.Process(context.Background(), id2); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range aecFiles {
+		if _, err := os.Stat(filepath.Join(dir2, name)); err == nil {
+			t.Errorf("%s survived the missing-binary run", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir2, MePCM)); err != nil {
+		t.Errorf("me.pcm missing after the run: %v", err)
+	}
+}
+
 // The published aec output leaves the backup the way the recorded channels and work/ do: retention deletes
 // it on a schedule and Time Machine must not keep a copy.
 // Mutation: internal/meeting/aec.go publishAEC, delete the `excludeBackup(out)` call -> RED (the published
