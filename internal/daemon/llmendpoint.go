@@ -62,11 +62,6 @@ const (
 	// this key must survive child restarts and daemon restarts unchanged
 	// until the user regenerates it.
 	llmEndpointKeyFile = "llm-endpoint.key"
-	// llmMaxBodyBytes caps one chat-completions request body. Agent prompts
-	// are large; 64 MiB keeps a misbehaving client from filling memory while
-	// passing anything a coding agent sends. With llmMaxWaiters+1 requests
-	// admitted at once the bodies in memory stay under 3 x 64 MiB.
-	llmMaxBodyBytes = 64 << 20
 	// llmEndpointPath is the URL path both endpoint routes share.
 	llmEndpointPath = "/v1/chat/completions"
 	// llmMaxWaiters is how many requests may queue behind the one running.
@@ -77,6 +72,12 @@ const (
 )
 
 var (
+	// llmMaxBodyBytes caps one chat-completions request body. Agent prompts
+	// are large; 64 MiB keeps a misbehaving client from filling memory while
+	// passing anything a coding agent sends. With llmMaxWaiters+1 requests
+	// admitted at once the bodies in memory stay under 3 x 64 MiB. A var so
+	// tests can shrink it.
+	llmMaxBodyBytes int64 = 64 << 20
 	// llmWaitBudget is the one deadline over the whole admission of an
 	// endpoint request: the dictation yield, the own-model trial's hold, the
 	// notes engine's residency turn, the stale-child recycle and the slot
@@ -304,6 +305,11 @@ func (d *Daemon) handleLLMChat(w http.ResponseWriter, r *http.Request) {
 	defer leave()
 	body, err := d.llmReadBody(w, r)
 	if err != nil {
+		var tooBig *bodyTooLargeError
+		if errors.As(err, &tooBig) {
+			writeErr(w, http.StatusRequestEntityTooLarge, err.Error())
+			return
+		}
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}

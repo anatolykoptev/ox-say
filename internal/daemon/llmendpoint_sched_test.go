@@ -413,6 +413,48 @@ func TestLLMEndpointNonSSEStreamCutAbortsConnection(t *testing.T) {
 	}
 }
 
+// Mutation: llmendpoint.go llmProxy, delete the `d.writeStreamCut(w, uctx)` call -> the client sees a clean short body -> this test fails.
+func TestLLMEndpointProxyAbortsAJSONAnswerCutByTheUpstream(t *testing.T) {
+	d, _, _ := llmEndpointFixture(t, nil)
+	if err := os.MkdirAll(d.Cfg.RunDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d.Cfg.RunDir(), notesKeyFile), []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", "1000")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"choices":[`))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		_ = conn.Close()
+	}))
+	defer upstream.Close()
+	front := httptest.NewServer(mcpserver.Recovery(slog.New(slog.NewTextHandler(io.Discard, nil)))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d.llmProxy(w, r, upstream.URL, []byte(`{"model":"notes"}`))
+	})))
+	defer front.Close()
+	resp, err := http.Post(front.URL, "application/json", nil)
+	if err != nil {
+		t.Fatalf("the client could not reach the endpoint: %v", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err == nil {
+		t.Fatal("the client saw a clean response from a JSON answer cut by the upstream")
+	}
+	if !bytes.HasPrefix(raw, []byte(`{"choices":[`)) {
+		t.Fatalf("the prefix %q did not reach the client: %q", `{"choices":[`, raw)
+	}
+}
+
 type failingReader struct{}
 
 func (failingReader) Read([]byte) (int, error) { return 0, errors.New("upstream reset") }

@@ -441,3 +441,29 @@ func TestLLMEndpointForwardsAnEmptyWarning(t *testing.T) {
 		t.Fatalf("Warning through the proxy = %q (present %v), want one empty value", got, ok)
 	}
 }
+
+// A body over the cap is 413, not 400: the endpoint must not confuse a
+// too-large body with a read error, and the refusal must happen before any
+// child is started. Mutation: llmendpoint.go handleLLMChat, delete the
+// `errors.As(err, &tooBig)` branch -> the status is 400 -> RED.
+func TestLLMEndpointOversizeBodyIs413(t *testing.T) {
+	d, mux, _ := llmEndpointFixture(t, nil)
+	llmPutSettings(t, d, mux, `{"llm_endpoint":"on"}`)
+	old := llmMaxBodyBytes
+	llmMaxBodyBytes = 1024
+	defer func() { llmMaxBodyBytes = old }()
+	body := `{"model":"notes","messages":[{"role":"user","content":"` + strings.Repeat("x", 2000) + `"}]}`
+	if len(body) <= 1024 {
+		t.Fatalf("test body is %d bytes, want over the 1024 limit", len(body))
+	}
+	rec := llmReq(mux, http.MethodPost, "/v1/chat/completions", d.currentLLMKey(), body)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversize body -> %d %s, want 413", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), "body exceeds 1024 bytes") {
+		t.Fatalf("body text = %q, want it to contain %q", rec.Body.String(), "body exceeds 1024 bytes")
+	}
+	if rec.Header().Get("Retry-After") != "" {
+		t.Fatalf("a 413 carries no Retry-After: %q", rec.Header().Get("Retry-After"))
+	}
+}
