@@ -138,7 +138,7 @@ func TestDropEchoWorksOnWords(t *testing.T) {
 		{
 			// Russian backchannel one edit from a far-side word, >= 4 letters.
 			name:        "backchannel near a far-side near-spelled word, ru",
-			them:        spaced(10, 0.4, "давайте тогда отправим ладон"),
+			them:        spaced(10, 0.4, "давайте тогда отправим ладны"),
 			me:          cat(spaced(10.2, 0.4, "давайте тогда отправим"), []stt.Word{{W: "ладно", S: 11.3, E: 11.5, P: 0.9}}),
 			wantMe:      []string{"ладно"},
 			wantChanged: 1,
