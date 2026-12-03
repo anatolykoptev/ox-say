@@ -585,25 +585,42 @@ func applySegments(segs []stt.Segment, cs, pcs []compiled) []stt.Segment {
 	toks := make([][]token, len(segs))
 	var flat []token
 	var parts [][]segTok
+	var pending strings.Builder
+	var pendingParts []segTok
+	flushPending := func() {
+		if pending.Len() == 0 {
+			return
+		}
+		flat = append(flat, token{s: pending.String(), word: false})
+		parts = append(parts, pendingParts)
+		pendingParts = nil
+		pending.Reset()
+	}
 	for k, s := range segs {
 		toks[k] = tokenize(s.Text)
 		for j, t := range toks[k] {
-			if len(flat) > 0 {
-				last := len(flat) - 1
-				switch {
-				case flat[last].word && t.word:
-					flat = append(flat, token{s: " ", word: false})
-					parts = append(parts, nil)
-				case !flat[last].word && !t.word:
-					flat[last].s += t.s
-					parts[last] = append(parts[last], segTok{seg: k, tok: j})
-					continue
+			if !t.word && (pending.Len() > 0 || (len(flat) > 0 && !flat[len(flat)-1].word)) {
+				if pending.Len() == 0 {
+					last := len(flat) - 1
+					pending.WriteString(flat[last].s)
+					pendingParts = parts[last]
+					flat = flat[:last]
+					parts = parts[:last]
 				}
+				pending.WriteString(t.s)
+				pendingParts = append(pendingParts, segTok{seg: k, tok: j})
+				continue
+			}
+			flushPending()
+			if len(flat) > 0 && flat[len(flat)-1].word && t.word {
+				flat = append(flat, token{s: " ", word: false})
+				parts = append(parts, nil)
 			}
 			flat = append(flat, t)
 			parts = append(parts, []segTok{{seg: k, tok: j}})
 		}
 	}
+	flushPending()
 	e := segEdits{
 		covered: make([][]bool, len(segs)),
 		insert:  make([][]string, len(segs)),
