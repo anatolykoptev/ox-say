@@ -588,6 +588,34 @@ func (d *Daemon) llmProxy(w http.ResponseWriter, r *http.Request, base string, b
 	w.WriteHeader(resp.StatusCode)
 	upErr, downErr := streamLLM(w, resp.Body)
 	d.logLLMStream(r, uctx, upErr, downErr)
+	if upErr != nil && downErr == nil && r.Context().Err() == nil {
+		d.writeStreamCut(w, uctx)
+	}
+}
+
+// writeStreamCut ends a stream that was cut by the cap or by the upstream:
+// an SSE body gets one final error event and [DONE] (never a silent EOF),
+// anything else aborts the connection so the client sees a transport error.
+func (d *Daemon) writeStreamCut(w http.ResponseWriter, uctx context.Context) {
+	msg := "upstream failed"
+	if errors.Is(uctx.Err(), context.DeadlineExceeded) {
+		msg = "cap reached"
+	}
+	ct := w.Header().Get("Content-Type")
+	if strings.HasPrefix(ct, "text/event-stream") {
+		payload, err := json.Marshal(map[string]any{"error": map[string]string{"message": msg, "type": "stream_cut"}})
+		if err != nil {
+			d.log.Warn("llm endpoint: could not encode the stream-cut event", slog.Any("error", err))
+			return
+		}
+		fmt.Fprintf(w, "data: %s\n\n", payload)
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		if rc := http.NewResponseController(w); rc != nil {
+			_ = rc.Flush()
+		}
+		return
+	}
+	panic(http.ErrAbortHandler)
 }
 
 // llmServedModel rewrites the request's model to the id the running child knows its model by. Clients name the

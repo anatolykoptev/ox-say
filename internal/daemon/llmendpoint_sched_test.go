@@ -274,9 +274,10 @@ func TestLLMEndpointSlowReaderReleasesTheSlot(t *testing.T) {
 }
 
 // One request runs at most llm_endpoint_max_s: an endless stream is ended
-// cleanly (the client sees EOF, not an error), the upstream is cancelled and
-// the slot is free again.
-func TestLLMEndpointMaxDurationEndsAStreamCleanly(t *testing.T) {
+// with a final SSE error event and [DONE] (never a silent EOF), the upstream
+// is cancelled and the slot is free again.
+// Mutation: llmendpoint.go llmProxy, delete the error-event write -> the max-duration test fails.
+func TestLLMEndpointMaxDurationEndsAStreamWithErrorEvent(t *testing.T) {
 	t.Setenv("OXSAY_FAKE_LLM_ENDLESS", "1")
 	t.Setenv("OXSAY_FAKE_LLM_CHUNK_MS", "50")
 	reqlog := filepath.Join(t.TempDir(), "req.log")
@@ -312,6 +313,9 @@ func TestLLMEndpointMaxDurationEndsAStreamCleanly(t *testing.T) {
 	}
 	if !bytes.Contains(raw, []byte(`"more `)) {
 		t.Fatalf("no chunk arrived before the cap: %q", raw)
+	}
+	if !bytes.Contains(raw, []byte(`"stream_cut"`)) || !bytes.Contains(raw, []byte("data: [DONE]")) {
+		t.Fatalf("the stream did not end with the error event and [DONE]: %q", raw)
 	}
 	waitUntil(t, 5*time.Second, "the slot to be free", func() bool { return !slotBusy(d.notesReqSlot) })
 	waitUntil(t, 5*time.Second, "the upstream to be cancelled", func() bool {
@@ -351,6 +355,27 @@ func TestLLMEndpointLogsStreamFailures(t *testing.T) {
 	d.writeLLMJSON(rec, http.StatusOK, map[string]any{"bad": make(chan int)})
 	if rec.Code != http.StatusInternalServerError || !strings.Contains(buf.String(), "could not be encoded") {
 		t.Fatalf("encode failure: %d, log %q", rec.Code, buf.String())
+	}
+}
+
+// A non-SSE body cut mid-way is aborted (transport error, never a short body):
+// the handler panics with http.ErrAbortHandler after the error is logged.
+func TestLLMEndpointNonSSEStreamCutAbortsConnection(t *testing.T) {
+	d, _, _ := llmEndpointFixture(t, nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"choices":[`))
+		d.writeStreamCut(w, r.Context())
+	}))
+	defer srv.Close()
+	resp, err := http.Post(srv.URL, "application/json", nil)
+	if err == nil {
+		_, err = io.ReadAll(resp.Body)
+		resp.Body.Close()
+	}
+	if err == nil {
+		t.Fatal("the client saw a clean response from a cut non-SSE body")
 	}
 }
 
