@@ -153,3 +153,15 @@ func TestMCPServerInstructionsPointAtGlossaryAdd(t *testing.T) {
 		}
 	}
 }
+
+// Mutation: glossary_mcp.go or mcp.go, restore "only proposes a candidate" -> this test fails.
+func TestGlossaryAddTextsAdmitInstantActivation(t *testing.T) {
+	for _, text := range []string{glossaryAddDescription, MCPInstructions} {
+		if !strings.Contains(text, "already knows") {
+			t.Fatalf("text missing key phrase: %q", text)
+		}
+		if strings.Contains(text, "only proposes") {
+			t.Fatalf("text still claims filing only proposes: %q", text)
+		}
+	}
+}

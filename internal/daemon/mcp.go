@@ -14,8 +14,9 @@ import (
 const MCPInstructions = `The user's messages are often dictated by voice through this server, whose recognizer ` +
 	`mishears names and terms. When a word in a dictated message is clearly a misrecognition of a term you are ` +
 	`confident about — a product, project, person, company or code name — file it with glossary_add: the garbled ` +
-	`form as heard, the intended spelling, and the sentence that contains it. Filing only proposes a candidate ` +
-	`(the pair applies after a few sightings in different sentences) and never stores the sentence itself. ` +
+	`form as heard, the intended spelling, and the sentence that contains it. Filing proposes a candidate ` +
+	`(the pair applies after a few sightings in different sentences), EXCEPT that a correct spelling of a term the glossary already knows ` +
+	`(a vetted form) can become active at once — so file only what you are sure of. It never stores the sentence itself. ` +
 	`To follow a call as it happens, poll meeting_live with after set to the previous answer's next: it is a preview, ` +
 	`and the final transcript from meeting_get replaces it once the recording ends. When the answer says recording is false, ` +
 	`or that captions are off, do not poll again.`
