@@ -8,15 +8,11 @@ import (
 	"github.com/anatolykoptev/ox-say/internal/stt"
 )
 
-// diar builds a Diarization whose clusters hold the given seconds of speech;
-// each cluster's embedding is a unit vector along its own axis, so cosine
-// similarity is 1 to itself and 0 to the others.
+// diar builds a Diarization whose clusters hold the given seconds of speech.
 func diar(speech ...float64) *Diarization {
 	d := &Diarization{Version: DiarizationVersion}
 	for i, s := range speech {
-		e := make([]float32, len(speech))
-		e[i] = 1
-		d.Speakers = append(d.Speakers, DiarSpeaker{ID: i, SpeechS: s, Embedding: e})
+		d.Speakers = append(d.Speakers, DiarSpeaker{ID: i, SpeechS: s})
 	}
 	return d
 }
@@ -152,38 +148,18 @@ func TestDecideKeepsEveryClusterOfALongMeeting(t *testing.T) {
 	}
 }
 
-// A cluster too small to be a person joins the voice whose centroid is nearest.
-func TestMinorClustersJoinTheNearestVoice(t *testing.T) {
-	d := diar(300, 200, 150, 5)
-	d.Speakers[3].Embedding = []float32{0.1, 0.9, 0, 0} // closest to cluster 1
-	p := Decide(d)
-	if p.Mode != VoicesAuto || p.Group[3] != p.Group[1] {
-		t.Fatalf("plan = %+v", p)
-	}
-}
-
-// The join when the engine emits no embeddings (Nemotron writes `embedding:
-// []`): a minor cluster goes to the substantial cluster nearest it in time —
-// the smallest sum, over the minor's segments, of each segment's gap to that
-// cluster's nearest segment — not to group 0, where cosine(∅, ·) = 0 used to
-// land every one of them.
+// A minor cluster joins the substantial cluster nearest it in time — the
+// smallest sum, over the minor's segments, of each segment's gap to that
+// cluster's nearest segment — not to group 0.
 // Mutations in internal/meeting/diarize.go:
-//   - the join loop always using cosine -> RED (every minor lands on group 0)
 //   - nearestInTime's `sum < bestSum` to `<=` -> RED (the tie case)
 //   - the sum to a minimum over the segments -> RED ("the sum, not the nearest")
-//   - the all-embeddings check to the minor's alone -> RED ("partial")
-func TestMinorClustersJoinByTimeWithoutEmbeddings(t *testing.T) {
-	noEmb := func(d *Diarization) *Diarization {
-		for i := range d.Speakers {
-			d.Speakers[i].Embedding = nil
-		}
-		return d
-	}
+func TestMinorClustersJoinByTime(t *testing.T) {
 	group := func(d *Diarization, minor int) int { return Decide(d).Group[minor] }
 
-	// Three substantial clusters, no embeddings: the minor sits next to
-	// cluster 2's segments, so it joins that voice.
-	d := noEmb(diar(300, 200, 150, 20))
+	// Three substantial clusters: the minor sits next to cluster 2's segments,
+	// so it joins that voice.
+	d := diar(300, 200, 150, 20)
 	d.Segments = []DiarSegment{seg(0, 10, 0), seg(20, 30, 1), seg(40, 50, 2), seg(51, 53, 3)}
 	if g := group(d, 3); g != 2 {
 		t.Errorf("a minor cluster beside cluster 2 joined group %d, want 2", g)
@@ -193,36 +169,32 @@ func TestMinorClustersJoinByTimeWithoutEmbeddings(t *testing.T) {
 	// per-segment vote: cluster 0 touches the minor's long first segment and
 	// sits 40 s from its second, cluster 1 is a few seconds from both — either
 	// other rule picks cluster 0, the sum picks cluster 1.
-	d = noEmb(diar(300, 200, 5))
+	d = diar(300, 200, 5)
 	d.Segments = []DiarSegment{seg(0, 10, 0), seg(10, 20, 2), seg(23, 30, 1), seg(40, 45, 1), seg(50, 52, 2)}
 	if g := group(d, 2); g != 1 {
 		t.Errorf("the summed gap should beat the nearest segment and the vote: joined group %d, want 1", g)
 	}
 
-	// Partial embeddings — one substantial cluster has none: cosine cannot
-	// compare it, so time decides. The minor's embedding is cluster 0's own,
-	// and it still joins cluster 1, whose segment it sits beside.
+	// The minor's cluster is beside cluster 1's segment and joins it.
 	d = diar(300, 200, 5)
-	d.Speakers[1].Embedding = nil
-	d.Speakers[2].Embedding = d.Speakers[0].Embedding
 	d.Segments = []DiarSegment{seg(0, 10, 0), seg(50, 60, 1), seg(61, 63, 2)}
 	if g := group(d, 2); g != 1 {
-		t.Errorf("with a substantial cluster embeddingless the join is by time: got group %d, want 1", g)
+		t.Errorf("a minor beside cluster 1 joins it: got group %d, want 1", g)
 	}
 
 	// A tie goes to the earlier entry of big; a substantial cluster with no
 	// segments can never win; a minor cluster with no segments takes big[0].
-	d = noEmb(diar(300, 200, 5))
+	d = diar(300, 200, 5)
 	d.Segments = []DiarSegment{seg(0, 5, 0), seg(10, 20, 2), seg(25, 30, 1)}
 	if g := group(d, 2); g != 0 {
 		t.Errorf("equal gaps should join the earlier substantial cluster: got group %d, want 0", g)
 	}
-	d = noEmb(diar(300, 200, 5))
+	d = diar(300, 200, 5)
 	d.Segments = []DiarSegment{seg(50, 60, 1), seg(61, 63, 2)}
 	if g := group(d, 2); g != 1 {
 		t.Errorf("a substantial cluster with no segments cannot win: got group %d, want 1", g)
 	}
-	d = noEmb(diar(300, 200, 5))
+	d = diar(300, 200, 5)
 	d.Segments = []DiarSegment{seg(0, 10, 0), seg(20, 30, 1)}
 	if g := group(d, 2); g != 0 {
 		t.Errorf("a minor cluster with no segments joins the first substantial one: got group %d, want 0", g)
@@ -373,5 +345,26 @@ func TestAWordOverlappingTwoVoicesEquallyTakesTheLowerGroup(t *testing.T) {
 		if got := voiceOfWord(stt.Word{W: "x", S: 0.5, E: 1.5}, d, p); got != p.Group[0] {
 			t.Fatalf("a tie went to group %d, want %d", got, p.Group[0])
 		}
+	}
+}
+
+// Mutation: diarize.go Decide, join by something other than nearestInTime (e.g. always group 0) -> this test fails.
+func TestDecideIgnoresEmbeddingsAndJoinsByTime(t *testing.T) {
+	raw := `{"version":1,"duration_s":70,"speakers":[
+		{"id":0,"speech_s":300,"embedding":[1,0,0]},
+		{"id":1,"speech_s":200,"embedding":[0,1,0]},
+		{"id":2,"speech_s":5,"embedding":[1,0,0]}
+	],"segments":[
+		{"s":0,"e":10,"spk":0},
+		{"s":50,"e":60,"spk":1},
+		{"s":61,"e":63,"spk":2}
+	]}`
+	d, err := ParseDiarization([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Decide(d)
+	if p.Mode != VoicesOffer || p.Group[2] != p.Group[1] {
+		t.Errorf("plan = %+v, want the embeddingless-looking minor to join group 1 by time", p)
 	}
 }

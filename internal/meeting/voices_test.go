@@ -27,18 +27,19 @@ type diarFake struct {
 	pcm   string // the file the last run was asked about
 }
 
-// voiceprint is a value only a fake embedding holds: if it shows up in a file, an embedding was written there.
-const voiceprint = "0.31415927"
+// answerSentinel is a value only the fake daemon's answer file holds: if it shows up in a file after the run,
+// the answer file was not removed.
+const answerSentinel = "0.31415927"
 
 func (d *diarFake) run(ctx context.Context, pcm string) ([]byte, error) {
 	d.calls.Add(1)
 	d.pcm = pcm
-	// the daemon's side of the contract: the answer, voiceprints in it, is a file in work/ for the length of the call
+	// the daemon's side of the contract: the answer is a file in work/ for the length of the call
 	work := filepath.Join(filepath.Dir(pcm), WorkDir)
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(work, DiarizationJSON), []byte(`{"embedding":[`+voiceprint+`]}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(work, DiarizationJSON), []byte(`{"answer":"`+answerSentinel+`"}`), 0o600); err != nil {
 		return nil, err
 	}
 	if d.hold != nil {
@@ -52,9 +53,8 @@ func (d *diarFake) run(ctx context.Context, pcm string) ([]byte, error) {
 	if d.raw != nil {
 		return d.raw, nil
 	}
-	vp := []float32{0.31415927, 0.5, 0.25}
 	out := Diarization{Version: DiarizationVersion, DurationS: 30,
-		Speakers: []DiarSpeaker{{ID: 0, SpeechS: 100, Embedding: vp}, {ID: 1, SpeechS: 100, Embedding: vp}, {ID: 2, SpeechS: 100, Embedding: vp}},
+		Speakers: []DiarSpeaker{{ID: 0, SpeechS: 100}, {ID: 1, SpeechS: 100}, {ID: 2, SpeechS: 100}},
 		Segments: []DiarSegment{{S: 0.9, E: 6.4, Spk: 0}, {S: 6.4, E: 11.8, Spk: 1}, {S: 11.8, E: 17, Spk: 2}}}
 	if d.two {
 		out.Speakers = out.Speakers[:2]
@@ -382,8 +382,8 @@ func TestSpeakersCannotBeEditedWhileTheMeetingIsBeingProcessed(t *testing.T) {
 	}
 }
 
-// M4: the speakers' embeddings are voiceprints of people who never agreed to one. After a meeting is processed no
-// file in its directory holds one.
+// M4: the diarizer's answer is read once and gone. After a meeting is processed no
+// file in its directory holds it.
 // Mutation: internal/meeting/voices.go, after `d, err = ParseDiarization(raw)` add
 // `_ = os.WriteFile(filepath.Join(dir, DiarizationJSON), raw, 0o600)` -> RED.
 func TestNoVoiceprintReachesTheMeetingDirectory(t *testing.T) {
@@ -404,8 +404,8 @@ func TestNoVoiceprintReachesTheMeetingDirectory(t *testing.T) {
 		if rerr != nil {
 			return rerr
 		}
-		if strings.Contains(string(b), voiceprint) {
-			t.Errorf("%s holds an embedding", path)
+		if strings.Contains(string(b), answerSentinel) {
+			t.Errorf("%s holds the answer", path)
 		}
 		return nil
 	})
@@ -414,7 +414,7 @@ func TestNoVoiceprintReachesTheMeetingDirectory(t *testing.T) {
 	}
 }
 
-// What a crash can leave behind, a voiceprint in work/, goes with the audio when retention runs; the transcript
+// What a crash can leave behind, the answer in work/, goes with the audio when retention runs; the transcript
 // keeps its voices, so the names and the split keep working.
 // Mutation: internal/meeting/retention.go deleteAudio, delete the `os.RemoveAll(filepath.Join(dir, WorkDir))` call -> RED.
 func TestRetentionDeletesAStrayVoiceprintWithTheAudio(t *testing.T) {
@@ -428,7 +428,7 @@ func TestRetentionDeletesAStrayVoiceprintWithTheAudio(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(stray), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(stray, []byte(`{"embedding":[`+voiceprint+`]}`), 0o600); err != nil {
+	if err := os.WriteFile(stray, []byte(`{"answer":"`+answerSentinel+`"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	f.now = f.now.Add(40 * 24 * time.Hour)
@@ -448,16 +448,16 @@ func TestRetentionDeletesAStrayVoiceprintWithTheAudio(t *testing.T) {
 	}
 }
 
-func voiceprintLeft(dir string) bool {
+func answerLeft(dir string) bool {
 	_, err := os.Stat(filepath.Join(dir, WorkDir, DiarizationJSON))
 	return err == nil
 }
 
-// The diarizer's answer file holds voiceprints; it is removed the moment the answer has been read, whatever
+// The diarizer's answer file is removed the moment the answer has been read, whatever
 // became of the run: read and used, an error, an unreadable answer, a refusal, a daemon shutdown, a run a later
 // Finish superseded. (Runs that finish the transcript also remove work/ whole; the cases that do not are the ones
 // that matter, and voices() is called directly so the rest are measured at the point of the removal.)
-// Mutation: internal/meeting/voices.go, delete the `defer r.dropVoiceprints(dir)` line -> RED (every case).
+// Mutation: internal/meeting/voices.go, delete the `defer r.dropDiarizationFile(dir)` line -> RED (every case).
 func TestTheVoiceprintFileIsGoneWhenTheRunEnds(t *testing.T) {
 	ws := words(1, strings.Repeat("alpha bravo charlie delta echo foxtrot golf hotel ", 5))
 	for name, d := range map[string]*diarFake{
@@ -478,7 +478,7 @@ func TestTheVoiceprintFileIsGoneWhenTheRunEnds(t *testing.T) {
 		if d.calls.Load() != 1 {
 			t.Fatalf("%s: the diarizer ran %d times", name, d.calls.Load())
 		}
-		if voiceprintLeft(dir) {
+		if answerLeft(dir) {
 			t.Errorf("%s: work/%s is still there after the run", name, DiarizationJSON)
 		}
 	}
@@ -491,7 +491,7 @@ func TestTheVoiceprintFileIsGoneWhenTheRunEnds(t *testing.T) {
 	if err := f.r.Process(ctx, id); err == nil {
 		t.Fatal("Process returned nil after the shutdown")
 	}
-	if voiceprintLeft(dir) {
+	if answerLeft(dir) {
 		t.Errorf("shutdown: work/%s is still there", DiarizationJSON)
 	}
 	// a run a later Finish superseded: the meeting is queued again while the diarizer works
@@ -510,7 +510,7 @@ func TestTheVoiceprintFileIsGoneWhenTheRunEnds(t *testing.T) {
 	if st := f2.load(t, id2).Status; st != StatusQueued {
 		t.Fatalf("the superseded run moved the meeting to %s", st)
 	}
-	if voiceprintLeft(dir2) {
+	if answerLeft(dir2) {
 		t.Errorf("superseded: work/%s is still there", DiarizationJSON)
 	}
 }

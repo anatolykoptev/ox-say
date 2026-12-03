@@ -25,8 +25,8 @@ type voiceResult struct {
 // voices tells the far side's speakers apart. It never fails the meeting: a Mac that cannot run the diarizer
 // (Deps.DiarizeReady) leaves one far-side label and WarnDiarUnavailable; a diarizer that breaks leaves it and
 // WarnNoDiarization; both carry a reason code. Only a daemon shutdown (ctx) is an error, so the meeting resumes.
-// The embeddings in ox-diar's answer are used here and dropped: nothing of them reaches the meeting directory
-// outside work/, where the daemon wrote them for the length of the call.
+// The answer is read here and dropped: nothing of it reaches the meeting directory
+// outside work/, where the daemon wrote it for the length of the call.
 func (r *Runner) voices(ctx context.Context, dir string, words []stt.Word, sl *stageLog) (voiceResult, error) {
 	if r.Diarize == nil || len(words) < minDiarWords {
 		reason := "too_few_words"
@@ -51,9 +51,9 @@ func (r *Runner) voices(ctx context.Context, dir string, words []stt.Word, sl *s
 		return voiceResult{}, err
 	}
 	raw, err := r.Diarize(ctx, filepath.Join(dir, ThemPCM))
-	// The daemon wrote the answer, voiceprints included, into work/ for this call: it goes the moment it has been
+	// The daemon wrote the answer into work/ for this call: it goes the moment it has been
 	// read, on every way out (a failure, a shutdown, a run that a later Finish supersedes), not with the work dir.
-	defer r.dropVoiceprints(dir)
+	defer r.dropDiarizationFile(dir)
 	if ctx.Err() != nil {
 		done(stageFailed, errClass(ctx.Err()))
 		return voiceResult{}, ctx.Err()
@@ -118,8 +118,8 @@ func dropVoiceState(dir string) error {
 	return SaveSpeakers(dir, keep)
 }
 
-// dropVoiceprints removes the diarizer's answer file from work/. A file that is already gone is the usual case.
-func (r *Runner) dropVoiceprints(dir string) {
+// dropDiarizationFile removes the diarizer's answer file from work/. A file that is already gone is the usual case.
+func (r *Runner) dropDiarizationFile(dir string) {
 	if err := os.Remove(filepath.Join(dir, WorkDir, DiarizationJSON)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		r.Log.Warn("meeting: cannot remove the diarizer's answer", slog.Any("error", err))
 	}

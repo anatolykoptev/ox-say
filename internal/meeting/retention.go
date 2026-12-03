@@ -268,7 +268,7 @@ func transcriptReadable(dir string) bool {
 
 // What a meeting directory can hold, by what becomes of it when the audio goes. Every file-name constant of this
 // package is on exactly one of these lists (or is rootFiles' settings file); TestEveryMeetingFileIsAccountedFor
-// reads the constants from the source, so a file added without deciding is a red test, not a voiceprint that
+// reads the constants from the source, so a file added without deciding is a red test, not an answer that
 // outlives the retention period.
 var (
 	// audioFiles are moved out one by one, the far side's first (retiredNames).
