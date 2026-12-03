@@ -313,6 +313,13 @@ func (r *Runner) aecStage(ctx context.Context, id, dir string, sl *stageLog) (fi
 	case v.warn != "":
 		warns = []string{v.warn}
 	}
+	if !v.useAEC {
+		// The published pair is only ever blessed by the run that used it:
+		// a run that does not use the canceller's output removes the stale one.
+		if cerr := clearAECPublished(dir); cerr != nil {
+			r.Log.Warn("meeting: cannot remove the stale echo-cancelled pair", slog.String("id", id), slog.Any("error", cerr))
+		}
+	}
 	if v.useAEC {
 		return MeAECPCM, warns, nil
 	}
