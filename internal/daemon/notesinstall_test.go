@@ -436,6 +436,154 @@ func TestNotesInstallMovesALegacyGGUFInstallToTheMLXDefault(t *testing.T) {
 	}
 }
 
+// tieredMLXInstallScript records every run in <logDir>/runs and its last argv in <logDir>/argv, then completes the
+// model directory named by --notes-dir with the weights size the catalog manifest handed to the fetch script.
+func tieredMLXInstallScript(logDir string) string {
+	return "#!/bin/sh\n" +
+		"echo run >> '" + logDir + "/runs'\n" +
+		"printf '%s\\n' \"$@\" > '" + logDir + "/argv'\n" +
+		"dir=\"$2\"\n" +
+		"wbytes=\n" +
+		"for spec in \"$@\"; do case \"$spec\" in model.safetensors:*:*) wbytes=${spec##*:} ;; esac; done\n" +
+		"for a in \"$@\"; do dest=$a; done\n" +
+		"mkdir -p \"$dest/$dir\"\n" +
+		"head -c \"$wbytes\" /dev/zero > \"$dest/$dir/model.safetensors\"\n" +
+		"printf '%s' '{\"model_type\":\"qwen3_5\"}' > \"$dest/$dir/config.json\"\n"
+}
+
+func (m *mlxInstall) fetchRuns(t *testing.T) int {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(m.logDir, "runs"))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.TrimSpace(string(raw))
+	if text == "" {
+		return 0
+	}
+	return len(strings.Split(text, "\n"))
+}
+
+// startTieredDiskFallbackInstall is the post-install state of #722: the tiered MLX standard row did not fit the disk,
+// so the automatic install fetched the compact row instead. The compact row is complete and serving.
+func startTieredDiskFallbackInstall(t *testing.T) *mlxInstall {
+	t.Helper()
+	m := startMLXInstall(t, nil)
+	m.placePack(t)
+	// The two test rows otherwise share one memory floor and one tiny size. Make them the shape of the real tiers: the
+	// standard row is the 32 GB row and is larger than the compact one, but still small enough for the fake fetch to write.
+	config.NotesCatalog[0].MinMemoryGB = 32
+	config.NotesCatalog[0].Files[0].Bytes = 1 << 20
+	if err := os.WriteFile(filepath.Join(m.d.Cfg.Home, fetchModelsScript), []byte(tieredMLXInstallScript(m.logDir)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	standardNeed := config.NotesCatalog[0].TotalBytes() + notesDiskMargin
+	compactNeed := config.NotesCatalog[1].TotalBytes() + notesDiskMargin
+	if compactNeed >= standardNeed {
+		t.Fatalf("test arithmetic: compact need %d must be under standard need %d", compactNeed, standardNeed)
+	}
+	withFreeBytes(t, func(string) (int64, error) { return compactNeed, nil })
+	if err := m.d.InstallNotesModel(""); err != nil {
+		t.Fatalf("the initial compact install: %v", err)
+	}
+	m.waitDone(t)
+	if got := m.fetchRuns(t); got != 1 {
+		t.Fatalf("setup: the fetch ran %d times, want once", got)
+	}
+	if got := m.argv(t); len(got) < 2 || got[0] != "--notes-dir" || got[1] != "mlx-b-dir" {
+		t.Fatalf("setup: fetch argv %q, want the compact row on the disk fallback", got)
+	}
+	if res := m.d.notesResolve(); res.ID != "mlx-b" || !res.Installed || res.Source != config.NotesSourceAutomatic {
+		t.Fatalf("setup: resolution = %s installed %v source %q, want the installed automatic compact row", res.ID, res.Installed, res.Source)
+	}
+	return m
+}
+
+func plentyOfBytes(string) (int64, error) { return 1 << 40, nil }
+
+// (#722-1) Once the disk has room again, an id-less install of an automatic resolution serving the compact disk
+// fallback retries the preferred MLX tier. The compact row remains the resolution until the preferred row is complete;
+// then the resolver's standard-before-compact order serves the preferred row.
+// Mutation: internal/daemon/meetings.go InstallNotesModel, keep the res.Installed refusal ahead of the automatic-tier
+// climb -> RED (the second install answers "already installed").
+func TestNotesInstallClimbsFromTheDiskFallbackToThePreferredMLXRow(t *testing.T) {
+	m := startTieredDiskFallbackInstall(t)
+	withFreeBytes(t, plentyOfBytes)
+	if err := m.d.InstallNotesModel(""); err != nil {
+		t.Fatalf("the preferred-row install was refused: %v", err)
+	}
+	m.waitDone(t)
+	if got := m.fetchRuns(t); got != 2 {
+		t.Fatalf("the fetch ran %d times, want the initial fallback plus the preferred row", got)
+	}
+	if got := m.argv(t); len(got) < 2 || got[0] != "--notes-dir" || got[1] != "mlx-a-dir" {
+		t.Fatalf("fetch argv %q, want the preferred MLX row", got)
+	}
+	if res := m.d.notesResolve(); res.ID != "mlx-a" || !res.Installed {
+		t.Fatalf("after the download resolution = %s installed %v, want the complete preferred row", res.ID, res.Installed)
+	}
+}
+
+// The status offer names the same preferred row the id-less install will download; the app holds no catalog and cannot
+// size it otherwise.
+// Mutation: internal/daemon/meetings.go notesOfferBytes, leave the automatic-tier climb out of the offer -> RED.
+func TestNotesStatusOffersTheAutomaticTierClimb(t *testing.T) {
+	m := startTieredDiskFallbackInstall(t)
+	if got, want := m.d.notesStatus().InstallBytes, config.NotesCatalog[0].TotalBytes(); got != want {
+		t.Fatalf("the upgrade offer is %d bytes, want the preferred row's %d", got, want)
+	}
+}
+
+// (#722-2) When the preferred row still cannot fit, the answer is the disk failure and the installed compact row is
+// neither downloaded nor replaced.
+// Mutation: internal/daemon/meetings.go InstallNotesModel's disk-fallback branch, take the installed compact row as the
+// fallback target -> RED (the fetch runs a second time instead of the disk refusal).
+func TestNotesInstallReportsTheDiskAndLeavesTheDiskFallbackAlone(t *testing.T) {
+	m := startTieredDiskFallbackInstall(t)
+	err := m.d.InstallNotesModel("")
+	if err == nil || !strings.Contains(err.Error(), "free disk space") {
+		t.Fatalf("err = %v, want the preferred row's disk refusal", err)
+	}
+	if got := m.fetchRuns(t); got != 1 {
+		t.Fatalf("the fetch ran %d times: the installed compact row was downloaded again", got)
+	}
+	if res := m.d.notesResolve(); res.ID != "mlx-b" || !res.Installed {
+		t.Fatalf("after the refusal resolution = %s installed %v, want the compact row still serving", res.ID, res.Installed)
+	}
+}
+
+// (#722-4) An explicit id is not the automatic climb: naming the installed compact row reports that row as installed,
+// and naming the preferred row downloads exactly that row.
+// Mutation: internal/daemon/meetings.go InstallNotesModel, apply the automatic-tier climb when id != "" -> RED (the
+// compact-id row is overridden by the preferred row).
+func TestNotesInstallWithAnExplicitIDIsNotTheAutomaticClimb(t *testing.T) {
+	t.Run("the installed compact id reports already installed", func(t *testing.T) {
+		m := startTieredDiskFallbackInstall(t)
+		withFreeBytes(t, plentyOfBytes)
+		err := m.d.InstallNotesModel("mlx-b")
+		if err == nil || !strings.Contains(err.Error(), "already installed") {
+			t.Fatalf("err = %v, want the explicit compact row's already-installed answer", err)
+		}
+		if got := m.fetchRuns(t); got != 1 {
+			t.Fatalf("the fetch ran %d times, want no automatic climb for an explicit compact id", got)
+		}
+	})
+	t.Run("the preferred id downloads exactly that row", func(t *testing.T) {
+		m := startTieredDiskFallbackInstall(t)
+		withFreeBytes(t, plentyOfBytes)
+		if err := m.d.InstallNotesModel("mlx-a"); err != nil {
+			t.Fatalf("the explicit preferred-row install: %v", err)
+		}
+		m.waitDone(t)
+		if got := m.argv(t); len(got) < 2 || got[0] != "--notes-dir" || got[1] != "mlx-a-dir" {
+			t.Fatalf("fetch argv %q, want exactly the explicit preferred row", got)
+		}
+	})
+}
+
 // (#701-4) An MLX target never reaches the single-file --notes fetch, whichever way the target was chosen: an id, an
 // environment pin, the automatic default, or the disk fallback.
 // Mutation: InstallNotesModel, run the legacy --notes command for every target -> RED on each row.
