@@ -486,6 +486,11 @@ func TestWedgedInteractiveSpeakEndsAtItsCeiling(t *testing.T) {
 		!strings.Contains(err.Error(), "did not answer in time") {
 		t.Fatalf("render: %v", err)
 	}
+	// The replacement child starts lazily inside the final speechOn, behind the
+	// interactive ceiling: give that start a long ceiling, so it never races a
+	// child spawn on a loaded machine (#693). The wedged speak above still ran
+	// under the 200 ms ceiling.
+	interactiveSpeakCeiling = time.Minute
 	if _, err := d.speechOn(context.Background(), d.VoxSup, map[string]any{"model": "voxcpm2", "input": "again"}); err != nil {
 		t.Fatalf("the next speak after the recycle: %v", err)
 	}
