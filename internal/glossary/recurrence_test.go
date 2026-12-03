@@ -162,6 +162,7 @@ func sentencesOf(text string) []string {
 // A sentence is its words: a dot after an abbreviation, a "?" inside a URL and a missing final dot change no
 // sentence, while a real terminator cuts.
 // Mutation: recurrence.go isCut, return true as soon as the token holds a sentenceEnds character -> RED.
+// Mutation: recurrence.go abbreviations, add "им" back -> the "Я сказал им" row fails.
 func TestSentenceCuts(t *testing.T) {
 	for _, c := range []struct {
 		text string
@@ -177,6 +178,8 @@ func TestSentenceCuts(t *testing.T) {
 		{"line one\nline two", []string{"line one", "line two"}},
 		{"Is it? Yes (see below.) Fine", []string{"is it", "yes see below", "fine"}},
 		{"Plan A. Then B", []string{"plan a", "then b"}},
+		{"Я сказал им. Зорбекс позвонил.", []string{"я сказал им", "зорбекс позвонил"}},
+		{"Ул. Зорбекс called", []string{"ул зорбекс called"}},
 	} {
 		if got := sentencesOf(c.text); !slices.Equal(got, c.want) {
 			t.Errorf("%q: sentences %q, want %q", c.text, got, c.want)
