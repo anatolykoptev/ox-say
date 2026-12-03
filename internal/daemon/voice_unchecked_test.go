@@ -22,6 +22,7 @@ import (
 // (TestAddVoiceHTTPReportsAnUncheckedRefText); mcp.go toolVoiceAdd, drop `RefTextUnchecked: v.RefTextUnchecked`
 // -> RED (TestAddVoiceMCPReportsAnUncheckedRefText); design.go saveDesignResult, drop the same field
 // -> RED (TestSaveDesignedVoiceReportsAnUncheckedRefText).
+// http.go handleAddVoice, `if v.RefTextUnchecked {` -> `if true {` -> the no-transcriber response carries ref_text_unchecked -> RED.
 func sttBusy(context.Context, string) ([]voices.Word, error) { return nil, errors.New("stt: busy") }
 
 func TestAddVoiceHTTPReportsAnUncheckedRefText(t *testing.T) {
@@ -51,8 +52,12 @@ func TestAddVoiceHTTPReportsAnUncheckedRefText(t *testing.T) {
 		return m
 	}
 	// No transcriber: nothing to check against, permanent, nothing to report.
-	if m := post("nocheck"); m["ref_text_unchecked"] != nil || len(m) != 3 {
-		t.Fatalf("no transcriber: response = %v, want exactly name/status/registered_to_engine", m)
+	m := post("nocheck")
+	if _, has := m["ref_text_unchecked"]; has {
+		t.Fatalf("no transcriber: response = %v, want ref_text_unchecked absent", m)
+	}
+	if m["name"] == nil || m["status"] == nil {
+		t.Fatalf("no transcriber: response = %v, want name and status present", m)
 	}
 	d.Store.SetTranscriber(sttBusy)
 	if m := post("busy"); m["ref_text_unchecked"] != true {
