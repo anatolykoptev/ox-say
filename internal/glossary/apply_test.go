@@ -1,6 +1,7 @@
 package glossary
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/anatolykoptev/ox-say/internal/stt"
@@ -191,5 +192,69 @@ func TestApplyResult(t *testing.T) {
 	}
 	if ApplyResult(nil, nil) != 0 {
 		t.Fatal("nil result")
+	}
+}
+
+// Mutation: apply.go applySegments, go back to `flat[last].s += t.s` -> the allocation bound fails.
+func TestApplySegmentsWhitespaceRuns(t *testing.T) {
+	pairs := []Pair{act("воксей", "OxSay")}
+	cs, _ := compileBoth(pairs)
+	mk := func(texts ...string) []stt.Segment {
+		segs := make([]stt.Segment, len(texts))
+		for i, tx := range texts {
+			segs[i] = stt.Segment{S: float64(i), E: float64(i + 1), Text: tx}
+		}
+		return segs
+	}
+	textOf := func(segs []stt.Segment) []string {
+		out := make([]string, len(segs))
+		for i, s := range segs {
+			out[i] = s.Text
+		}
+		return out
+	}
+	cases := []struct {
+		in   []stt.Segment
+		want []string
+	}{
+		{mk("воксей"), []string{"OxSay"}},
+		{mk("про воксей", "  и год"), []string{"про OxSay", "  и год"}},
+		{mk(" ", " ", "воксей"), []string{" ", " ", "OxSay"}},
+		{mk("воксей", " ", "  "), []string{"OxSay", " ", "  "}},
+		{mk("", "воксей"), []string{"", "OxSay"}},
+		{mk("...", "воксей!"), []string{"...", "OxSay!"}},
+		{mk("воксей", "воксей"), []string{"OxSay", "OxSay"}},
+	}
+	for _, c := range cases {
+		got := applySegments(c.in, cs, nil)
+		gotText := textOf(got)
+		if len(gotText) != len(c.want) {
+			t.Fatalf("applySegments(%v) = %v, want %v", textOf(c.in), gotText, c.want)
+		}
+		for i := range gotText {
+			if gotText[i] != c.want[i] {
+				t.Errorf("applySegments(%v)[%d] = %q, want %q", textOf(c.in), i, gotText[i], c.want[i])
+			}
+		}
+	}
+}
+
+// Mutation: apply.go applySegments, go back to `flat[last].s += t.s` -> the allocation bound fails.
+func TestApplySegmentsAllocationBound(t *testing.T) {
+	pairs := []Pair{act("воксей", "OxSay")}
+	cs, _ := compileBoth(pairs)
+	segs := make([]stt.Segment, 0, 4001)
+	for i := 0; i < 4000; i++ {
+		segs = append(segs, stt.Segment{S: float64(i), E: float64(i + 1), Text: " "})
+	}
+	segs = append(segs, stt.Segment{S: 4000, E: 4001, Text: "воксей"})
+	var m1, m2 runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&m1)
+	applySegments(segs, cs, nil)
+	runtime.ReadMemStats(&m2)
+	t.Logf("allocated: %d bytes", m2.TotalAlloc-m1.TotalAlloc)
+	if d := m2.TotalAlloc - m1.TotalAlloc; d > 2*1024*1024 {
+		t.Fatalf("allocated %d bytes, want under 2 MB", d)
 	}
 }
