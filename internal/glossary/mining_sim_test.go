@@ -158,17 +158,15 @@ func simResult(t *testing.T) (hit, total, falsePlain, nPlain, falseNear, nNear i
 // tombstone) is there to catch. The near-misses (a derivation, a short stem, an adjective of the same stem) stay
 // untouched. The 18 misses are the cases of a spelling Snowball strips as a verb («зорвен»), of «арк» (a stem
 // under five letters), of the four-letter «рукс» and «рукз», and the instrumental of the feminine «фарвина».
-// Since the borrowed evidence pool counts vetted spellings only (#600): «пленкарк» no longer borrows from the
-// unvetted phrase «пленк арк», so its five held-out forms miss too — recall is 67/90 and the misses are 23.
 // Mutation: store.go Add, `promote(pairs, meant)` -> the old per-pair line -> RED (recall).
 // Mutation: store.go needed, `n >= 5` -> `n >= 99` -> RED (recall).
-// Mutation: store.go promote, the borrow rule `p.Vetted &&` dropped -> RED (the mistakes go active).
+// Mutation: store.go promote, `p.Vetted &&` dropped -> RED (the mistakes go active).
 // Mutation: stem.go sameWord, `nominalStem(w) == hs` -> `russian.Stem(w, false) == hs` -> RED («машинный» is changed).
 func TestMiningSimulation(t *testing.T) {
 	hit, total, falsePlain, nPlain, falseNear, nNear, borrowed := simResult(t)
 	t.Logf("recall %d/%d (%.1f%%); ordinary sentences with a mistakenly filed word changed %d/%d; near-misses changed %d/%d; mistakes active %v",
 		hit, total, 100*float64(hit)/float64(total), falsePlain, nPlain, falseNear, nNear, borrowed)
-	if min := 67; hit < min {
+	if min := 72; hit < min {
 		t.Errorf("recall %d/%d, want at least %d", hit, total, min)
 	}
 	if falseNear != 0 {
