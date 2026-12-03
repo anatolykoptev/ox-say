@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -10,7 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/anatolykoptev/ox-say/internal/glossary"
 )
@@ -531,3 +535,89 @@ func TestGlossaryAddMistakenFilingsStayCandidates(t *testing.T) {
 		t.Errorf("a new spelling of the term = %s; want active", p.Status)
 	}
 }
+
+// Mutation: boost.go heardIsVetted, drop the d.vetMu lock -> (i) sees in-flight 8.
+// Mutation: glossary_http.go glossaryAdd, drop the CheckFiling call -> (iii) sees a load.
+func TestGlossaryAddVetsOnlyAfterValidation(t *testing.T) {
+	d, _ := boostDaemon(t, map[string]string{})
+
+	var loads, inFlight, maxInFlight atomic.Int32
+	orig := newWordChecker
+	newWordChecker = func() wordChecker {
+		return &fakeChecker{t: t, loads: &loads, inFlight: &inFlight, maxInFlight: &maxInFlight}
+	}
+	defer func() { newWordChecker = orig }()
+
+	// (i) 8 goroutines, 8 different valid words -> max in-flight 1, 8 loads
+	words := []string{"звуковое", "звучное", "звучание", "звучащее", "звучный", "звучки", "звучка", "звучкаа"}
+	var wg sync.WaitGroup
+	for i, w := range words {
+		wg.Add(1)
+		go func(i int, w string) {
+			defer wg.Done()
+			if _, _, err := d.glossaryAdd(w, fmt.Sprintf("Name%d", i), "контекст про "+w); err != nil {
+				t.Errorf("add %q: %v", w, err)
+			}
+		}(i, w)
+	}
+	wg.Wait()
+	if loads.Load() != 8 {
+		t.Fatalf("loads = %d, want 8", loads.Load())
+	}
+	if maxInFlight.Load() != 1 {
+		t.Fatalf("max in-flight = %d, want 1", maxInFlight.Load())
+	}
+
+	// (ii) same new word -> exactly 1 load
+	loads.Store(0)
+	maxInFlight.Store(0)
+	wg = sync.WaitGroup{}
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, _, err := d.glossaryAdd("общий", "Common", "контекст про общий"); err != nil {
+				t.Errorf("add: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if loads.Load() != 1 {
+		t.Fatalf("loads for same word = %d, want 1", loads.Load())
+	}
+
+	// (iii) invalid filing -> 0 loads, same error as before
+	loads.Store(0)
+	if _, _, err := d.glossaryAdd("плохо", "", ""); !errors.Is(err, glossary.ErrInvalid) {
+		t.Fatalf("empty meant: err = %v, want ErrInvalid", err)
+	}
+	if _, _, err := d.glossaryAdd("плохо", "Bad", "контекст без слова"); !errors.Is(err, glossary.ErrInvalid) {
+		t.Fatalf("context without heard form: err = %v, want ErrInvalid", err)
+	}
+	if loads.Load() != 0 {
+		t.Fatalf("loads for invalid filings = %d, want 0", loads.Load())
+	}
+}
+
+type fakeChecker struct {
+	t           *testing.T
+	loads       *atomic.Int32
+	inFlight    *atomic.Int32
+	maxInFlight *atomic.Int32
+}
+
+func (f *fakeChecker) Common(string) bool {
+	f.loads.Add(1)
+	n := f.inFlight.Add(1)
+	for {
+		m := f.maxInFlight.Load()
+		if n <= m || f.maxInFlight.CompareAndSwap(m, n) {
+			break
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+	f.inFlight.Add(-1)
+	return false
+}
+
+func (f *fakeChecker) Err() error { return nil }

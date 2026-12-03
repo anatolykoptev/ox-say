@@ -100,6 +100,7 @@ type Daemon struct {
 	tbKeyOK    bool
 	tbTerms    []string
 	tbBuilding bool
+	vetMu      sync.Mutex
 	tbVMu      sync.Mutex
 	tbVerdicts map[string]bool // form -> ordinary word, so a derivation reloads no dictionary for a form it has judged
 	tbDerives  atomic.Int64
