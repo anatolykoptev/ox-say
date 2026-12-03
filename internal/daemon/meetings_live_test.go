@@ -100,7 +100,7 @@ func TestMeetingSettingsPutMergesAndProtectsAnUnusableFile(t *testing.T) {
 	if got := settingsOf(t, mux); got.RetentionDays != 7 || !got.LiveCaptions {
 		t.Fatalf("a retention PUT changed the live choice: %+v", got)
 	}
-	for _, body := range []string{`{}`, ``, `{"retention_days":null}`, `{"live_captions":null}`} {
+	for _, body := range []string{`{}`, ``, `{"retention_days":null}`} {
 		if c := put(body); c != http.StatusBadRequest {
 			t.Errorf("PUT %q = %d, want 400", body, c)
 		}
@@ -615,5 +615,39 @@ func TestAECStatusAndWiring(t *testing.T) {
 	}
 	if _, err := d.Meet.AEC(context.Background(), t.TempDir()); errors.Is(err, meeting.ErrAECMissing) {
 		t.Fatal("the runner's AEC dep ignored Cfg.AECBin")
+	}
+}
+
+// An explicit live_captions null clears the stored choice: the key is removed and the Mac's default is back in force.
+func TestMeetingSettingsLiveCaptionsNullClearsTheChoice(t *testing.T) {
+	d, mux := meetingFixture(t, unifiedMemory)
+	put := func(body string) int { return call(t, mux, "PUT", "/v1/meetings/settings", body).Code }
+	if c := put(`{"live_captions":false}`); c != http.StatusOK {
+		t.Fatalf("PUT live_captions false = %d, want 200", c)
+	}
+	if got := settingsOf(t, mux); got.LiveCaptions {
+		t.Fatalf("after PUT false: live_captions = true, want false")
+	}
+	if c := put(`{"live_captions":null}`); c != http.StatusOK {
+		t.Fatalf("PUT live_captions null = %d, want 200", c)
+	}
+	st, err := d.Meet.Store.LoadSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.LiveCaptions != nil {
+		t.Fatalf("after PUT null: stored live_captions = %v, want nil", *st.LiveCaptions)
+	}
+	if got := settingsOf(t, mux); got.LiveCaptions != d.liveDefault() {
+		t.Fatalf("after PUT null: live_captions = %v, want the Mac default %v", got.LiveCaptions, d.liveDefault())
+	}
+	if c := put(`{"retention_days":7,"live_captions":null}`); c != http.StatusOK {
+		t.Fatalf("PUT retention+null = %d, want 200", c)
+	}
+	if got := settingsOf(t, mux); got.RetentionDays != 7 || got.LiveCaptions != d.liveDefault() {
+		t.Fatalf("after PUT retention+null: %+v, want retention 7 and the Mac default", got)
+	}
+	if c := put(`{"live_captions":"yes"}`); c != http.StatusBadRequest {
+		t.Fatalf("PUT live_captions \"yes\" = %d, want 400", c)
 	}
 }
