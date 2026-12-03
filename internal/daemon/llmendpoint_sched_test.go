@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -539,4 +540,156 @@ func TestLLMEndpointOffRecyclesWhenTheStreamEnds(t *testing.T) {
 		_, live := d.LLMSup.LiveURL()
 		return !live
 	})
+}
+
+// A cut SSE stream forwards only complete events: the event the upstream
+// finished reaches the client, the half-written event does not, and the
+// terminal stream_cut event starts at an event boundary where a client can
+// parse it.
+// Mutation: llmendpoint.go streamLLM, forward every read byte-for-byte instead
+// of holding the bytes after the last event boundary -> RED (the fragment
+// reaches the client).
+func TestLLMEndpointSSEStreamCutDropsAPartialEvent(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: {\"a\":1}\n\n")
+		w.(http.Flusher).Flush()
+		_, _ = io.WriteString(w, "data: {\"b\":")
+		w.(http.Flusher).Flush()
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer upstream.Close()
+
+	d, _, _ := llmEndpointFixture(t, nil)
+	if err := os.WriteFile(filepath.Join(d.Cfg.RunDir(), notesKeyFile), []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"notes","stream":true}`))
+	rec := httptest.NewRecorder()
+	d.llmProxy(rec, req, upstream.URL, []byte(`{"model":"notes","stream":true}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the proxied stream -> %d, want 200", rec.Code)
+	}
+	raw := rec.Body.String()
+	if strings.Contains(raw, "data: {\"b\":") {
+		t.Fatalf("the incomplete event reached the client: %q", raw)
+	}
+	if !strings.HasSuffix(raw, "data: [DONE]\n\n") {
+		t.Fatalf("the stream did not end with a complete [DONE] event: %q", raw)
+	}
+	events := strings.Split(strings.TrimSuffix(raw, "\n\n"), "\n\n")
+	if len(events) != 3 {
+		t.Fatalf("stream events = %q, want the complete event, stream_cut and [DONE]", events)
+	}
+	if events[0] != "data: {\"a\":1}" {
+		t.Fatalf("first event = %q", events[0])
+	}
+	line, ok := strings.CutPrefix(events[1], "data: ")
+	if !ok {
+		t.Fatalf("the stream_cut event has no data line: %q", events[1])
+	}
+	var cut struct {
+		Error struct {
+			Message string `json:"message"`
+			Type    string `json:"type"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(line), &cut); err != nil {
+		t.Fatalf("the stream_cut event is not parseable JSON: %v in %q", err, line)
+	}
+	if cut.Error.Type != "stream_cut" || cut.Error.Message == "" {
+		t.Fatalf("stream_cut payload = %+v", cut)
+	}
+	if events[2] != "data: [DONE]" {
+		t.Fatalf("last event = %q, want [DONE]", events[2])
+	}
+}
+
+// deadlineRecordingWriter is the ResponseWriter shape ResponseController's
+// SetWriteDeadline looks for, with every deadline and the write/flush order
+// recorded.
+type deadlineRecordingWriter struct {
+	http.ResponseWriter
+	deadlines []time.Time
+	events    []string
+}
+
+func (w *deadlineRecordingWriter) SetWriteDeadline(deadline time.Time) error {
+	w.deadlines = append(w.deadlines, deadline)
+	if deadline.IsZero() {
+		w.events = append(w.events, "clear")
+	} else {
+		w.events = append(w.events, "arm")
+	}
+	return nil
+}
+
+func (w *deadlineRecordingWriter) Write(p []byte) (int, error) {
+	w.events = append(w.events, "write")
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *deadlineRecordingWriter) Flush() {
+	if fl, ok := w.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+	w.events = append(w.events, "flush")
+}
+
+// A successful chunk clears its write deadline, so a later quiet upstream does
+// not leave an expired deadline armed for the terminal event; writeStreamCut
+// arms a fresh one before its own writes.
+// Mutation: llmendpoint.go streamLLM, delete the zero SetWriteDeadline after
+// the flush -> RED (no zero deadline is recorded).
+func TestStreamLLMClearsTheWriteDeadlineAndTheCutRearmsIt(t *testing.T) {
+	w := &deadlineRecordingWriter{ResponseWriter: httptest.NewRecorder()}
+	upErr, downErr := streamLLM(w, strings.NewReader("chunk"))
+	if upErr != nil || downErr != nil {
+		t.Fatalf("streamLLM = up %v down %v", upErr, downErr)
+	}
+	if len(w.deadlines) < 2 {
+		t.Fatalf("deadline calls = %v, want arm then clear", w.deadlines)
+	}
+	if w.deadlines[0].IsZero() {
+		t.Fatal("the chunk write did not arm a write deadline")
+	}
+	if last := w.deadlines[len(w.deadlines)-1]; !last.IsZero() {
+		t.Fatalf("the successful chunk left deadline %v armed", last)
+	}
+	if len(w.events) != 4 || w.events[0] != "arm" || w.events[1] != "write" || w.events[2] != "flush" || w.events[3] != "clear" {
+		t.Fatalf("chunk events = %v, want arm, write, flush, clear", w.events)
+	}
+
+	d, _, _ := llmEndpointFixture(t, nil)
+	cut := &deadlineRecordingWriter{ResponseWriter: httptest.NewRecorder()}
+	cut.Header().Set("Content-Type", "text/event-stream")
+	d.writeStreamCut(cut, context.Background())
+	if len(cut.deadlines) == 0 || cut.deadlines[0].IsZero() {
+		t.Fatalf("the terminal write did not arm a fresh deadline: %v", cut.deadlines)
+	}
+	if len(cut.events) < 2 || cut.events[0] != "arm" || cut.events[1] != "write" {
+		t.Fatalf("terminal events = %v, want the fresh deadline armed before the first write", cut.events)
+	}
+}
+
+// A terminal write failure is reported without the payload and does not
+// panic; the client already cannot be helped, but the daemon must know why.
+func TestLLMEndpointAFailedStreamCutWriteIsLogged(t *testing.T) {
+	var buf bytes.Buffer
+	d, _, _ := llmEndpointFixture(t, nil)
+	d.log = slog.New(slog.NewTextHandler(&buf, nil))
+	rec := httptest.NewRecorder()
+	rec.Header().Set("Content-Type", "text/event-stream")
+	d.writeStreamCut(failingWriter{rec}, context.Background())
+	out := buf.String()
+	if !strings.Contains(out, "terminal stream write failed") {
+		t.Fatalf("the failed terminal write was not logged: %q", out)
+	}
+	if strings.Contains(out, `"stream_cut"`) || strings.Contains(out, "data: ") {
+		t.Fatalf("the terminal payload reached the log: %q", out)
+	}
 }
