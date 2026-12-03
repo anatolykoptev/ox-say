@@ -121,3 +121,38 @@ func TestMemoryPressureErrorCarriesTheServerText(t *testing.T) {
 		t.Fatalf("error = %q, want the status and the server's sentence", msg)
 	}
 }
+
+// The same 507 wording with the static bindings instead of "dynamic".
+const (
+	omlxModelDoesNotFitStatic = `{"error":{"message":"Model 'notes' (5.10GB) does not fit under the static memory ceiling ` +
+		`(4.25GB). Free system memory or raise memory_guard_tier (safe, balanced, aggressive).",` +
+		`"type":"server_error","param":null,"code":null}}`
+	omlxModelDoesNotFitMetalCap = `{"error":{"message":"Model 'notes' (5.10GB) does not fit under the metal_cap memory ceiling ` +
+		`(4.25GB). Free system memory or raise memory_guard_tier (safe, balanced, aggressive).",` +
+		`"type":"server_error","param":null,"code":null}}`
+)
+
+// A 507 whose binding is not dynamic can never clear: the Composer must lose the chunk at once, not wait it out.
+func TestHTTPChatAModelThatNeverFitsIsNotMemoryPressure(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"static", omlxModelDoesNotFitStatic},
+		{"metal_cap", omlxModelDoesNotFitMetalCap},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := serveStatus(t, 507, tc.body).Complete(context.Background(), Request{})
+			var se *StatusError
+			if !errors.As(err, &se) || se.Code != 507 {
+				t.Fatalf("Complete = %v, want the plain StatusError 507", err)
+			}
+			if errors.Is(err, ErrMemoryPressure) {
+				t.Fatalf("Complete = %v, want no ErrMemoryPressure", err)
+			}
+			if !strings.Contains(err.Error(), "does not fit under the") || !strings.Contains(err.Error(), "memory ceiling (4.25GB)") {
+				t.Fatalf("error = %q, want the server's sentence", err)
+			}
+		})
+	}
+}
