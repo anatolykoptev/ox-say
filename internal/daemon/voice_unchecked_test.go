@@ -56,8 +56,8 @@ func TestAddVoiceHTTPReportsAnUncheckedRefText(t *testing.T) {
 	if _, has := m["ref_text_unchecked"]; has {
 		t.Fatalf("no transcriber: response = %v, want ref_text_unchecked absent", m)
 	}
-	if m["name"] == nil || m["status"] == nil {
-		t.Fatalf("no transcriber: response = %v, want name and status present", m)
+	if m["name"] == nil || m["status"] == nil || m["registered_to_engine"] == nil {
+		t.Fatalf("no transcriber: response = %v, want name, status and registered_to_engine present", m)
 	}
 	d.Store.SetTranscriber(sttBusy)
 	if m := post("busy"); m["ref_text_unchecked"] != true {
