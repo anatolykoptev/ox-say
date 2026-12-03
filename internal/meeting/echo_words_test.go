@@ -39,7 +39,9 @@ func cat(parts ...[]stt.Word) []stt.Word {
 //     later";
 //   - internal/meeting/echo_words.go echoWords, make garbled return true ->
 //     the backchannel and "owner word(s) inside the echo" rows;
-//   - the same, returning false -> "garbled last echo word".
+//   - the same, returning false -> "garbled last echo word";
+//   - internal/meeting/echo_words.go nearEcho, drop the backchannel check ->
+//     the "yeah" row.
 func TestDropEchoWorksOnWords(t *testing.T) {
 	question := "so is everything good with the new release"
 	cases := []struct {
@@ -121,6 +123,24 @@ func TestDropEchoWorksOnWords(t *testing.T) {
 			them:        spaced(10, 0.4, "давайте тогда отправим предложение в пятницу до обеда"),
 			me:          cat(spaced(10, 0.3, "да"), spaced(10.9, 0.4, "отправим предложение в пятницу до обеда")),
 			wantMe:      []string{"да"},
+			wantChanged: 1,
+		},
+		{
+			// The far side says "year" at the same time the owner says "yeah":
+			// one edit apart, both >= 4 letters. "Yeah" is a backchannel word,
+			// not a garbled echo, so it survives.
+			name:        "backchannel near a far-side near-spelled word",
+			them:        spaced(10, 0.4, "we should ship year"),
+			me:          cat(spaced(10.2, 0.4, "we should ship"), []stt.Word{{W: "yeah", S: 11.3, E: 11.5, P: 0.9}}),
+			wantMe:      []string{"yeah"},
+			wantChanged: 1,
+		},
+		{
+			// Russian backchannel one edit from a far-side word, >= 4 letters.
+			name:        "backchannel near a far-side near-spelled word, ru",
+			them:        spaced(10, 0.4, "давайте тогда отправим ладны"),
+			me:          cat(spaced(10.2, 0.4, "давайте тогда отправим"), []stt.Word{{W: "ладно", S: 11.3, E: 11.5, P: 0.9}}),
+			wantMe:      []string{"ладно"},
 			wantChanged: 1,
 		},
 		{

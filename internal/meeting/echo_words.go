@@ -160,10 +160,22 @@ func alignedWords(me, far []stt.Word) []wordPair {
 // together: two words spoken within echoLatency of each other.
 func together(a, b stt.Word) bool { return math.Abs(wordMid(a)-wordMid(b)) <= echoLatency }
 
+// backchannel: short replies that are never a garbled echo, only an exact
+// match (alignedWords is untouched).
+var backchannel = map[string]struct{}{
+	"yeah": {}, "yes": {}, "yep": {}, "nope": {}, "okay": {}, "right": {},
+	"sure": {}, "fine": {}, "well": {}, "thanks": {}, "cool": {}, "great": {}, "nice": {},
+	"ага": {}, "угу": {}, "ладно": {}, "хорошо": {}, "конечно": {}, "да": {},
+	"нет": {}, "ясно": {}, "понятно": {}, "отлично": {},
+}
+
 // nearEcho reports whether w is a garbled echo of a far-side word that no
 // word of the turn is aligned with (taken marks the aligned ones).
 func nearEcho(w stt.Word, far []stt.Word, taken []bool) bool {
 	tok := strings.Join(echoTokens(w.W), " ")
+	if _, ok := backchannel[tok]; ok {
+		return false
+	}
 	for j, f := range far {
 		if !taken[j] && together(w, f) && similarWord(tok, strings.Join(echoTokens(f.W), " ")) {
 			return true
