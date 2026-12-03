@@ -433,3 +433,19 @@ func TestEditedPairLendsNoEvidenceToItsNewMeant(t *testing.T) {
 		t.Fatalf("one filing of a new spelling after the edit = %+v; want a candidate", q)
 	}
 }
+
+// CheckFiling is the pre-lock validation AddChecked runs: same errors, same messages.
+func TestCheckFiling(t *testing.T) {
+	if err := CheckFiling("Воксей", "OxSay", "тут нет этого слова"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("context without the heard form: err = %v, want ErrInvalid", err)
+	}
+	if err := CheckFiling("Воксей", "", ""); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("empty meant: err = %v, want ErrInvalid", err)
+	}
+	if err := CheckFiling("Воксей", "OxSay", "секретная фраза про Воксей"); err != nil {
+		t.Fatalf("valid filing: err = %v", err)
+	}
+	if err := CheckFiling("  Воксей  ", "  OxSay  ", "  про Воксей  "); err != nil {
+		t.Fatalf("trimmed filing: err = %v", err)
+	}
+}

@@ -152,6 +152,9 @@ type pairView struct {
 // pair cache so the next dictation sees the new state. POST /v1/glossary and
 // the glossary_add tool share it; the bool reports whether the pair is new.
 func (d *Daemon) glossaryAdd(heard, meant, context string) (glossary.Pair, bool, error) {
+	if err := glossary.CheckFiling(heard, meant, context); err != nil {
+		return glossary.Pair{}, false, err
+	}
 	p, created, err := d.Glossary.AddChecked(heard, meant, context, d.heardIsVetted(heard))
 	if err != nil {
 		return glossary.Pair{}, false, err

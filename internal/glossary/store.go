@@ -193,6 +193,23 @@ func (s *Store) Active() ([]Pair, error) {
 	return out, nil
 }
 
+// CheckFiling validates a filing before any lock or dictionary load: the heard and meant forms
+// (validate) and, when a context is present, that it contains the heard form. It returns the same
+// errors AddChecked returns before taking the store lock, so a caller can check first and only then
+// consult the dictionary.
+func CheckFiling(heard, meant, context string) error {
+	heard = strings.TrimSpace(heard)
+	meant = strings.TrimSpace(meant)
+	context = strings.TrimSpace(context)
+	if err := validate(heard, meant); err != nil {
+		return err
+	}
+	if context != "" && !containsSeq(words(context), words(heard)) {
+		return fmt.Errorf("%w: the sentence does not contain %q", ErrInvalid, heard)
+	}
+	return nil
+}
+
 // Add is AddChecked for a caller that has no dictionary: the pair is not vetted, so it never borrows evidence.
 func (s *Store) Add(heard, meant, context string) (Pair, error) {
 	p, _, err := s.AddChecked(heard, meant, context, false)
@@ -209,11 +226,8 @@ func (s *Store) Add(heard, meant, context string) (Pair, error) {
 // proof of that: an owner edit resets it on a pair that is not active).
 func (s *Store) AddChecked(heard, meant, context string, vetted bool) (Pair, bool, error) {
 	heard, meant, context = strings.TrimSpace(heard), strings.TrimSpace(meant), strings.TrimSpace(context)
-	if err := validate(heard, meant); err != nil {
+	if err := CheckFiling(heard, meant, context); err != nil {
 		return Pair{}, false, err
-	}
-	if context != "" && !containsSeq(words(context), words(heard)) {
-		return Pair{}, false, fmt.Errorf("%w: the sentence does not contain %q", ErrInvalid, heard)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
