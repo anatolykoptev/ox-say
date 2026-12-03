@@ -329,11 +329,11 @@ func parseGleanDedupAnswer(raw string, m int) ([]int, error) {
 		}
 		seenKeep = true
 		if err := dec.Decode(&keep); err != nil {
-			return nil, dedupErr(dedupDecodeReason(err))
+			return nil, dedupErr(dedupDecodeReasonAfterOpen(err))
 		}
 	}
 	if _, err := dec.Token(); err != nil { // the closing brace
-		return nil, dedupErr(dedupDecodeReason(err))
+		return nil, dedupErr(dedupDecodeReasonAfterOpen(err))
 	}
 	if _, err := dec.Token(); err != io.EOF {
 		return nil, dedupErr("trailing_json")

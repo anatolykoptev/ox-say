@@ -227,7 +227,7 @@ func TestGleanDedupSchemaBoundsTheIndices(t *testing.T) {
 
 // Every refusal says which check failed, and the WARN of a failed dedup call names it without quoting the answer.
 // Mutation: stagelog.go errClass, delete the *gleanDedupError case -> RED (the class falls back to gleanDedupError).
-// Mutation: notes_glean.go parseGleanDedupAnswer, key read in the `for dec.More()` loop: `dedupDecodeReasonAfterOpen` -> `dedupDecodeReason` -> RED ("cut off object" reports malformed).
+// Mutation: notes_glean.go parseGleanDedupAnswer, key read in the `for dec.More()` loop: `dedupDecodeReasonAfterOpen` -> `dedupDecodeReason` -> RED ("cut off object" reports malformed). value read dec.Decode: dedupDecodeReasonAfterOpen -> dedupDecodeReason -> RED ("cut off after the colon" reports empty or malformed).
 func TestGleanDedupFailureWarnNamesTheCheck(t *testing.T) {
 	glean := mustJSON(t, chunkAnswer{Points: []Point{{Text: "Hiring for the team waits until the budget for the next quarter is signed off by the board", Status: "open"}}})
 	for name, tc := range map[string]struct {
@@ -235,19 +235,21 @@ func TestGleanDedupFailureWarnNamesTheCheck(t *testing.T) {
 		err   error
 		class string
 	}{
-		"cut off":        {`{"keep":[1,`, nil, "glean_dedup_cut_off"},
-		"empty":          {``, nil, "glean_dedup_empty"},
-		"cut off object": {`{"keep":[1]`, nil, "glean_dedup_cut_off"},
-		"malformed":      {`SECRET-ANSWER-TEXT`, nil, "glean_dedup_malformed"},
-		"out of range":   {`{"keep":[7]}`, nil, "glean_dedup_index_out_of_range"},
-		"zero":           {`{"keep":[0]}`, nil, "glean_dedup_index_out_of_range"},
-		"repeat index":   {`{"keep":[1,1]}`, nil, "glean_dedup_repeated_index"},
-		"repeat key":     {`{"keep":[1],"keep":[]}`, nil, "glean_dedup_repeated_keep"},
-		"no keep":        {`{}`, nil, "glean_dedup_no_keep"},
-		"extra field":    {`{"keep":[1],"x":2}`, nil, "glean_dedup_unknown_field"},
-		"trailing":       {`{"keep":[1]} {}`, nil, "glean_dedup_trailing_json"},
-		"truncated":      {"", ErrTruncated, "truncated"},
-		"unreadable":     {"", ErrUnreadableAnswer, "unreadable_answer"},
+		"cut off":                  {`{"keep":[1,`, nil, "glean_dedup_cut_off"},
+		"cut off before the value": {`{"keep"`, nil, "glean_dedup_cut_off"},
+		"cut off after the colon":  {`{"keep":`, nil, "glean_dedup_cut_off"},
+		"empty":                    {``, nil, "glean_dedup_empty"},
+		"cut off object":           {`{"keep":[1]`, nil, "glean_dedup_cut_off"},
+		"malformed":                {`SECRET-ANSWER-TEXT`, nil, "glean_dedup_malformed"},
+		"out of range":             {`{"keep":[7]}`, nil, "glean_dedup_index_out_of_range"},
+		"zero":                     {`{"keep":[0]}`, nil, "glean_dedup_index_out_of_range"},
+		"repeat index":             {`{"keep":[1,1]}`, nil, "glean_dedup_repeated_index"},
+		"repeat key":               {`{"keep":[1],"keep":[]}`, nil, "glean_dedup_repeated_keep"},
+		"no keep":                  {`{}`, nil, "glean_dedup_no_keep"},
+		"extra field":              {`{"keep":[1],"x":2}`, nil, "glean_dedup_unknown_field"},
+		"trailing":                 {`{"keep":[1]} {}`, nil, "glean_dedup_trailing_json"},
+		"truncated":                {"", ErrTruncated, "truncated"},
+		"unreadable":               {"", ErrUnreadableAnswer, "unreadable_answer"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := &fakeChat{replies: []string{chunkOnlyAnswer(t), glean, tc.reply}, errs: []error{nil, nil, tc.err}}
