@@ -534,7 +534,8 @@ func TestNotesPackRepairWinsOverTheTierClimb(t *testing.T) {
 	packs := startPackServer(t, nil)
 	packBytes := int64(len(packs.blobs["macos26"]))
 	m := startTieredDiskFallbackInstall(t)
-	if err := os.Remove(filepath.Join(m.pack, "python", "bin", "python3")); err != nil {
+	// A model restored without its pack: the pack directory is gone (a broken pack in place is a different case, #741).
+	if err := os.RemoveAll(m.pack); err != nil {
 		t.Fatal(err)
 	}
 	withFreeBytes(t, plentyOfBytes)
@@ -558,8 +559,8 @@ func TestNotesPackRepairWinsOverTheTierClimb(t *testing.T) {
 		t.Fatalf("resolution = %s installed %v, want the compact row still serving", res.ID, res.Installed)
 	}
 	// The repair itself completed: the pack's interpreter is back, not just requested.
-	if _, err := os.Stat(filepath.Join(m.pack, "python", "bin", "python3")); err != nil {
-		t.Fatalf("the pack was not restored: %v", err)
+	if !notesPackInstalled(m.d.Cfg) {
+		t.Fatalf("the pack was not restored at %s (install error: %v)", m.d.Cfg.NotesMLXPython(), m.d.notesStatus().InstallErr)
 	}
 }
 
