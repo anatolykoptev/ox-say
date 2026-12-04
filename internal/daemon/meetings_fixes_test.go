@@ -472,7 +472,7 @@ func TestShutdownKillsTheModelDownloadAndItsChildren(t *testing.T) {
 // Mutation: internal/daemon/meetings.go lockPart, delete the syscall.Flock
 // block -> RED (a second writer is let in).
 func TestADownloadInFlightBlocksASecondWriter(t *testing.T) {
-	t.Parallel()
+	// Serial: asserts a flock is free right after a close/kill; a sibling test forking in parallel holds a copy of the fd until its exec.
 	d := installFixture(t, "#!/bin/sh\nsleep 600\n")
 	lockPath := filepath.Join(d.Cfg.ModelsDir(), d.Cfg.NotesAutomaticDefault().Files[0].Name) + ".part.lock"
 	if err := d.InstallNotesModel(""); err != nil {
@@ -936,7 +936,7 @@ func TestEveryInstallFailureCodeHasASwiftSentence(t *testing.T) {
 // The zero-byte .part.lock does not outlive the download that took it (#249).
 // Mutation: internal/daemon/meetings.go runNotesInstall, delete the `removePartLock(...)` line -> RED.
 func TestTheLockFileGoesWhenTheDownloadEnds(t *testing.T) {
-	t.Parallel()
+	// Serial: asserts a flock is free right after a close/kill; a sibling test forking in parallel holds a copy of the fd until its exec.
 	d := installFixture(t, "#!/bin/sh\nexit 0\n")
 	lockPath := filepath.Join(d.Cfg.ModelsDir(), d.Cfg.NotesAutomaticDefault().Files[0].Name) + ".part.lock"
 	if err := d.InstallNotesModel(""); err != nil {
@@ -951,7 +951,7 @@ func TestTheLockFileGoesWhenTheDownloadEnds(t *testing.T) {
 // Only the owner of the lock may remove the file: another ox-say's running download keeps its lock file.
 // Mutation: internal/daemon/meetings.go removePartLock, replace `lockPart(path)` with a plain os.Remove -> RED.
 func TestRemovePartLockLeavesAHeldLock(t *testing.T) {
-	t.Parallel()
+	// Serial: asserts a flock is free right after a close/kill; a sibling test forking in parallel holds a copy of the fd until its exec.
 	path := filepath.Join(t.TempDir(), "m.gguf.part.lock")
 	held, err := lockPart(path)
 	if err != nil {

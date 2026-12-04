@@ -67,7 +67,7 @@ func TestProducerSTTDoesNotStamp(t *testing.T) {
 // Mutation: interactive.go waitQuiet, drop the maxYield branch -> never returns -> RED.
 // Mutation: drop the interactiveQuiet comparison -> returns at once -> RED.
 func TestWaitQuiet(t *testing.T) {
-	t.Parallel()
+	// Serial: sets the interactive timing vars (package level), a parallel test would race every reader of it.
 	d := newTestDaemon(t, t.TempDir(), nil)
 	interactiveQuiet, maxYield, waitingAfter = 50*time.Millisecond, 200*time.Millisecond, 0
 	t.Cleanup(func() { interactiveQuiet, maxYield, waitingAfter = 3*time.Second, 120*time.Second, 2*time.Second })

@@ -31,7 +31,7 @@ func stubPaceProbe(t *testing.T, probe func() error) {
 // Mutation: paceOK, never remember (drop `paceProven = err == nil`) -> the
 // probe runs three times -> RED.
 func TestPaceProbeRetriesAfterAFailureAndCachesASuccess(t *testing.T) {
-	t.Parallel()
+	// Serial: stubs paceProbe/paceProven, a parallel test would race every reader of it.
 	calls := 0
 	stubPaceProbe(t, func() error {
 		calls++
@@ -54,7 +54,7 @@ func TestPaceProbeRetriesAfterAFailureAndCachesASuccess(t *testing.T) {
 // #185.2: a neutral pace of 1.0 needs no ffmpeg, like 0.
 // Mutation: produce_ops.go needPace, drop `&& *e.Pace != 1` -> 422 -> RED.
 func TestNeutralPaceNeedsNoFFmpeg(t *testing.T) {
-	t.Parallel()
+	// Serial: stubs paceProbe/paceProven, a parallel test would race every reader of it.
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -70,7 +70,7 @@ func TestNeutralPaceNeedsNoFFmpeg(t *testing.T) {
 // #185 NIT: a batch that is a conflict anywhere is a conflict, not "no ffmpeg".
 // Mutation: produce_ops.go deliver, call paceOK before deliveryModeGate -> 422 -> RED.
 func TestConflictIsReportedBeforeMissingFFmpeg(t *testing.T) {
-	t.Parallel()
+	// Serial: stubs paceProbe/paceProven, a parallel test would race every reader of it.
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")

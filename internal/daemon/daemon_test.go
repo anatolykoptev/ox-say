@@ -266,14 +266,14 @@ func newTestDaemonVox(t *testing.T, dir string, editCfg func(*config.Config), tu
 			if user != nil {
 				user(ec)
 			}
-			ec.Env = append(ec.Env, "OXSAY_FAKE_CHILD=1", "OXSAY_FAKE_DIR="+dir)
+			ec.Env = append(ec.Env, fakeChildEnv(dir)...)
 			inheritBoundPort(t, ec)
 		}
 	}
 	d, err := newDaemon(cfg, testLogger(t), wire(tune), wire(tuneSTT), wire(tuneVox),
 		func(ec *engine.Config) {
 			fast(ec)
-			ec.Env = append(ec.Env, "OXSAY_FAKE_CHILD=1", "OXSAY_FAKE_DIR="+dir)
+			ec.Env = append(ec.Env, fakeChildEnv(dir)...)
 			inheritBoundNotesPort(t, ec, cfg)
 		})
 	if err != nil {
@@ -285,6 +285,18 @@ func newTestDaemonVox(t *testing.T, dir string, editCfg func(*config.Config), tu
 	t.Cleanup(func() { testutil.NoNewChildren(t, before, dir) })
 	t.Cleanup(d.Shutdown)
 	return d
+}
+
+// fakeChildEnv is the per-supervisor fake-child environment. A serial test
+// that put its own OXSAY_FAKE_DIR in the process environment (t.Setenv, e.g.
+// startNotesFake with a different dir than the fixture's) keeps it: the
+// supervisor env wins over the process one, so it must not overwrite it.
+func fakeChildEnv(dir string) []string {
+	env := []string{"OXSAY_FAKE_CHILD=1"}
+	if os.Getenv("OXSAY_FAKE_DIR") == "" {
+		env = append(env, "OXSAY_FAKE_DIR="+dir)
+	}
+	return env
 }
 
 // fakeEnv marks the test as a fake-child test. The env itself is passed per
@@ -999,7 +1011,7 @@ func TestVoiceRemoveDuringReplay(t *testing.T) {
 // Two daemons on one home must not coexist: the second fails fast on the
 // home lock instead of reaping the first one's engine.
 func TestDaemonHomeLock(t *testing.T) {
-	t.Parallel()
+	// Serial: asserts a flock is free right after a close/kill; a sibling test forking in parallel holds a copy of the fd until its exec.
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	home := filepath.Join(dir, "home")

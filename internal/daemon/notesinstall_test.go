@@ -720,7 +720,7 @@ func TestNotesUpstreamProbeUsesTheFirstManifestFile(t *testing.T) {
 // manifest, a dangling index link is an unusable index, and an index that lists no files validates nothing.
 // Mutation: inspectMLXFolder, drop the manifest check / treat a dangling link as absent / skip an empty weight_map -> RED.
 func TestNotesMLXFolderAdmissionIsNoWeakerThanTheInstall(t *testing.T) {
-	t.Parallel()
+	// Serial: swaps config.NotesCatalog, a parallel test would race every reader of it.
 	withMLXCatalog(t)
 	root := t.TempDir()
 	// A folder that is the catalog's own model (its directory name is the entry's) must match the manifest.

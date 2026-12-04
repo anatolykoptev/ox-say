@@ -161,7 +161,7 @@ func mlxStamps(t *testing.T, dir, kind string) []string {
 // the second Prepare's key is the one the next child gets.
 // Mutation: mlxBackend.Args, append "--api-key <key>" to the argv -> RED.
 func TestNotesBackendMLXKeyIsInTheEnvNeverTheArgv(t *testing.T) {
-	t.Parallel()
+	// Serial: swaps config.NotesCatalog, a parallel test would race every reader of it.
 	withMLXCatalog(t)
 	dir := t.TempDir()
 	mlxPack(t, dir)

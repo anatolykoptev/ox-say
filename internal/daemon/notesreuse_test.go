@@ -561,7 +561,7 @@ func TestSeedPlacesOnlyIntoAStagingDirectoryTheInstallerMade(t *testing.T) {
 // outside the manifest.
 // Mutation: drop notesTreeExtras from checkRemovableDir -> RED (the DELETE answers 204 and removes the user's file).
 func TestRecursiveDeletesRefuseAModelDirectoryWithUserFiles(t *testing.T) {
-	t.Parallel()
+	// Serial: swaps config.NotesCatalog, a parallel test would race every reader of it.
 	const rev = "0123456789abcdef0123456789abcdef01234567"
 	e := reuseEntry(reuseFiles, reuseOrder...)
 	e.ID = "mlx-test"

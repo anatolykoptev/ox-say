@@ -833,7 +833,7 @@ func TestDeleteLogsItsRefusals(t *testing.T) {
 // drop the dirEntry branch -> the delete rows go RED (the basename check compares the folder with Files[0].Name); drop the
 // marker test in checkRemovableDir -> the foreign-folder row goes RED.
 func TestMLXCatalogModelIsInstalledAndRemovableByOwnership(t *testing.T) {
-	t.Parallel()
+	// Serial: swaps config.NotesCatalog, a parallel test would race every reader of it.
 	const rev = "0123456789abcdef0123456789abcdef01234567"
 	row := config.NotesModelEntry{
 		ID: "mlx-test", Kind: config.NotesKindStandard, Name: "MLX test",
