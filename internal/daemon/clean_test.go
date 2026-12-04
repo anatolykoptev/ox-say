@@ -546,25 +546,40 @@ func TestCleanAnswers503BusyAfterTheCap(t *testing.T) {
 // not stop it (they share the GPU briefly, by design). This does not cover Intel, where speech takes turns with the
 // cleanup (TestSpeechStartDuringACleanupGetsAClearError).
 func TestDictationIsNotBlockedByACleanup(t *testing.T) {
-	d, h, _ := newCleanDaemon(t, `sleep 1; cp "$IN" "$OUT"`)
+	// The cleanup holds until the test opens the gate, so "not blocked" is
+	// structural (the interactive path answers while the cleanup is still
+	// running) and no wall-clock budget decides it on a loaded host.
+	gate := filepath.Join(t.TempDir(), "gate")
+	d, h, _ := newCleanDaemon(t, `while [ ! -e "`+gate+`" ]; do sleep 0.02; done; cp "$IN" "$OUT"`)
 	dir := t.TempDir()
 	in := filepath.Join(dir, "in.wav")
 	makeWav(t, in, 1)
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() { done <- postClean(h, cleanBody(in, filepath.Join(dir, "o.wav"))) }()
 	waitFor(t, "the cleanup to run", func() bool { return d.cleanRunning.Load() == 1 })
-	t0 := time.Now()
-	end := d.beginInteractive() // what every interactive route does first
-	d.transcribing.Add(1)
-	if time.Since(t0) > 200*time.Millisecond {
-		t.Error("starting interactive work waited")
+	answered := make(chan int, 1)
+	var end func()
+	go func() {
+		end = d.beginInteractive() // what every interactive route does first
+		d.transcribing.Add(1)
+		answered <- serve(h, httptest.NewRequest("GET", "http://127.0.0.1:8094/status", nil)).Code
+	}()
+	select {
+	case code := <-answered:
+		if code != 200 {
+			t.Errorf("/status during a cleanup: %d", code)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("starting interactive work or /status waited for the running cleanup")
 	}
-	rec := serve(h, httptest.NewRequest("GET", "http://127.0.0.1:8094/status", nil))
-	if rec.Code != 200 || time.Since(t0) > 500*time.Millisecond {
-		t.Errorf("/status during a cleanup: %d after %v", rec.Code, time.Since(t0))
+	if d.cleanRunning.Load() != 1 {
+		t.Error("the cleanup ended before the interactive path answered; the test proves nothing")
 	}
 	d.transcribing.Add(-1)
 	end()
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if rec := <-done; rec.Code != 200 {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
