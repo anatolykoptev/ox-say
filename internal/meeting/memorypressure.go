@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -12,12 +13,14 @@ import (
 // ErrMemoryPressure: the notes server refused a request because the Mac is short of memory — another app holds
 // it. The refusal is transient (the server lowers its memory ceiling while the other app runs and raises it again
 // after), so the Composer waits and asks again instead of losing the chunk. errors.Is matches *MemoryPressureError.
+// A 507 whose binding is not "dynamic" (e.g. "static", "metal_cap") can never clear on its own: the request does
+// not fit, so it is returned as the plain *StatusError and is not waited out.
 var ErrMemoryPressure = errors.New("meeting: the notes server is short of memory")
 
 // MemoryPressureError is a StatusError that is a memory refusal. Status keeps the code and the server's own
 // sentence (never the raw body). Prefill is set when the server turned this one prompt away (HTTP 400): a smaller
 // prompt may fit, so the Composer also halves the chunk. A 507 or 503 is the server's whole budget, not this
-// prompt's size: it only waits.
+// prompt's size: it only waits. A 507 whose binding is not "dynamic" never clears and is not a MemoryPressureError.
 type MemoryPressureError struct {
 	Status  *StatusError
 	Prefill bool
@@ -40,15 +43,30 @@ func (e *MemoryPressureError) Unwrap() error        { return e.Status }
 // The one place the wording lives.
 var memoryMarkers = []string{"memory guard", "dynamic memory ceiling", "memory pressure", "prefill_memory"}
 
+// staticCeiling matches oMLX's "does not fit under the <binding> memory ceiling" refusal, e.g. "static" or
+// "metal_cap" (binding from omlx/exceptions.py:84-109).
+var staticCeiling = regexp.MustCompile("does not fit under the (\\S+) memory ceiling")
+
+// neverClears reports whether a 507 refusal can never clear on its own: the model does not fit under a static
+// ceiling, not a dynamic one. No match (the aborted-before-scheduling wording, the empty body, a detail shape
+// without the sentence) means false: the refusal may clear, so it is waited out as before.
+func neverClears(detail string) bool {
+	m := staticCeiling.FindStringSubmatch(strings.ToLower(detail))
+	return m != nil && !strings.Contains(m[1], "dynamic")
+}
+
 // classifyStatus turns a non-200 answer into the error Complete returns: a *MemoryPressureError for HTTP 507
-// (always, its only use in oMLX is the memory ceiling) and for 400 or 503 whose error fields carry a memory marker;
-// the plain *StatusError for everything else.
+// (whose binding is dynamic, its only transient use in oMLX is the memory ceiling) and for 400 or 503 whose
+// error fields carry a memory marker; the plain *StatusError for everything else.
 func classifyStatus(code int, data []byte) error {
 	se := &StatusError{Code: code, Detail: errorDetail(data)}
 	switch code {
 	case http.StatusInsufficientStorage:
 		if se.Detail == "" {
 			se.Detail = clip(detailField(data))
+		}
+		if neverClears(se.Detail) {
+			return se
 		}
 	case http.StatusBadRequest, http.StatusServiceUnavailable:
 		if !hasMemoryMarker(data) {
