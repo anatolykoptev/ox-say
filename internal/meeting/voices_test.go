@@ -764,3 +764,53 @@ func TestKeyedLockIsKeptWhileSomebodyWaits(t *testing.T) {
 		t.Errorf("%d lock entries after everybody let go", n)
 	}
 }
+
+// A diarization that skipped the slot split or fell back to CPU must be logged: a Mac whose embedding keeps
+// failing otherwise degrades with no log and no metric. The log carries no transcript text, no paths.
+// Mutation: voices.go voices, delete the degraded-diarization log call -> the first case fails.
+func TestTheDegradedDiarizationIsLogged(t *testing.T) {
+	ws := words(1, strings.Repeat("alpha bravo charlie delta echo foxtrot golf hotel ", 5))
+	raw := func(timing string) []byte {
+		return []byte(`{"version":1,"duration_s":30,"speakers":[{"id":0,"speech_s":100}],"segments":[{"s":0.9,"e":6.4,"spk":0}]` + timing + `}`)
+	}
+	for _, tc := range []struct {
+		name     string
+		raw      []byte
+		wantWarn bool
+	}{
+		{"split_skipped set", raw(`,"timing_s":{"split_skipped":1}`), true},
+		{"split_skipped zero", raw(`,"timing_s":{"split_skipped":0}`), false},
+		{"no timing_s", raw(``), false},
+		{"cpu_fallback set", raw(`,"timing_s":{"cpu_fallback":1}`), true},
+	} {
+		f := groupFixture(t, &diarFake{raw: tc.raw})
+		buf := &syncBuf{}
+		f.logTo(buf)
+		_, dir, err := f.r.Store.Create(Manifest{Labels: Labels{Me: "Anatoly", Them: "Other"}}, t0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.r.voices(context.Background(), dir, ws, nil); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		got := buf.String()
+		if tc.wantWarn != strings.Contains(got, "diarization degraded") {
+			t.Errorf("%s: degraded warning present = %t, want %t:\n%s", tc.name, strings.Contains(got, "diarization degraded"), tc.wantWarn, got)
+		}
+	}
+	// the warning names which flag is set, and says nothing else
+	f := groupFixture(t, &diarFake{raw: raw(`,"timing_s":{"split_skipped":1,"cpu_fallback":1}`)})
+	buf := &syncBuf{}
+	f.logTo(buf)
+	_, dir, err := f.r.Store.Create(Manifest{Labels: Labels{Me: "Anatoly", Them: "Other"}}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.r.voices(context.Background(), dir, ws, nil); err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	if !strings.Contains(got, "split_skipped=true") || !strings.Contains(got, "cpu_fallback=true") {
+		t.Errorf("the warning does not name both flags:\n%s", got)
+	}
+}

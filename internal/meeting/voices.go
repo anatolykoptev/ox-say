@@ -86,6 +86,11 @@ func (r *Runner) voices(ctx context.Context, dir string, words []stt.Word, sl *s
 		done(stageFailed, errClass(err))
 		return voiceResult{}, err
 	}
+	splitSkipped := timingFlag(d.Timing, "split_skipped")
+	cpuFallback := timingFlag(d.Timing, "cpu_fallback")
+	if splitSkipped || cpuFallback {
+		r.Log.Warn("meeting: diarization degraded", slog.Bool("split_skipped", splitSkipped), slog.Bool("cpu_fallback", cpuFallback))
+	}
 	plan := Decide(d)
 	res := voiceResult{mode: plan.Mode, voices: plan.Voices}
 	if plan.Mode == "" {
@@ -98,6 +103,18 @@ func (r *Runner) voices(ctx context.Context, dir string, words []stt.Word, sl *s
 	}
 	done(stageOK, "", slog.Int("voices", plan.Voices))
 	return res, nil
+}
+
+// timingFlag reads one of ox-diar's timing_s flags: the engine writes the integer 1 for a set flag, which
+// arrives from JSON as float64, but the key may also arrive as a bool. A missing key or any other type is false.
+func timingFlag(m map[string]any, key string) bool {
+	switch v := m[key].(type) {
+	case float64:
+		return v != 0
+	case bool:
+		return v
+	}
+	return false
 }
 
 // dropVoiceState forgets what the user decided about the voices of an earlier diarization: a new one numbers
