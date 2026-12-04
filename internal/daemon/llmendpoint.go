@@ -723,16 +723,28 @@ func streamLLMBytes(w http.ResponseWriter, rc *http.ResponseController, src io.R
 func streamLLMEvents(w http.ResponseWriter, rc *http.ResponseController, src io.Reader) (upErr, downErr error) {
 	buf := make([]byte, llmStreamBufBytes)
 	var pending []byte
+	// scanFrom is the offset in pending the last read left unscanned: a boundary can span the
+	// junction between the tail and the bytes just appended, so the junction is rescanned.
 	for {
 		n, err := src.Read(buf)
 		if n > 0 {
+			scanFrom := 0
+			if len(pending) > 0 {
+				scanFrom = len(pending) - 1
+			}
 			pending = append(pending, buf[:n]...)
-			if at := bytes.LastIndex(pending, []byte("\n\n")); at >= 0 {
+			for {
+				at := bytes.LastIndex(pending[scanFrom:], []byte("\n\n"))
+				if at < 0 {
+					break
+				}
+				at += scanFrom
 				end := at + 2
 				if werr := writeLLMStreamChunk(w, rc, pending[:end]); werr != nil {
 					return nil, werr
 				}
 				pending = append(pending[:0], pending[end:]...)
+				scanFrom = 0
 			}
 		}
 		if err != nil {
