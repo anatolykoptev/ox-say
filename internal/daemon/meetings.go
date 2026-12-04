@@ -1355,8 +1355,9 @@ func (d *Daemon) notesStatus() notesStatus {
 			out.Reason = fmt.Sprintf("The notes port %d is taken by another program; set OX_SAY_NOTES_PORT to a free port.", d.Cfg.NotesPort)
 		}
 	}
-	if out.Available && d.notesMemWait.Load() > 0 {
+	if out.Available && out.ReasonCode == "" && d.notesMemWait.Load() > 0 {
 		// Informational like notes_engine_failed: the notes can run, a chunk is waiting for the server's memory.
+		// It never replaces a reason that is already set.
 		out.ReasonCode, out.Reason = notesReasonWaitingForMemory, notesWaitingForMemory
 	}
 	return out
