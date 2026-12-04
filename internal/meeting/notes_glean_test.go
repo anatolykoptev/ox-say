@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -280,6 +282,59 @@ func TestGleanDedupFailureWarnNamesTheCheck(t *testing.T) {
 				t.Fatalf("WARN quotes the answer or the transcript: %s", out)
 			}
 		})
+	}
+}
+
+// The unreadable answer, pinned end to end through the HTTP path: HTTPChat.Complete must refuse a malformed HTTP 200
+// body with ErrUnreadableAnswer, and the dedup WARN must record the exact size of the answer the model returned.
+// Mutation: chat.go HTTPChat.Complete, return a plain error instead of wrapping ErrUnreadableAnswer -> RED.
+func TestGleanDedupMalformedHTTP200Bytes(t *testing.T) {
+	const malformed = "not json at all" // 15 bytes
+
+	// The direct pin: a 200 whose body is not a chat completion is refused with ErrUnreadableAnswer.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(malformed))
+	}))
+	defer srv.Close()
+	if _, err := (HTTPChat{BaseURL: srv.URL}).Complete(context.Background(), Request{}); !errors.Is(err, ErrUnreadableAnswer) {
+		t.Fatalf("a malformed 200 body = %v, want ErrUnreadableAnswer", err)
+	}
+
+	// The recorded-value pin: the dedup call's answer is the 15-byte malformed text, so the WARN records 15.
+	envelope := func(content string) []byte {
+		raw, err := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": content}, "finish_reason": "stop"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	glean := mustJSON(t, chunkAnswer{Points: []Point{{Text: "Hiring for the team waits until the budget for the next quarter is signed off by the board", Status: "open"}}})
+	var calls int
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		switch calls {
+		case 1: // chunk
+			_, _ = w.Write(envelope(chunkOnlyAnswer(t)))
+		case 2: // glean
+			_, _ = w.Write(envelope(glean))
+		case 3: // dedup: the model's answer is the malformed text
+			_, _ = w.Write(envelope(malformed))
+		default: // the summary merge
+			_, _ = w.Write(envelope(`{"summary":"Budget review."}`))
+		}
+	}))
+	defer srv2.Close()
+	var logs bytes.Buffer
+	n, err := (Composer{Chat: HTTPChat{BaseURL: srv2.URL}, Log: slog.New(slog.NewJSONHandler(&logs, nil))}).Compose(context.Background(), gleanTranscript, Labels{Me: "Me", Them: "Them"}, "en")
+	if err != nil || len(n.Details) != 1 {
+		t.Fatalf("details %q err %v, want the glean line kept", n.Details, err)
+	}
+	out := logs.String()
+	if !strings.Contains(out, `"items":1`) || !strings.Contains(out, `"answer_bytes":15}`) {
+		t.Fatalf("WARN = %s, want items 1 and answer_bytes 15", out)
+	}
+	if strings.Contains(out, malformed) || strings.Contains(out, "Hiring for the team") {
+		t.Fatalf("WARN quotes the answer or the transcript: %s", out)
 	}
 }
 
