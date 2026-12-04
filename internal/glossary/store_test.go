@@ -203,6 +203,21 @@ func TestOnlyAVettedSingleWordBorrowsEvidence(t *testing.T) {
 	}
 }
 
+// A mistaken filing of an ordinary word must not feed the borrowed evidence pool: only vetted spellings count.
+// Mutation: store.go promote, count the sightings of unvetted pairs again (drop the Vetted check in the pooling loop) -> RED.
+func TestPoolCountsVettedSpellingsOnly(t *testing.T) {
+	s := newTestStore(t)
+	if p, _, err := s.AddChecked("давайте", "Quantex", "давайте начнем работу", false); err != nil || p.Status != Candidate {
+		t.Fatalf("ordinary word = %+v, %v; want candidate", p, err)
+	}
+	if p, _ := addV(s, "кантекс", "Quantex", "запусти кантекс сегодня"); p.Status != Candidate {
+		t.Errorf("vetted spelling on one sentence = %+v; want candidate (the unvetted pair's sentence is not pooled)", p)
+	}
+	if p, _ := addV(s, "кантекс", "Quantex", "запусти кантекс завтра"); p.Status != Active {
+		t.Errorf("vetted spelling on its own two sentences = %+v; want active", p)
+	}
+}
+
 // The sentence must contain the heard form, and is stored only as a hash.
 // Mutation: store.go Add, append ctx instead of hashCtx(ctx) to Sightings -> RED (the sentence is on disk).
 func TestAddStoresNoSentence(t *testing.T) {

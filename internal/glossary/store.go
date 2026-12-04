@@ -119,7 +119,7 @@ func needed(heard string) int {
 
 // promote activates the candidates of one meant form that have enough evidence. A pair has its own evidence:
 // the distinct sentences it was heard in, against its own threshold (needed). A vetted spelling (a single word
-// the dictionary does not know as ordinary) may also borrow: the distinct sentences any non-rejected spelling of
+// the dictionary does not know as ordinary) may also borrow: the distinct sentences any vetted, non-rejected spelling of
 // the meant form was heard in are pooled, so a term the recogniser writes a different way each time still
 // activates. An ordinary word («давайте»), a phrase, or a pair with no verdict never borrows: a mistaken filing
 // against an established meant would activate on its first sentence. Every candidate must itself have been
@@ -127,7 +127,7 @@ func needed(heard string) int {
 func promote(pairs []Pair, meant string) {
 	sentences := map[string]struct{}{}
 	for _, p := range pairs {
-		if p.Meant == meant && p.Status != Rejected {
+		if p.Meant == meant && p.Status != Rejected && p.Vetted {
 			for _, h := range p.Sightings {
 				sentences[h] = struct{}{}
 			}
