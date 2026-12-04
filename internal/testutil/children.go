@@ -1,8 +1,10 @@
 package testutil
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,18 +38,42 @@ func ChildProcs(t testing.TB) map[int]string {
 	return kids
 }
 
+// stampPatterns are the files the fake children stamp under OXSAY_FAKE_DIR
+// at start (spawn-<pid>, vox-spawn-<pid>, llm-spawn-<pid>, mlx-spawn-<pid>).
+var stampPatterns = []string{"spawn-%d", "vox-spawn-%d", "llm-spawn-%d", "mlx-spawn-%d"}
+
+// ownedByDir reports whether pid was stamped under dir — i.e. it is a child
+// of the test that owns dir, and not a sibling's child. A child that left
+// no stamp (plain helper process) counts as owned so it cannot silently
+// escape the check.
+func ownedByDir(dir string, pid int) bool {
+	if dir == "" {
+		return true
+	}
+	for _, p := range stampPatterns {
+		if _, err := os.Stat(filepath.Join(dir, fmt.Sprintf(p, pid))); err == nil {
+			return true
+		}
+	}
+	// No stamp under this test's dir: another test's child (parallel tests
+	// share the process and the child scan).
+	return false
+}
+
 // NoNewChildren fails t when a child that was not in before is still alive
 // after a short grace. Call it from a t.Cleanup registered BEFORE the one
 // that shuts the thing down: cleanups run last-in first-out, so it then
 // runs after the shutdown and sees what the shutdown left behind. Leaked
 // children are killed so they cannot pile up across the package run.
-func NoNewChildren(t testing.TB, before map[int]string) {
+// dir scopes the check to children the test owns (their stamps live under
+// dir), which keeps parallel tests from flagging each other's children.
+func NoNewChildren(t testing.TB, before map[int]string, dir string) {
 	t.Helper()
 	var left map[int]string
 	for deadline := time.Now().Add(5 * time.Second); ; {
 		left = map[int]string{}
 		for pid, cmd := range ChildProcs(t) {
-			if _, old := before[pid]; !old {
+			if _, old := before[pid]; !old && ownedByDir(dir, pid) {
 				left[pid] = cmd
 			}
 		}

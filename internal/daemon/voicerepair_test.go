@@ -49,6 +49,7 @@ func fakeWords(n int) []voices.Word {
 // Mutation: internal/daemon/voicerepair.go repairVoice — delete the
 // PrepareRepair call's diagnosis (return before r.Apply()) -> RED.
 func TestRepairVoicesRewritesAndReregisters(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, nil)
@@ -96,6 +97,7 @@ func TestRepairVoicesRewritesAndReregisters(t *testing.T) {
 
 // With STT unavailable the broken voice is kept as is and a warning is logged.
 func TestRepairVoicesSTTUnavailableWarns(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, nil) // Cfg has no STT model: the default transcriber fails
@@ -113,6 +115,7 @@ func TestRepairVoicesSTTUnavailableWarns(t *testing.T) {
 // The voice-add response gains "notice" only when a ref_text was replaced;
 // otherwise it is byte-for-byte the old three-key object.
 func TestAddVoiceNoticeInResponse(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, nil)
@@ -166,6 +169,7 @@ func TestAddVoiceNoticeInResponse(t *testing.T) {
 // Mutation: internal/voices/fit.go checkWithinCap — `NoticeTextReplaced` ->
 // `NoticeShortened` -> RED (a within-cap replace would read as a cut).
 func TestAddVoiceNoticeCodeInResponse(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, nil)
@@ -298,6 +302,7 @@ func TestDaemonWiresSTTIntoVoiceStore(t *testing.T) {
 // Mutation: internal/daemon/voicerepair.go StartVoiceRepair — drop the
 // waitListening gate (call RepairVoices directly) -> RED.
 func TestStartVoiceRepairWaitsForListener(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, nil)

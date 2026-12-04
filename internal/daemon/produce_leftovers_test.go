@@ -71,6 +71,7 @@ func TestRemoveDoesNotHoldTheLockWhileDeleting(t *testing.T) {
 // Mutation: produce_ops.go makeProject, `fail` returns without p.discard -> RED.
 // Mutation: makeProject, drop `m.Status = vproject.StatusInterrupted` -> RED.
 func TestMakeProjectLeavesNothingOnFailure(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	bad := &vproject.Manifest{Version: vproject.Version, ID: vproject.NewID(time.Now()), Settings: vproject.Settings{Cfg: math.NaN()}}
@@ -96,6 +97,7 @@ func TestMakeProjectLeavesNothingOnFailure(t *testing.T) {
 // #156.13: a launch whose first save fails releases the job's context.
 // Mutation: produce.go launch, delete j.stopWait() on the save error -> RED.
 func TestLaunchRefusedAfterShutdownAndReleasesOnSaveFailure(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	j := &job{dir: filepath.Join(t.TempDir(), "missing"), m: &vproject.Manifest{ID: "20261015-120000-aaaaaa"}, regen: map[int]int{}}
@@ -117,6 +119,7 @@ func TestLaunchRefusedAfterShutdownAndReleasesOnSaveFailure(t *testing.T) {
 // #156.5: pruneTakes never walks through a symlinked takes/.
 // Mutation: produce.go pruneTakes, drop the Lstat check -> the stray file in the target is removed -> RED.
 func TestPruneTakesIgnoresASymlinkedTakesDir(t *testing.T) {
+	t.Parallel()
 	proj, elsewhere := t.TempDir(), t.TempDir()
 	stray := filepath.Join(elsewhere, "precious.txt")
 	if err := os.WriteFile(stray, []byte("x"), 0o600); err != nil {
@@ -140,6 +143,7 @@ func TestPruneTakesIgnoresASymlinkedTakesDir(t *testing.T) {
 // #156.11: with the WAV deleted by hand the siblings do not block the next assembly.
 // Mutation: produce_ops.go ownedPaths, treat a missing WAV as a failed proof -> RED.
 func TestEditedOrMissingWAVOnReassembly(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p, j := assembleFixture(t, f)
 	if err := p.assemble(j); err != nil {
@@ -169,6 +173,7 @@ func TestEditedOrMissingWAVOnReassembly(t *testing.T) {
 // Mutation: vscript markup.go Parse, `o.Language = ScriptLanguage(src)` removed
 // -> "I am двадцать пять" -> RED (also vscript TestSpokenFollowsTheScriptLanguage).
 func TestProduceLanguageGate(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -245,6 +250,7 @@ func TestActiveCountsARemoveInFlight(t *testing.T) {
 // Mutation: produce_ops.go projectLanguage, write c.Text without
 // vscript.StripLeadingCues -> the edit reads "двадцать пять" -> RED.
 func TestProjectLanguageIgnoresEveryChunksCue(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -268,6 +274,7 @@ func TestProjectLanguageIgnoresEveryChunksCue(t *testing.T) {
 // ConfiguredLanguage()` -> `return ""` -> the digits-only edit of an English
 // digits-only project gets Russian words -> RED.
 func TestProduceDigitOnlyScriptFollowsConfiguredLanguage(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ lang, script, want string }{
 		{"en", "2030", "2030"},
 		{"ru", "2030", "две тысячи тридцать"},
@@ -305,6 +312,7 @@ func TestProduceDigitOnlyScriptFollowsConfiguredLanguage(t *testing.T) {
 // Mutation: produce.go settle, `noteReasons(c.Reasons)` -> `nil` (the old blanket clear) -> RED on
 // the note cases; `if c.Status == vproject.ChunkOK {` -> `if false {` -> RED on the failed pick.
 func TestSettleDropsReasonsOfAnAcceptedUserPick(t *testing.T) {
+	t.Parallel()
 	failed := vproject.TakeRef{Key: "fail", Passed: false, WER: 0.4, Reasons: []string{"1 word differs"}}
 	silent := vproject.TakeRef{Key: "mute", Passed: false, Reasons: []string{reasonSilent}}
 	for name, tc := range map[string]struct {
@@ -342,6 +350,7 @@ func TestSettleDropsReasonsOfAnAcceptedUserPick(t *testing.T) {
 // Mutation: produce.go quiet, drop the setStatus(running) on the error path
 // (restore it only when err == nil) -> RED.
 func TestStatusLeavesWaitingWhenACancelEndsTheWait(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	inGate := make(chan struct{})
 	f.quietFn = func(ctx context.Context, onWait func()) error {

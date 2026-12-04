@@ -77,6 +77,7 @@ func toolText(t *testing.T, cs *mcp.ClientSession, name string, args map[string]
 // Mutation: internal/daemon/produce_mcp.go toolProduceEdit, drop Next from the
 // answer -> RED.
 func TestMCPProduceJourney(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	cs := produceMCPSession(t, f)
 	start := time.Now()
@@ -122,6 +123,7 @@ func TestMCPProduceJourney(t *testing.T) {
 // A busy producer is reported with the running project's id, and no tool
 // error carries an internal path.
 func TestMCPProduceBusyNamesRunningProject(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	f.block, f.started = make(chan struct{}), make(chan struct{}, 8)
 	cs := produceMCPSession(t, f)
@@ -136,6 +138,7 @@ func TestMCPProduceBusyNamesRunningProject(t *testing.T) {
 
 // produce_control validates its action and reaches the producer.
 func TestMCPProduceControl(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	cs := produceMCPSession(t, f)
 	if _, errText := toolText(t, cs, "produce_control", map[string]any{"id": "20261015-120000-a1b2c3", "action": "explode"}); !strings.Contains(errText, "want resume, cancel or remove") {
@@ -186,6 +189,7 @@ func mcpProduceDone(t *testing.T, cs *mcp.ClientSession, args map[string]any) st
 // Mutation: internal/daemon/produce_mcp.go toolProduce, drop OutPath, Seed,
 // Takes, Overwrite, AllowBattery or CloneMode from the produceInput -> RED.
 func TestMCPProduceForwardsEveryField(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	cs := produceMCPSession(t, f)
 	outPath := filepath.Join(t.TempDir(), "v.wav")
@@ -206,6 +210,7 @@ func TestMCPProduceForwardsEveryField(t *testing.T) {
 // takes 0 is refused over MCP and HTTP, not read as "the preset's".
 // Mutation: internal/daemon/produce_http.go explicitTakes, treat 0 as default -> RED.
 func TestProduceTakesZeroRefused(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	cs := produceMCPSession(t, f)
 	if _, errText := toolText(t, cs, "produce", map[string]any{"script": "Привет.", "voice": "nar", "takes": 0}); !strings.Contains(errText, "takes must be 1..") {
@@ -221,6 +226,7 @@ func TestProduceTakesZeroRefused(t *testing.T) {
 // keeps them. The destructive flag must reach the producer.
 // Mutation: internal/daemon/produce_mcp.go toolProduceControl, remove(in.ID, false) -> RED.
 func TestMCPProduceControlRemoveDeleteOutputs(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	cs := produceMCPSession(t, f)
 	for _, del := range []bool{false, true} {
@@ -255,6 +261,7 @@ func TestMCPProduceControlRemoveDeleteOutputs(t *testing.T) {
 // project -> RED; chunkDetail, return errNoProject for a bad index -> RED;
 // list, drop the maxListedProjects bound -> RED.
 func TestMCPProduceReadsAndGuards(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	cs := produceMCPSession(t, f)
 	id := mcpProduceDone(t, cs, map[string]any{"script": "Привет.", "voice": "nar"})
@@ -282,6 +289,7 @@ func TestMCPProduceReadsAndGuards(t *testing.T) {
 
 // HTTP: cancel of a stopped project is a 409, a bad chunk index a 400 in words.
 func TestProduceHTTPCancelAndChunkRange(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	rec := do(mux, http.MethodPost, "/v1/produce", `{"script":"Привет.","voice":"nar"}`)

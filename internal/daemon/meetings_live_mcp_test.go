@@ -156,6 +156,7 @@ func TestMeetingLiveToolAnswersEmptyWhenTheWaitRunsOut(t *testing.T) {
 
 // Mutation: internal/daemon/meetings_live_mcp.go liveWait, drop `min(s, liveToolMaxWaitS)` -> RED (wait_s 1000 waits 1000 s).
 func TestLiveWaitDefaultsAndCaps(t *testing.T) {
+	t.Parallel()
 	ptr := func(n int) *int { return &n }
 	for _, tc := range []struct {
 		name string
@@ -202,6 +203,7 @@ func TestMeetingLiveToolDisconnectCancelsTheWait(t *testing.T) {
 }
 
 func TestMeetingLiveToolWithNothingRecording(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, unifiedMemory)
 	cs := mcpSession(t, d)
 	empty := callMCP(t, cs, "meeting_live", map[string]any{"wait_s": 30})
@@ -223,6 +225,7 @@ func TestMeetingLiveToolWithNothingRecording(t *testing.T) {
 
 // Captions switched off: the tool says so and how to turn them on, at once, without waiting.
 func TestMeetingLiveToolSaysWhenCaptionsAreOff(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, nil) // Intel default: off
 	if _, _, err := d.Meet.Store.Create(meeting.Manifest{}, time.Now()); err != nil {
 		t.Fatal(err)
@@ -271,6 +274,7 @@ func TestMeetingLiveToolClampsACursorAheadOfTheMeeting(t *testing.T) {
 // An unreadable manifest answers "cannot be read" (with no path leaked), not "no such meeting"; a missing id still
 // gets "no such meeting".
 func TestMeetingLiveToolUnreadableManifestIsNotMissing(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, unifiedMemory)
 	cs := mcpSession(t, d)
 	m, dir, err := d.Meet.Store.Create(meeting.Manifest{}, time.Now())
@@ -307,6 +311,7 @@ func TestMeetingLiveToolUnreadableManifestIsNotMissing(t *testing.T) {
 
 // Mutation: meetings_live_mcp.go liveToolMaxWaitS = 45 -> 100 -> this test fails.
 func TestMeetingLiveWaitCapStaysUnderTheToolTimeout(t *testing.T) {
+	t.Parallel()
 	d := newTestDaemon(t, t.TempDir(), nil)
 	cfg := d.ServerConfig("test")
 	got := cfg.ToolTimeouts["meeting_live"]

@@ -102,6 +102,7 @@ func TestVoxCPM2ChildSpawnsWithServerConfig(t *testing.T) {
 // would reach voxcpm2.log). Pinned on the real builder, not a copy.
 // Mutation: voxcpm2.go voxcpm2ServerArgs, append "--parallel-jobs" -> RED.
 func TestVoxCPM2ServerArgsNeverParallelJobs(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Home: t.TempDir(), VoxCPM2Model: "m.gguf"}
 	if err := os.MkdirAll(cfg.RunDir(), 0o755); err != nil {
 		t.Fatal(err)
@@ -129,6 +130,7 @@ func TestVoxCPM2ServerArgsNeverParallelJobs(t *testing.T) {
 // reason_code assertions fail -> RED. voxcpm2.go voxCPM2Status, the json tag
 // `reason_code` -> `reason_cod` -> the wire assertion fails -> RED.
 func TestVoxCPM2StatusStates(t *testing.T) {
+	t.Parallel()
 	intel := newTestDaemonSTT(t, t.TempDir(), nil, nil, nil)
 	if intel.VoxSup != nil {
 		t.Fatal("a discrete-memory daemon built a voxcpm2 supervisor")
@@ -421,6 +423,7 @@ func TestVoxCPM2DefaultVoiceMeansNoVoice(t *testing.T) {
 }
 
 func TestBuildVoxCPM2Modes(t *testing.T) {
+	t.Parallel()
 	v := &voices.Voice{Name: "r", RefText: "привет мир"}
 	cfg := 2.5
 	body := map[string]any{"input": "Текст.", "seed": int64(3), "cfg_value": cfg}
@@ -611,6 +614,7 @@ func TestVoxCPM2BufferedFormats(t *testing.T) {
 // Mutation: voxcpm2.go voxStyle, test `strings.TrimSpace(raw) == ""` before
 // sanitising instead of `style == ""` after -> returns "" -> RED.
 func TestVoxStyleCfOnlyInstructFallsBackToVoiceStyle(t *testing.T) {
+	t.Parallel()
 	v := &voices.Voice{Name: "nar", Meta: voices.Meta{Style: "calm"}}
 	for _, in := range []string{"\u200B", "\uFEFF\u202E", " \u200B "} {
 		got, err := voxStyle(map[string]any{fieldInstruct: in}, v)
@@ -648,6 +652,7 @@ func TestPreferredVoxKnobsDroppedOnFallback(t *testing.T) {
 // Mutation: voxcpm2.go newVoxSupervisor, `StartupTimeout: voxStartupTimeout`
 // -> `StartupTimeout: 0` -> RED.
 func TestVoxCPM2SupervisorStartupTimeoutIsPinned(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cfg := &config.Config{Home: dir, VoxCPM2Bin: os.Args[0], VoxCPM2Port: testutil.FreePort(t), EngineLogDir: dir}
 	var built engine.Config
@@ -665,6 +670,7 @@ func TestVoxCPM2SupervisorStartupTimeoutIsPinned(t *testing.T) {
 // Mutation: voxcpm2.go voxcpm2ServerArgs, write the config in place with
 // os.WriteFile again -> the old handle reads the new bytes / a truncation -> RED.
 func TestVoxCPM2ServerConfigReplacedByRename(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Home: t.TempDir(), VoxCPM2Model: "m.gguf"}
 	if err := os.MkdirAll(cfg.RunDir(), 0o755); err != nil {
 		t.Fatal(err)

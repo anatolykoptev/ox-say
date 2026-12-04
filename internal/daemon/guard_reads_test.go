@@ -79,6 +79,7 @@ func sampleRoutePath(pattern string) string {
 // (same-origin) still pass.
 // Mutation: internal/daemon/guard.go crossSiteRead, restore the `/v1/meetings` prefix test -> RED on a voices route.
 func TestGuardRefusesCrossSiteReadOnEveryRegisteredRoute(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	h := servedFor(t, d)
@@ -118,6 +119,7 @@ func TestGuardRefusesCrossSiteReadOnEveryRegisteredRoute(t *testing.T) {
 
 // /health carries nothing of the user's and stays readable for a liveness probe whatever the browser says.
 func TestGuardLeavesHealthReadable(t *testing.T) {
+	t.Parallel()
 	h := Guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
 	req := httptest.NewRequest("GET", "http://127.0.0.1:8094/health", nil)
 	req.Header.Set("Sec-Fetch-Site", "cross-site")

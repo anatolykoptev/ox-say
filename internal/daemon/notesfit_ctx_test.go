@@ -37,6 +37,7 @@ func archKV(arch string) ggufKV {
 // `attends = true` (every layer counted, the layer_count answer) -> RED
 // (139,264 bytes per token for the hybrid).
 func TestGGUFKVPerTokenKnownAnswers(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		kvs  []ggufKV
@@ -103,6 +104,7 @@ func TestGGUFKVPerTokenKnownAnswers(t *testing.T) {
 
 // fitCtx is closed-form and cannot overflow, whatever the inputs.
 func TestFitCtxBoundsAndOverflow(t *testing.T) {
+	t.Parallel()
 	const floor = 17920
 	gib := int64(1) << 30
 	cases := []struct {

@@ -96,6 +96,7 @@ func spanOwner(chunks []vproject.Chunk, at float64) int {
 // Mutation: produce_assemble.go tl.add, drop the stretch call -> the
 // assembled length does not drop -> RED.
 func TestDeliveryPaceReassemblesOnly(t *testing.T) {
+	t.Parallel()
 	needFFmpeg(t)
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
@@ -153,6 +154,7 @@ func TestDeliveryPaceReassemblesOnly(t *testing.T) {
 // Mutation: produce_assemble.go tl.add, drop the /rate on word times ->
 // chunk 1's words land at their unscaled positions -> RED.
 func TestDeliveryPaceKeepsWordsInSync(t *testing.T) {
+	t.Parallel()
 	needFFmpeg(t)
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
@@ -233,6 +235,7 @@ func TestDeliveryPaceKeepsWordsInSync(t *testing.T) {
 // Mutation: produce_assemble.go tl.add, stretch at every rate including
 // neutral (always call stretch) -> the re-encoded clip differs -> RED.
 func TestDeliveryPaceClearRestoresBytes(t *testing.T) {
+	t.Parallel()
 	needFFmpeg(t)
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
@@ -272,6 +275,7 @@ func TestDeliveryPaceClearRestoresBytes(t *testing.T) {
 // Mutation: produce_ops.go validateDelivery, drop deliveryPaceOK -> 1.3 is
 // accepted -> RED.
 func TestDeliveryPaceBounds(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -359,6 +363,7 @@ func TestAssemblyPaceLeavesNoTemp(t *testing.T) {
 // it loads (validate accepts the absent field) and assembles byte-
 // identically.
 func TestV1ManifestWithoutPaceAssembles(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p, j := assembleFixture(t, f)
 	if err := j.m.Save(j.dir); err != nil {

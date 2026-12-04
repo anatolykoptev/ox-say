@@ -60,6 +60,7 @@ func readMeta(t *testing.T, d *Daemon, name string) string {
 // validateEngine call -> RED (the bogus engine is stored).
 // Mutation B: same function — delete the validateStyle call -> RED.
 func TestPatchVoiceValidates(t *testing.T) {
+	t.Parallel()
 	d, url, _ := metaServer(t)
 	seedStoredVoice(t, d, "nar", 8, "hello")
 	code, body := doJSON(t, http.MethodPatch, url+"/v1/audio/voices/nar", `{"engine":"voxcpm2","style":"calm, warm"}`)
@@ -95,6 +96,7 @@ func TestPatchVoiceValidates(t *testing.T) {
 // Mutation: internal/daemon/voicemeta.go UpdateVoice — delete the
 // checkStoredVoxReference call -> RED (the long voice is switched).
 func TestPatchEngineRefusesOverlongReference(t *testing.T) {
+	t.Parallel()
 	d, url, _ := metaServer(t)
 	seedStoredVoice(t, d, "huge", voxMaxRefSeconds+5, "x")
 	seedStoredVoice(t, d, "edge", voxMaxRefSeconds, "x")
@@ -120,6 +122,7 @@ func TestPatchEngineRefusesOverlongReference(t *testing.T) {
 // Mutation: internal/voices/refcut.go MaxRefSeconds = 20.0 -> 40.0 -> RED
 // (this test, and TestVoxReferenceLimitCoversStoreCap).
 func TestAddVoxVoiceStoresTrimmedReference(t *testing.T) {
+	t.Parallel()
 	d, url, dir := metaServer(t)
 	src := testutil.WriteSilentWAV(t, dir, "long.wav", 3*voxMaxRefSeconds)
 	body := fmt.Sprintf(`{"name":"long","audio_path":%q,"engine":"voxcpm2","style":"slow","designed_from":"a narrator"}`, src)
@@ -140,6 +143,7 @@ func TestAddVoxVoiceStoresTrimmedReference(t *testing.T) {
 // The store's reference cap must stay inside the encoder window, or a clip the
 // store accepts would crash the engine.
 func TestVoxReferenceLimitCoversStoreCap(t *testing.T) {
+	t.Parallel()
 	if voices.MaxRefSeconds > voxMaxRefSeconds {
 		t.Fatalf("voices.MaxRefSeconds = %v exceeds the VoxCPM2 window %d s", voices.MaxRefSeconds, voxMaxRefSeconds)
 	}
@@ -153,6 +157,7 @@ func TestVoxReferenceLimitCoversStoreCap(t *testing.T) {
 // to int(limit) -> the refusal under a lowered seam says "at most 1 seconds"
 // -> RED.
 func TestCheckVoxReferenceQuotesTheEngineWindow(t *testing.T) {
+	t.Parallel()
 	d := newTestDaemon(t, t.TempDir(), nil)
 	d.voxRefMax = 1
 	err := d.checkVoxReference(3)
@@ -162,6 +167,7 @@ func TestCheckVoxReferenceQuotesTheEngineWindow(t *testing.T) {
 }
 
 func TestAddVoiceMetaRefusals(t *testing.T) {
+	t.Parallel()
 	d, url, dir := metaServer(t)
 	src := testutil.WriteSilentWAV(t, dir, "c.wav", 3)
 	for name, extra := range map[string]string{
@@ -189,6 +195,7 @@ func TestAddVoiceMetaRefusals(t *testing.T) {
 // Mutation: internal/voices/repair.go Apply — marshal the old three-field
 // Voice{Name, RefText, Created} literal -> RED.
 func TestRepairVoicesKeepsMeta(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, nil)
@@ -209,6 +216,7 @@ func TestRepairVoicesKeepsMeta(t *testing.T) {
 }
 
 func TestSynthStatus(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		err  error
 		want int
@@ -232,6 +240,7 @@ func TestSynthStatus(t *testing.T) {
 // Mutation: internal/daemon/http.go handleUpdateVoice — delete the
 // DisallowUnknownFields call -> RED (200, nothing applied).
 func TestPatchVoiceRefusesUnknownField(t *testing.T) {
+	t.Parallel()
 	d, url, _ := metaServer(t)
 	seedStoredVoice(t, d, "nar", 8, "hello")
 	good := readMeta(t, d, "nar")
@@ -251,6 +260,7 @@ func TestPatchVoiceRefusesUnknownField(t *testing.T) {
 // Mutation F3: internal/voices/repair.go Apply — marshal a literal that omits
 // Meta -> RED (the repair assertion).
 func TestVoiceLabelRoundTripsAndSurvivesRepair(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, nil)
@@ -285,6 +295,7 @@ func TestVoiceLabelRoundTripsAndSurvivesRepair(t *testing.T) {
 
 // A label is stored trimmed, and an update that names no label leaves it.
 func TestVoiceLabelIsTrimmedAndKeptByOtherUpdates(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, nil)
@@ -316,6 +327,7 @@ func TestVoiceLabelIsTrimmedAndKeptByOtherUpdates(t *testing.T) {
 // Mutation: internal/daemon/voicemeta.go normalizeLabel — delete the
 // hasVisible check -> RED (a zero-width label is stored).
 func TestVoiceLabelAllInvisibleIsNoLabel(t *testing.T) {
+	t.Parallel()
 	for name, label := range map[string]string{
 		"zero-width space": "\u200b",
 		"format mix":       "\u200b\ufeff\u2060",
@@ -340,6 +352,7 @@ func TestVoiceLabelAllInvisibleIsNoLabel(t *testing.T) {
 // Mutation F2: internal/daemon/voicemeta.go normalizeLabel — body -> `return nil`
 // -> RED.
 func TestVoiceLabelIsValidated(t *testing.T) {
+	t.Parallel()
 	for name, bad := range map[string]string{
 		"too long":       strings.Repeat("я", maxVoiceLabelChars+1),
 		"newline":        "a\nb",
@@ -364,6 +377,7 @@ func TestVoiceLabelIsValidated(t *testing.T) {
 }
 
 func TestPatchVoiceAcceptsLabelAndAddAcceptsLabelAndSource(t *testing.T) {
+	t.Parallel()
 	d, url, dir := metaServer(t)
 	src := testutil.WriteSilentWAV(t, dir, "c.wav", 3)
 	add := fmt.Sprintf(`{"name":"v","audio_path":%q,"label":"Мой голос","source":"recorded"}`, src)
@@ -412,6 +426,7 @@ func TestPatchVoiceAcceptsLabelAndAddAcceptsLabelAndSource(t *testing.T) {
 // Mutation: internal/daemon/voicemeta.go normalizeMeta — delete `m.Label = label`
 // (the store gets the untrimmed value) -> RED.
 func TestAddVoiceStoresTheTrimmedLabel(t *testing.T) {
+	t.Parallel()
 	d, url, dir := metaServer(t)
 	src := testutil.WriteSilentWAV(t, dir, "c.wav", 3)
 	post := func(name, label string) int {

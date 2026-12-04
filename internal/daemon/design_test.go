@@ -129,6 +129,7 @@ func TestDesignVoiceSanitisesDescription(t *testing.T) {
 
 // Without the studio engine the design answers a plain-words 4xx, not a 5xx.
 func TestDesignVoiceUnavailable(t *testing.T) {
+	t.Parallel()
 	d := newTestDaemon(t, t.TempDir(), nil)
 	_, err := d.DesignVoice(context.Background(), DesignInput{Description: "d", Text: "x"})
 	if err == nil || synthStatus(err) != http.StatusUnprocessableEntity {
@@ -396,6 +397,7 @@ func TestSaveDesignedVoiceExistingName(t *testing.T) {
 }
 
 func TestSuggestVoiceName(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		desc string
 		n    int
@@ -658,6 +660,7 @@ func TestDesignSaveHintMentionsReplace(t *testing.T) {
 // make boundedAfter always true -> "/database" is rewritten -> RED. Mutation:
 // make boundedBefore always true -> "/x/data" is rewritten -> RED.
 func TestScrubRootBoundariesAndRemainder(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ in, root, want string }{
 		{"stat /data/voices/a.wav no such file", "/data", "stat [path] no such file"},
 		{"stat /data/voices/a.wav", "/data", "stat [path]"},
@@ -754,6 +757,7 @@ func TestSaveOverUnreadableVoiceMessages(t *testing.T) {
 // Mutation: design.go validate, count every rune as one Latin/Cyrillic rune
 // (cost := units per rune only) -> the Chinese row is accepted -> RED.
 func TestDesignTextCapFollowsSpokenDuration(t *testing.T) {
+	t.Parallel()
 	in := func(text string) *DesignInput { return &DesignInput{Description: "d", Text: text, Takes: 1} }
 	for _, tc := range []struct {
 		name string
@@ -804,6 +808,7 @@ func TestVoiceReadErrorTellsRemovedFromHalfRemoved(t *testing.T) {
 // Mutation: design.go absPathStart, drop `[`, backtick, `<` and `>` from the
 // start class -> every row but the first leaks -> RED.
 func TestScrubStrayPathAfterMarkupEdge(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ in, want string }{
 		{"see [/tmp/a](x) now", "see [[path]](x) now"},
 		{"<b>/tmp/c</b>", "<b>[path]</b>"},
@@ -824,6 +829,7 @@ func TestScrubStrayPathAfterMarkupEdge(t *testing.T) {
 // Mutation: design.go scrubStrayPath, accept only the "/v1/" prefix again ->
 // the "/v1" and "/v2" rows are scrubbed -> RED.
 func TestScrubStrayPathKeepsBareAPIWord(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ in, want string }{
 		{"GET /v1 failed", "GET /v1 failed"},
 		{"GET /v1: denied", "GET /v1: denied"},
@@ -852,6 +858,7 @@ func TestScrubStrayPathKeepsBareAPIWord(t *testing.T) {
 // Mutation: design.go scrubStrayPath, end the path at the first quote again
 // (regex `[^\s"'():]+`) -> the first row leaks "s.wav" -> RED.
 func TestScrubStrayPathKeepsGluedDelimiterInName(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ in, want string }{
 		{"cannot open '/stray/it's.wav'", "cannot open '[path]'"},
 		{"cannot open /stray/take[1]-2.wav now", "cannot open [path] now"},

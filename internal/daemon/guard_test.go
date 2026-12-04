@@ -34,6 +34,7 @@ func servedHandler(t *testing.T) http.Handler {
 // Mutation: revert the entry to 2*d.Cfg.STTTimeout + 2*time.Minute in
 // ServerConfig -> RED.
 func TestTranscribeToolTimeoutScales(t *testing.T) {
+	t.Parallel()
 	d := newTestDaemon(t, t.TempDir(), nil)
 	// not the defaults, so a hardcoded entry cannot pass
 	d.Cfg.STTTimeout = 30 * time.Second
@@ -51,6 +52,7 @@ func TestTranscribeToolTimeoutScales(t *testing.T) {
 // client seeing a dropped connection. The go-mcpserver version in go.mod has no per-route deadline either.
 // Mutation: add `WriteTimeout: 30 * time.Second` to ServerConfig -> RED.
 func TestServerSetsNoWriteDeadline(t *testing.T) {
+	t.Parallel()
 	d := newTestDaemon(t, t.TempDir(), nil)
 	if got := d.ServerConfig("test").WriteTimeout; got != 0 {
 		t.Fatalf("WriteTimeout = %s: the server would cut off any answer slower than that (voice add allows 120 s, transcribe hours)", got)
@@ -63,6 +65,7 @@ func TestServerSetsNoWriteDeadline(t *testing.T) {
 // Mutation: drop ToolKeepaliveInterval from ServerConfig, or set
 // JSONResponse: true -> RED.
 func TestLongToolCallsKeepTheStreamWarm(t *testing.T) {
+	t.Parallel()
 	d := newTestDaemon(t, t.TempDir(), nil)
 	cfg := d.ServerConfig("test")
 	if cfg.ToolKeepaliveInterval <= 0 {
@@ -74,6 +77,7 @@ func TestLongToolCallsKeepTheStreamWarm(t *testing.T) {
 }
 
 func TestGuard(t *testing.T) {
+	t.Parallel()
 	h := servedHandler(t)
 	voiceBody := `{"name":"ben","audio_path":"/tmp/x.wav"}`
 	// A well-formed multipart body (fields only, no file): reaching the
@@ -155,6 +159,7 @@ func TestGuard(t *testing.T) {
 // is the exact path, so a sibling path, another POST route, a different content type and any browser-sent form
 // (cross-site, same-site, rebound host) stay refused.
 func TestGuardTranscriptsMultipart(t *testing.T) {
+	t.Parallel()
 	h := servedHandler(t)
 	mpBody := "--xx\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nx\r\n--xx--\r\n"
 	mpType := "multipart/form-data; boundary=xx"

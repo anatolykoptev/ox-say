@@ -20,6 +20,6 @@ func TestNoNewChildren(t *testing.T) {
 	_ = cmd.Process.Kill()
 	_, _ = cmd.Process.Wait()
 	done := make(chan struct{})
-	go func() { time.Sleep(0); NoNewChildren(t, before); close(done) }()
+	go func() { time.Sleep(0); NoNewChildren(t, before, ""); close(done) }()
 	<-done
 }

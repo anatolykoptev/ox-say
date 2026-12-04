@@ -54,6 +54,7 @@ func patchTitle(t *testing.T, mux http.Handler, id, body string) *httptest.Respo
 // Mutation: internal/meeting/rename.go Rename, leave NotesMD out of headingFiles -> RED (the notes keep the old
 // heading).
 func TestPatchRenamesTheMeetingEverywhere(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	m, dir := processedMeeting(t, d, "Old name")
 	rec := patchTitle(t, mux, m.ID, `{"title":"  Бюджет на квартал\n"}`)
@@ -84,6 +85,7 @@ func TestPatchRenamesTheMeetingEverywhere(t *testing.T) {
 // The create rules apply: the same caps, the same control-character cleaning, the same refusals and error shapes.
 // Mutation: internal/daemon/meetings_http.go handleMeetingRename, skip the shared title check -> RED.
 func TestPatchTitleHasTheCreateRules(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	m, _ := processedMeeting(t, d, "Keep")
 	title := func() string { l, _ := d.Meet.Store.Load(m.ID); return l.Title }
@@ -120,6 +122,7 @@ func TestPatchTitleHasTheCreateRules(t *testing.T) {
 
 // 404 for an id nobody has; 409, in plain words, while the meeting is being recorded or processed.
 func TestPatchTitleUnknownAndBusyMeetings(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	if rec := patchTitle(t, mux, "20260101-000000-abcdef", `{"title":"x"}`); rec.Code != http.StatusNotFound {
 		t.Errorf("unknown: %d %s", rec.Code, rec.Body)
@@ -136,6 +139,7 @@ func TestPatchTitleUnknownAndBusyMeetings(t *testing.T) {
 
 // The app's calls pass the guard exactly as they are sent: loopback Host, JSON body, no Origin.
 func TestSearchRenameAndAudioPassTheGuard(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	h := servedFor(t, d)

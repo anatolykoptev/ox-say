@@ -81,6 +81,7 @@ func logBuf(d *Daemon) *bytes.Buffer {
 // quiet tone stays at about -34 -> RED. Mutation: drop "-ar", strconv.Itoa(rate)
 // (and renderLevel's own output-rate self-check) -> the limiter's rate comes out -> RED.
 func TestLoudnormHitsTargetAtTheEngineRate(t *testing.T) {
+	t.Parallel()
 	for _, rate := range []int{testutil.VoxRate, testutil.QwenRate} {
 		got, note, err := loudnorm(context.Background(), t.TempDir(), toneBytes(rate), testTargetLUFS)
 		if err != nil {
@@ -103,6 +104,7 @@ func TestLoudnormHitsTargetAtTheEngineRate(t *testing.T) {
 // Mutation: loudnessTarget, drop delete(body, fieldLoudness) -> the field
 // would reach the engine -> RED.
 func TestLoudnessTargetValidates(t *testing.T) {
+	t.Parallel()
 	for _, bad := range []any{"loud", "-16", true, -60.0, -40.5, -4.9, 0.0, 12.0, math.NaN(), math.Inf(-1), json.Number("-80")} {
 		body := map[string]any{"loudness_lufs": bad}
 		if v, err := loudnessTarget(body); err == nil {
@@ -498,6 +500,7 @@ func meterOf(t *testing.T, audio []byte, inputArgs ...string) (lufs, truePeak fl
 // Mutation: loudness.go, loudnessRefinements = 4 -> 0 -> the -14 case lands
 // 1.3 LU under (the limiter costs loudness) -> RED.
 func TestLoudnormHoldsTheCeilingAndHitsTheTargetOnPeakyTakes(t *testing.T) {
+	t.Parallel()
 	for _, rate := range []int{testutil.VoxRate, testutil.QwenRate} {
 		for _, secs := range []int{8, 2} {
 			take := peakyBytes(rate, secs)
@@ -540,6 +543,7 @@ const onsetSlackSamples = 4
 // Mutation: loudness.go measureFilter, `if secs >= gatingBlockSec` -> `if true`
 // -> the 0.3 s clip reads as silence and the take is refused -> RED.
 func TestLoudnormLevelsAClipShorterThanOneGatingBlock(t *testing.T) {
+	t.Parallel()
 	const (
 		clipSecs = 0.3
 		loops    = 12
@@ -665,6 +669,7 @@ func fileLUFS(t *testing.T, path string) float64 {
 // Mutation: loudness.go levelTo, on errUnmeasurable carry on with gain 0 and
 // return nil -> the silent file succeeds -> RED.
 func TestLoudnormFileStrictConstantGain(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	in, out := writeStepFile(t, dir), filepath.Join(dir, "out.wav")
 	if err := loudnormFile(context.Background(), in, out, testTargetLUFS); err != nil {
@@ -740,6 +745,7 @@ func TestLoudnormFileMeasureFailureIsAnError(t *testing.T) {
 
 // loudnormFile refuses what is not a PCM WAV before it starts ffmpeg.
 func TestLoudnormFileRefusesNonWAV(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	in := filepath.Join(dir, "x.wav")
 	if err := os.WriteFile(in, []byte("nope"), 0o644); err != nil {
@@ -753,6 +759,7 @@ func TestLoudnormFileRefusesNonWAV(t *testing.T) {
 // Both passes are bounded in proportion to the audio.
 // Mutation: postprocess.go loudnormFileTimeout, drop the passes factor -> RED.
 func TestLoudnormFileTimeoutScalesWithDuration(t *testing.T) {
+	t.Parallel()
 	short, long := loudnormFileTimeout(10), loudnormFileTimeout(3600)
 	if short < loudnormPasses*loudnormFileBase {
 		t.Errorf("a 10 s file gets only %v", short)
@@ -768,6 +775,7 @@ func TestLoudnormFileTimeoutScalesWithDuration(t *testing.T) {
 // Mutation: loudness.go, limitNoteDB = 6.0 -> 100 -> the peaky case reads
 // as a light touch -> RED.
 func TestLoudnormFileReportsLimiting(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	peaky := filepath.Join(dir, "peaky.wav")
 	if err := os.WriteFile(peaky, peakyBytes(testutil.VoxRate, 8), 0o644); err != nil {
@@ -832,6 +840,7 @@ func onsetOf(wav []byte) int {
 // Mutation: loudness.go levelFilter, drop ":latency=true" -> the click moves by
 // 240 samples and the take is 5 ms short -> RED.
 func TestLimiterOnlyMovesThePeaks(t *testing.T) {
+	t.Parallel()
 	// A loud take whose limited peaks land on the ceiling: with auto-level on,
 	// the limiter lifts them to 0 dBFS (this fixture reads 0.00 then).
 	loud := modulatedBytes(testutil.VoxRate, 6, 0.2)
@@ -859,6 +868,7 @@ func TestLimiterOnlyMovesThePeaks(t *testing.T) {
 // could clip silently. The per-channel keys count; NaN readings are ignored.
 // Mutation: loudness.go scanLevel, `sawLUFS && sawTP` -> `sawLUFS` -> RED.
 func TestScanLevelNeedsTheTruePeak(t *testing.T) {
+	t.Parallel()
 	if _, ok := scanLevel(strings.NewReader("lavfi.r128.I=-20.0\n")); ok {
 		t.Error("a reading without a true peak was accepted")
 	}

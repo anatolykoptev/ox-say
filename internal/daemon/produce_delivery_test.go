@@ -90,6 +90,7 @@ func takeKeys(c vproject.Chunk) map[string]bool {
 // Mutation: produce_ops.go applyDelivery, treat the job's mode as auto
 // (`oldMode := cloneUltimate`) -> the op is refused -> RED.
 func TestDeliveryStyleRendersOnlyThatChunk(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	d, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -143,6 +144,7 @@ func TestDeliveryStyleRendersOnlyThatChunk(t *testing.T) {
 // the op is refused with 409 and nothing changes, nothing renders.
 // Mutation: produce_ops.go applyDelivery, drop the refusal -> RED.
 func TestDeliveryStyleOnAutoCloneIsRefused(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -188,6 +190,7 @@ func TestDeliveryStyleOnAutoCloneIsRefused(t *testing.T) {
 // length moves by the pause delta within a frame.
 // Mutation: produce.go run, ignore the assemble-only flag -> "quiet" events -> RED.
 func TestDeliveryPauseReassemblesOnly(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -229,6 +232,7 @@ func TestDeliveryPauseReassemblesOnly(t *testing.T) {
 // Mutation: produce_ops.go validateDelivery, restore the plain range check
 // -> the 0 is a 400 -> RED.
 func TestDeliveryPauseZeroClearsIt(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -264,6 +268,7 @@ func TestDeliveryPauseZeroClearsIt(t *testing.T) {
 // Mutation: produce_ops.go deliveryPauseOK, restore the plain range check
 // -> 0, NaN and ±Inf are judged by it -> RED.
 func TestValidateDeliveryPauseBounds(t *testing.T) {
+	t.Parallel()
 	m := &vproject.Manifest{Chunks: []vproject.Chunk{{Index: 0}}}
 	n, zero := 0, 0.0
 	if _, err := validateDelivery(m, []deliveryEntry{{N: &n, PauseAfter: &zero}}, false); err != nil {
@@ -285,6 +290,7 @@ func TestValidateDeliveryPauseBounds(t *testing.T) {
 // effective style -> the op supersedes and rewrites -> RED.
 // Mutation: produce_ops.go deliver, drop `c.Style = styles[i]` -> the pin is lost -> RED.
 func TestDeliveryStyleMatchingTheEffectiveIsANoOp(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -310,6 +316,7 @@ func TestDeliveryStyleMatchingTheEffectiveIsANoOp(t *testing.T) {
 // Mutation: produce_ops.go deliver, supersede on `styles[i] != eff[*e.N]` (the
 // stored request against the effective style) -> a wasted render -> RED.
 func TestDeliveryClearingAnInheritedStyleIsANoOpRun(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -336,6 +343,7 @@ func TestDeliveryClearingAnInheritedStyleIsANoOpRun(t *testing.T) {
 // Mutation: produce.go pruneTakes, drop Superseded from keep -> the revert
 // renders again -> RED.
 func TestDeliveryStyleRevertHitsTheTakeCache(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -374,6 +382,7 @@ func TestDeliveryStyleRevertHitsTheTakeCache(t *testing.T) {
 // Mutation: produce_ops.go applyDelivery, skip the validation pass -> the
 // invalid batch applies -> RED.
 func TestDeliveryBatchIsAtomic(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -438,6 +447,7 @@ func TestDeliveryBatchIsAtomic(t *testing.T) {
 // D7: the same single-chunk style change through MCP produce_edit, plus a
 // batch call (the tool takes both forms).
 func TestProduceEditDeliveryOverMCP(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	cs := produceMCPSession(t, f)
 	id := mcpProduceDone(t, cs, map[string]any{"script": "Первое. Второе.\n\nТретье.", "voice": "nar", "style": "calm"})

@@ -32,6 +32,7 @@ func approvedPair(t *testing.T, d *Daemon, heard, meant string) {
 
 // Mutation: glossary_http.go correctSessionBody, return body unconditionally -> RED.
 func TestCorrectSessionBody(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	in := []byte(`{"done":true,"text":"открой Воксей","segments":[{"s":0,"e":1.5,"text":"открой Воксей","cut":"final"}],"ms":12}`)
@@ -70,6 +71,7 @@ func TestCorrectSessionBody(t *testing.T) {
 // Mutation: apply.go ApplyResult, keep the per-segment Apply -> RED
 // (Segments keep the split heard form while Text is corrected).
 func TestApplyResultSpansSegments(t *testing.T) {
+	t.Parallel()
 	pairs := []glossary.Pair{{Heard: "pill versus pasted", Meant: "built vs tested", Status: glossary.Active}}
 	res := &stt.Result{
 		Text: "said pill versus pasted and more",
@@ -118,6 +120,7 @@ func TestApplyResultSpansSegments(t *testing.T) {
 // Mutation: apply.go applySegments, skip the end-time merge -> RED (the kept
 // segment ends where its own text used to).
 func TestApplyResultSpansSegmentsKeepsTime(t *testing.T) {
+	t.Parallel()
 	pairs := []glossary.Pair{{Heard: "окс сей", Meant: "OxSay", Status: glossary.Active}}
 	res := &stt.Result{
 		Text: "окс сей",
@@ -166,6 +169,7 @@ func TestApplyResultSpansSegmentsKeepsTime(t *testing.T) {
 
 // Mutation: glossary_http.go correctResult, skip ApplyResult -> RED.
 func TestCorrectResult(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	approvedPair(t, d, "Воксей", "OxSay")
@@ -369,6 +373,7 @@ func TestTranscriptReadAppliesGlossary(t *testing.T) {
 // not touch.
 // Mutation: internal/daemon/meetings.go initMeetings, do not pass Deps.Correct -> RED.
 func TestMeetingTranscriptAppliesGlossary(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	p, err := d.Glossary.Add("next steps", "action items", "")
 	if err != nil {

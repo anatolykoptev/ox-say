@@ -71,6 +71,7 @@ func ownerAuth(t *testing.T, d *Daemon) map[string]string {
 
 // Mutation: http.go Routes, delete the `d.glossaryRoutes(mux)` line -> RED (404 on every call).
 func TestGlossaryRoutes(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	auth := ownerAuth(t, d)
@@ -127,6 +128,7 @@ func TestGlossaryRoutes(t *testing.T) {
 // an agent files candidates, it never settles them.
 // Mutation: glossary_http.go handleGlossaryStatus, delete the ownerOK check -> RED.
 func TestGlossaryStatusIsOwnerOnly(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 
@@ -177,6 +179,7 @@ func TestGlossaryStatusIsOwnerOnly(t *testing.T) {
 // Mutation: glossary_http.go ownerToken, return any non-empty trimmed
 // content -> RED (the short file is used as the bearer).
 func TestOwnerTokenFile(t *testing.T) {
+	t.Parallel()
 	valid := strings.Repeat("a1", 32)
 	put := func(t *testing.T, home, data string, mode os.FileMode) string {
 		t.Helper()
@@ -274,6 +277,7 @@ func TestOwnerTokenFile(t *testing.T) {
 // A broken glossary costs the corrections, never the text, and warns once per job, not once per line.
 // Mutation: glossary_http.go corrector, call d.glossaryPairs() inside the returned closure -> RED (3 warnings).
 func TestCorrectorLoadsOnceAndFailsOpen(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	h := &msgLog{}
@@ -297,6 +301,7 @@ func TestCorrectorLoadsOnceAndFailsOpen(t *testing.T) {
 // picked up the next call.
 // Mutation: glossary_http.go glossaryPairs, drop the `k == d.glKey` return -> RED (two loads).
 func TestGlossaryPairsCachesByFileState(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 
@@ -328,6 +333,7 @@ func TestGlossaryPairsCachesByFileState(t *testing.T) {
 // Mutation: glossary_http.go handleGlossaryAdd/handleGlossaryStatus, drop
 // the invalidate call -> RED (the cache still serves seen 1).
 func TestGlossaryPairsDropsCacheOnOwnWrite(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	auth := ownerAuth(t, d)
@@ -367,6 +373,7 @@ func TestGlossaryPairsDropsCacheOnOwnWrite(t *testing.T) {
 // mtime+size pair — then stays quiet until the file changes; corrections
 // still fail open.
 func TestGlossaryPairsWarnsOncePerState(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	h := &msgLog{}
@@ -402,6 +409,7 @@ func TestGlossaryPairsWarnsOncePerState(t *testing.T) {
 // Mutation: glossary_http.go glossaryRoutes, register the edit route on a handler without the ownerOK check -> RED.
 // Mutation: same for the purge route (DELETE /v1/glossary/{id}) -> RED.
 func TestGlossaryEditAndPurgeAreOwnerOnly(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 
@@ -428,6 +436,7 @@ func TestGlossaryEditAndPurgeAreOwnerOnly(t *testing.T) {
 }
 
 func TestGlossaryOwnerEditAndPurge(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	auth := ownerAuth(t, d)
@@ -481,6 +490,7 @@ func TestGlossaryOwnerEditAndPurge(t *testing.T) {
 // Mutation: glossary_http.go handleGlossaryEdit, writeErr(..., err.Error()) instead of glossaryMessage -> RED.
 // Mutation: same in handleGlossaryPurge -> RED.
 func TestGlossaryErrorsCarryNoHomePath(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	auth := ownerAuth(t, d)
@@ -508,6 +518,7 @@ func TestGlossaryErrorsCarryNoHomePath(t *testing.T) {
 // Mutation: glossary_http.go handleGlossaryAdd, `d.heardIsVetted(in.Heard)` -> `true` -> RED («давайте» goes active
 // and «давайте начнем» becomes «Devin начнем»).
 func TestGlossaryAddMistakenFilingsStayCandidates(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	add := func(heard, ctx string) glossary.Pair {

@@ -100,6 +100,7 @@ func rawRequest(t *testing.T, method, base, escaped string) int {
 }
 
 func TestModelsListReportsInstalledAndSizes(t *testing.T) {
+	t.Parallel()
 	d, base, _ := modelsServer(t)
 	put(t, d.Cfg.NotesModel, 4096)
 	list := listModels(t, base)
@@ -140,6 +141,7 @@ func TestModelsListReportsInstalledAndSizes(t *testing.T) {
 // A host no catalog row serves has no automatic entry at all (every Apple Silicon and Intel Mac is served one); the
 // models list still renders its catalog rows instead of dereferencing that absent default.
 func TestNotesModelRowsTolerateNoAutomaticEntry(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, func(c *config.Config) {
 		c.HostArch = "riscv64"
 		c.HostMacOSMajor = 15
@@ -159,6 +161,7 @@ func TestNotesModelRowsTolerateNoAutomaticEntry(t *testing.T) {
 // The list is read when the Models section opens, so it must not cost more on a big model: one stat per file, no walk,
 // no read. A 4 GiB sparse file stands for the real 3 GB ones.
 func TestModelsListStatsFilesWithoutReadingThem(t *testing.T) {
+	t.Parallel()
 	d, base, _ := modelsServer(t)
 	put(t, d.Cfg.VoxCPM2Model, 0)
 	if err := os.Truncate(d.Cfg.VoxCPM2Model, 4<<30); err != nil {
@@ -186,6 +189,7 @@ func TestModelsListStatsFilesWithoutReadingThem(t *testing.T) {
 }
 
 func TestDeleteRemovesOnlyThePinnedOptionalModel(t *testing.T) {
+	t.Parallel()
 	d, base, models := modelsServer(t)
 	d.Cfg.Model = filepath.Join(models, "talker.gguf")
 	d.Cfg.Codec = filepath.Join(models, "codec.gguf")
@@ -214,6 +218,7 @@ func TestDeleteRemovesOnlyThePinnedOptionalModel(t *testing.T) {
 }
 
 func TestDeleteNeverTouchesAUsersOwnFile(t *testing.T) {
+	t.Parallel()
 	d, base, models := modelsServer(t)
 	own := filepath.Join(models, "my-notes-model.gguf")
 	put(t, own, 1)
@@ -228,6 +233,7 @@ func TestDeleteNeverTouchesAUsersOwnFile(t *testing.T) {
 
 // An unset or relative configured path would resolve against the daemon's working directory.
 func TestDeleteRefusesAnEmptyOrRelativeConfiguredPath(t *testing.T) {
+	t.Parallel()
 	d, base, _ := modelsServer(t)
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -253,6 +259,7 @@ func TestDeleteRefusesAnEmptyOrRelativeConfiguredPath(t *testing.T) {
 
 // Nothing in the request path reaches the filesystem: the id picks a row of a fixed table.
 func TestDeleteIdsNeverReachTheFilesystem(t *testing.T) {
+	t.Parallel()
 	d, base, models := modelsServer(t)
 	put(t, d.Cfg.NotesModel, 1)
 	put(t, d.Cfg.STTWhisperModel, 1)
@@ -301,6 +308,7 @@ func TestDeleteIdsNeverReachTheFilesystem(t *testing.T) {
 }
 
 func TestDeleteOfAKnownButNotInstalledModelIs404(t *testing.T) {
+	t.Parallel()
 	_, base, _ := modelsServer(t)
 	for _, id := range []string{"voxcpm2", "whisper", "notes"} {
 		if code, body := doJSON(t, http.MethodDelete, base+"/v1/models/"+id, ""); code != http.StatusNotFound || !strings.Contains(body, "not installed") {
@@ -312,6 +320,7 @@ func TestDeleteOfAKnownButNotInstalledModelIs404(t *testing.T) {
 // A model kept on another disk is a link in the models folder. The delete does not follow it and does not remove it:
 // the data would stay and the list would say the model is gone.
 func TestDeleteDoesNotFollowOrRemoveALink(t *testing.T) {
+	t.Parallel()
 	d, base, models := modelsServer(t)
 	target := filepath.Join(filepath.Dir(models), "elsewhere", "real.gguf")
 	put(t, target, 7)
@@ -331,6 +340,7 @@ func TestDeleteDoesNotFollowOrRemoveALink(t *testing.T) {
 
 // The models folder itself may be a link to another disk: the file inside is ours and is removed there.
 func TestDeleteInsideALinkedModelsFolderRemovesTheFile(t *testing.T) {
+	t.Parallel()
 	_, base, models := modelsServer(t)
 	real := filepath.Join(filepath.Dir(models), "external")
 	put(t, filepath.Join(real, config.NotesModelFile), 3)
@@ -352,6 +362,7 @@ func TestDeleteInsideALinkedModelsFolderRemovesTheFile(t *testing.T) {
 }
 
 func TestDeleteIsRefusedWhileTheLaneIsBusy(t *testing.T) {
+	t.Parallel()
 	d, base, _ := modelsServer(t)
 	put(t, d.Cfg.STTWhisperModel, 1)
 	d.transcribing.Add(1)
@@ -369,6 +380,7 @@ func TestDeleteIsRefusedWhileTheLaneIsBusy(t *testing.T) {
 
 // The studio voice is read by a speech request, a design and a produce job; each keeps the file.
 func TestDeleteOfTheStudioVoiceWaitsForEveryLaneThatReadsIt(t *testing.T) {
+	t.Parallel()
 	d, base, _ := modelsServer(t)
 	put(t, d.Cfg.VoxCPM2Model, 1)
 	lanes := map[string]func() func(){
@@ -399,6 +411,7 @@ func TestDeleteOfTheStudioVoiceWaitsForEveryLaneThatReadsIt(t *testing.T) {
 // The notes model is read by a meeting that is queued or running, by a meeting still being recorded (its notes are made
 // when it ends), and written by a download.
 func TestDeleteOfTheNotesModelWaitsForMeetingsAndDownloads(t *testing.T) {
+	t.Parallel()
 	d, base, _ := modelsServer(t)
 	put(t, d.Cfg.NotesModel, 1)
 	refused := func(what string) {
@@ -504,6 +517,7 @@ func TestDeleteLeavesAnEngineThatIsServingARequest(t *testing.T) {
 // Diarization is not in the table: no id reaches it, and its readiness marker (written last by fetch-models.sh) is
 // untouched, so DiarModelsReady keeps telling the truth.
 func TestDeleteCannotReachTheDiarizationModels(t *testing.T) {
+	t.Parallel()
 	d, base, _ := modelsServer(t)
 	dir, marker := "nemotron-3-diarization", ".ox-say-revision"
 	path := filepath.Join(d.Cfg.DiarModelsDir(), dir, marker)
@@ -537,6 +551,7 @@ func TestDeleteCannotReachTheDiarizationModels(t *testing.T) {
 // bodies only: DELETE has none, and POST /v1/models is not a route.
 // Mutation: internal/daemon/guard.go Guard, `protected := http.NewCrossOriginProtection().Handler(next)` -> `protected := next` -> RED.
 func TestModelsAreProtectedFromCrossSiteRequests(t *testing.T) {
+	t.Parallel()
 	d, _, _ := modelsServer(t)
 	put(t, d.Cfg.NotesModel, 1)
 	h := servedFor(t, d)
@@ -657,6 +672,7 @@ func TestDeleteWaitsForAnEngineThatIsStarting(t *testing.T) {
 
 // A file that cannot be removed is an error the caller reads, not a 204.
 func TestDeleteReportsAFileThatCannotBeRemoved(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root removes files from a read-only folder")
 	}
@@ -695,6 +711,7 @@ func startManagedNotesFake(t *testing.T) (*Daemon, string) {
 // GET still lists it, with removable false so the app hides the button.
 // Mutation: internal/daemon/models.go removeModel, delete the `!d.inModelsDir(path)` check -> RED.
 func TestDeleteRefusesAModelManagedOutsideTheModelsFolder(t *testing.T) {
+	t.Parallel()
 	d, base, _ := modelsServer(t)
 	other := filepath.Join(filepath.Dir(d.Cfg.Home), "elsewhere", config.NotesModelFile)
 	put(t, other, 5)
@@ -722,6 +739,7 @@ func TestDeleteRefusesAModelManagedOutsideTheModelsFolder(t *testing.T) {
 // Mutation: internal/daemon/models.go modelEntries, `e.Removable = d.inModelsDir(def.removal.file(d))` in place of the
 // checkRemovable call (a folder-only check) -> RED.
 func TestRemovableInGetAgreesWithDelete(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		setup  func(d *Daemon, models string)
@@ -789,6 +807,7 @@ func TestDeleteTreatsASlowEngineExitAsStopped(t *testing.T) {
 // Every 400 and 409 leaves one Info line with the model and the reason, and no path.
 // Mutation: internal/daemon/models.go handleModelDelete, delete the `d.log.Info("model removal refused"` call -> RED.
 func TestDeleteLogsItsRefusals(t *testing.T) {
+	t.Parallel()
 	d, base, models := modelsServer(t)
 	var buf bytes.Buffer
 	d.log = slog.New(slog.NewTextHandler(&buf, nil))
@@ -814,6 +833,7 @@ func TestDeleteLogsItsRefusals(t *testing.T) {
 // drop the dirEntry branch -> the delete rows go RED (the basename check compares the folder with Files[0].Name); drop the
 // marker test in checkRemovableDir -> the foreign-folder row goes RED.
 func TestMLXCatalogModelIsInstalledAndRemovableByOwnership(t *testing.T) {
+	t.Parallel()
 	const rev = "0123456789abcdef0123456789abcdef01234567"
 	row := config.NotesModelEntry{
 		ID: "mlx-test", Kind: config.NotesKindStandard, Name: "MLX test",
@@ -884,6 +904,7 @@ func TestMLXCatalogModelIsInstalledAndRemovableByOwnership(t *testing.T) {
 // custom row used fileSize, which rejects a directory, and reported it missing (re-review of #708).
 // Mutation: notesCustomEntry, back to the fileSize check for Installed -> RED.
 func TestCustomMLXFolderIsInstalledOnBothRows(t *testing.T) {
+	t.Parallel()
 	d, base, _ := modelsServer(t)
 	d.Cfg.HostArch, d.Cfg.HostMacOSMajor, d.Cfg.HostMemoryBytes = "arm64", 15, 64<<30
 	own := filepath.Join(t.TempDir(), "own-mlx")

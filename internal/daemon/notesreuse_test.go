@@ -444,6 +444,7 @@ func TestInstallBudgetsOnlyWhatIsLeftToDownloadWhenALocalCopyExists(t *testing.T
 // staging directory is never published.
 // Mutation: fetch-models.sh, skip hashing a staged file that has the right size -> RED.
 func TestFetchScriptHashesEveryStagedFileAtPublication(t *testing.T) {
+	t.Parallel()
 	script, err := filepath.Abs("../../scripts/fetch-models.sh")
 	if err != nil {
 		t.Fatal(err)
@@ -490,6 +491,7 @@ func TestFetchScriptHashesEveryStagedFileAtPublication(t *testing.T) {
 
 // notes_model_sources is an owner-only setting that must be absolute and bounded.
 func TestNotesModelSourcesSettingValidatesAndIsOwnerOnly(t *testing.T) {
+	t.Parallel()
 	list := func(p ...string) *meetingSettingsIn { return &meetingSettingsIn{NotesModelSources: &p} }
 	if msg := list("/Users/x/models", "/Volumes/ssd/mlx").validate(); msg != "" {
 		t.Fatalf("a good list was refused: %s", msg)
@@ -559,6 +561,7 @@ func TestSeedPlacesOnlyIntoAStagingDirectoryTheInstallerMade(t *testing.T) {
 // outside the manifest.
 // Mutation: drop notesTreeExtras from checkRemovableDir -> RED (the DELETE answers 204 and removes the user's file).
 func TestRecursiveDeletesRefuseAModelDirectoryWithUserFiles(t *testing.T) {
+	t.Parallel()
 	const rev = "0123456789abcdef0123456789abcdef01234567"
 	e := reuseEntry(reuseFiles, reuseOrder...)
 	e.ID = "mlx-test"
@@ -721,6 +724,7 @@ func TestInPlaceModelIsVerifiedAgainBeforeItIsLoadedWhenItChanged(t *testing.T) 
 // first file, replaced while the second is hashed) is caught by the identity re-check at publication.
 // Mutation: drop the identity loop before the marker write -> RED (the replaced file is published).
 func TestFetchScriptRefusesAFileReplacedAfterItsHash(t *testing.T) {
+	t.Parallel()
 	script, err := filepath.Abs("../../scripts/fetch-models.sh")
 	if err != nil {
 		t.Fatal(err)

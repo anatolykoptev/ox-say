@@ -19,6 +19,7 @@ import (
 // Mutation: voxcpm2.go buildVoxCPM2, `budgetSec: lengthBudget(input)` ->
 // `budgetSec: budgetBaseSec + float64(utf8.RuneCountInString(input))/budgetCharsPerSec` -> RED.
 func TestVoxBudgetCountsDigitsAsSpoken(t *testing.T) {
+	t.Parallel()
 	plain, err := buildVoxCPM2(map[string]any{"input": "In the year"}, nil, "")
 	if err != nil {
 		t.Fatal(err)
@@ -41,6 +42,7 @@ func TestVoxBudgetCountsDigitsAsSpoken(t *testing.T) {
 // must not say "design:".
 // Mutation: design.go publicError, the Warn message back to "design: error ..." -> RED.
 func TestPublicErrorLogLabelIsNeutral(t *testing.T) {
+	t.Parallel()
 	d := newTestDaemon(t, t.TempDir(), nil)
 	var buf bytes.Buffer
 	d.log = slog.New(slog.NewTextHandler(&buf, nil))
@@ -60,6 +62,7 @@ func TestPublicErrorLogLabelIsNeutral(t *testing.T) {
 // 16-bit, anything else is not squeezed to pcm_s16le.
 // Mutation: loudness.go renderLevel, `levelCodec(src)` -> `"pcm_s16le"` -> RED (float32 row).
 func TestRenderLevelKeepsTheSampleFormat(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for _, tc := range []struct {
 		name string

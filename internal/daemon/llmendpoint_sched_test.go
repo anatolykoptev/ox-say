@@ -47,6 +47,7 @@ func slotBusy(s *reqSlot) bool {
 
 // A notes call that queues behind waiting endpoint requests is served first.
 func TestReqSlotNotesCallJumpsTheEndpointQueue(t *testing.T) {
+	t.Parallel()
 	s := newReqSlot()
 	if err := s.take(t.Context(), false); err != nil {
 		t.Fatal(err)
@@ -80,6 +81,7 @@ func TestReqSlotNotesCallJumpsTheEndpointQueue(t *testing.T) {
 
 // takeNotesSlot never succeeds after its deadline, free slot or not.
 func TestReqSlotNeverSucceedsAfterTheDeadline(t *testing.T) {
+	t.Parallel()
 	s := newReqSlot()
 	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()

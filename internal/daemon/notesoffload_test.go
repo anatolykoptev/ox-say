@@ -8,6 +8,7 @@ import (
 )
 
 func TestParseNotesOffload(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		log  string

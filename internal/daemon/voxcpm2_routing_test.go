@@ -208,6 +208,7 @@ func TestNearMissWarningClipsTheEchoedName(t *testing.T) {
 // Mutation: internal/vscript/style.go styleDrops, remove "()" from the string
 // -> RED.
 func TestVoxStyleBracketsOnlyInstructKeepsVoiceStyle(t *testing.T) {
+	t.Parallel()
 	v := &voices.Voice{Name: "nar", Meta: voices.Meta{Style: "calm"}}
 	for _, in := range []string{"()", " ( ) ", "（）"} {
 		got, err := voxStyle(map[string]any{fieldInstruct: in}, v)
@@ -245,6 +246,7 @@ func TestVoxCPM2CapExplainsNumberExpansion(t *testing.T) {
 // Mutation: voxcpm2.go buildVoxCPM2, `vscript.StartsWithParen(input)` ->
 // `strings.HasPrefix(strings.TrimSpace(input), "(")` -> RED.
 func TestVoxCPM2ParenGuardSeesThroughFormatCharacters(t *testing.T) {
+	t.Parallel()
 	for _, in := range []string{"\u200b(aside) x", "\ufeff (aside) x", "\u202e(aside) x", " \u200b\u200d(aside) x"} {
 		_, err := buildVoxCPM2(map[string]any{"input": in, "instructions": "calm"}, nil, "")
 		if err == nil || !strings.Contains(err.Error(), "style tag") {

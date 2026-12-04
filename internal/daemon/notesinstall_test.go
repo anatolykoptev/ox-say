@@ -720,6 +720,7 @@ func TestNotesUpstreamProbeUsesTheFirstManifestFile(t *testing.T) {
 // manifest, a dangling index link is an unusable index, and an index that lists no files validates nothing.
 // Mutation: inspectMLXFolder, drop the manifest check / treat a dangling link as absent / skip an empty weight_map -> RED.
 func TestNotesMLXFolderAdmissionIsNoWeakerThanTheInstall(t *testing.T) {
+	t.Parallel()
 	withMLXCatalog(t)
 	root := t.TempDir()
 	// A folder that is the catalog's own model (its directory name is the entry's) must match the manifest.
@@ -763,6 +764,7 @@ func TestNotesMLXFolderAdmissionIsNoWeakerThanTheInstall(t *testing.T) {
 // (#701-7) The FIFO fixture must really be a FIFO: its setup errors fail the test instead of letting it pass without
 // exercising the swap.
 func TestMLXFixtureFIFOIsCreated(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
@@ -851,6 +853,7 @@ func TestNotesPackDownloadResumes(t *testing.T) {
 // A pack that names a path outside itself, or links out, is refused whole and writes nothing outside.
 // Mutation: extractNotesPack, drop the path/link containment checks -> RED.
 func TestNotesPackExtractionStaysInsideItsDirectory(t *testing.T) {
+	t.Parallel()
 	build := func(h *tar.Header, body string) *bytes.Reader {
 		var buf bytes.Buffer
 		gz := gzip.NewWriter(&buf)
@@ -1224,6 +1227,7 @@ func TestNotesPublishDirRestoresTheOldCopyWhenCancelled(t *testing.T) {
 // A cancellation before the rename, when no directory exists at the final path: the staging directory stays where it is.
 // Mutation: notesPublishDir, delete the ctx.Err() check in the missing-destination branch -> RED (the pack is published after the cancel).
 func TestNotesPublishDirDoesNotPublishAfterCancelWhenFinalIsMissing(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	mk := func(name string, files ...string) string {
 		dir := filepath.Join(root, name)
@@ -1256,6 +1260,7 @@ func TestNotesPublishDirDoesNotPublishAfterCancelWhenFinalIsMissing(t *testing.T
 // is empty. A marker that is a directory or a link, a directory of anybody's files and a link to a directory are not ours.
 // Mutation: notesOwnedDir, accept any marker entry (Lstat only) -> the marker-directory and marker-link rows RED.
 func TestNotesOwnedDirIsTheScriptsRule(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	mkdir := func(name string) string {
 		dir := filepath.Join(root, name)
@@ -1287,6 +1292,7 @@ func TestNotesOwnedDirIsTheScriptsRule(t *testing.T) {
 // script that grew a marker name of its own, or a daemon that renamed it, fails here.
 // Mutation: notesDirFetchArgs, pass another marker name -> RED (the script sees the daemon's marked directory as foreign).
 func TestFetchScriptSharesTheDaemonsOwnershipContract(t *testing.T) {
+	t.Parallel()
 	script, err := filepath.Abs("../../scripts/fetch-models.sh")
 	if err != nil {
 		t.Fatal(err)

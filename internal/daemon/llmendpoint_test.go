@@ -363,6 +363,7 @@ func TestLLMEndpointContextInArgv(t *testing.T) {
 // The default endpoint context is 131072 tokens, and the floor is the notes
 // context: a stored value below it never reaches the argv.
 func TestLLMEndpointContextBounds(t *testing.T) {
+	t.Parallel()
 	st := meeting.Settings{LLMEndpoint: meeting.LLMEndpointOn}
 	if got := st.LLMEndpointCtxTokens(); got != meeting.LLMEndpointDefaultCtx {
 		t.Fatalf("unset ctx -> %d, want the default %d", got, meeting.LLMEndpointDefaultCtx)

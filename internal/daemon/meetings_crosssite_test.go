@@ -12,6 +12,7 @@ import (
 // clients send no Sec-Fetch-Site, a page of the daemon's own origin sends same-origin, and a typed address sends none.
 // Mutation: internal/daemon/guard.go Guard, delete the `crossSiteRead(r)` branch -> RED.
 func TestGuardRefusesCrossSiteMeetingReads(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	h := servedFor(t, d)

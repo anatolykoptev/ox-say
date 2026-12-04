@@ -14,6 +14,7 @@ import (
 )
 
 func TestMeetingHTTPJourney(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	rec := call(t, mux, "POST", "/v1/meetings", `{"title":"Plan","labels":{"me":"Anatoly","them":"Other"},"echo_risk":false}`)
 	if rec.Code != http.StatusCreated {
@@ -49,6 +50,7 @@ func TestMeetingHTTPJourney(t *testing.T) {
 }
 
 func TestMeetingCreateDefaultsLabelsAndRejectsUnknownFields(t *testing.T) {
+	t.Parallel()
 	_, mux := meetingFixture(t, nil)
 	rec := call(t, mux, "POST", "/v1/meetings", `{}`)
 	var m createMeetingResponse
@@ -65,6 +67,7 @@ func TestMeetingCreateDefaultsLabelsAndRejectsUnknownFields(t *testing.T) {
 // Mutation: internal/daemon/meetings_http.go handleMeetingDelete, change the
 // case list to `case "x":` -> RED (a queued meeting is deleted mid-work).
 func TestMeetingDeleteRefusedWhileProcessing(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	m, _, _ := d.Meet.Store.Create(meeting.Manifest{}, time.Now())
 	_, _ = d.Meet.Finish(m.ID, time.Now())
@@ -79,6 +82,7 @@ func TestMeetingDeleteRefusedWhileProcessing(t *testing.T) {
 // the SetSettings error mapping to 400 -> RED (a 1-day retention is stored
 // and silently deletes audio a month early... or never).
 func TestMeetingSettingsRoundTripAndValidation(t *testing.T) {
+	t.Parallel()
 	_, mux := meetingFixture(t, nil)
 	if rec := call(t, mux, "PUT", "/v1/meetings/settings", `{"retention_days":90}`); rec.Code != http.StatusOK {
 		t.Fatalf("put = %d %s", rec.Code, rec.Body)
@@ -100,6 +104,7 @@ func TestMeetingSettingsRoundTripAndValidation(t *testing.T) {
 // Mutation: internal/daemon/meetings_http.go meetingErrText, delete the
 // refusal cases -> RED (the id leaks into the app's error text).
 func TestMeetingNotesRefusalIsPlainWords(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	m, _, _ := d.Meet.Store.Create(meeting.Manifest{}, time.Now())
 	if _, err := d.Meet.Store.Update(m.ID, func(mm *meeting.Manifest) {
@@ -132,6 +137,7 @@ func TestMeetingNotesRefusalIsPlainWords(t *testing.T) {
 // Mutation: internal/daemon/meetings_http.go createMeetingResponse, rename
 // the `dir` json tag -> RED (createMeeting decodes info.dir = nil).
 func TestMeetingJSONMatchesTheAppContract(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	obj := func(rec *httptest.ResponseRecorder) map[string]any {
 		t.Helper()
@@ -198,6 +204,7 @@ func TestMeetingJSONMatchesTheAppContract(t *testing.T) {
 }
 
 func TestMeetingMCPTools(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, nil)
 	m, dir, _ := d.Meet.Store.Create(meeting.Manifest{Title: "Plan", Labels: meeting.Labels{Me: "A", Them: "B"}}, time.Now())
 	writeTone(t, filepath.Join(dir, meeting.MePCM), 30)
@@ -218,6 +225,7 @@ func TestMeetingMCPTools(t *testing.T) {
 }
 
 func TestPagePagesByCharacters(t *testing.T) {
+	t.Parallel()
 	text := strings.Repeat("ж", 25)
 	p1, next, _ := page(text, 0, 10)
 	p2, next2, _ := page(text, next, 10)

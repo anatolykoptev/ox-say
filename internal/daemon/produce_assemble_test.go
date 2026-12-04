@@ -103,6 +103,7 @@ func noOutputs(t *testing.T, j *job) {
 // Mutation: produce_assemble.go stream, skip Trim -> 4.7 s instead of 2.86 -> RED.
 // Mutation: normalise per chunk -> normCalls 2 -> RED.
 func TestAssemble(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p, j := assembleFixture(t, f)
 	if err := p.assemble(j); err != nil {
@@ -171,6 +172,7 @@ func TestAssemble(t *testing.T) {
 // Mutation: produce_assemble.go assemble, fall back to the unnormalised file
 // when Normalize fails -> v.wav exists -> RED.
 func TestAssembleFailsLoudly(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	f.normErr = errors.New("ffmpeg died")
 	p, j := assembleFixture(t, f)
@@ -187,6 +189,7 @@ func TestAssembleFailsLoudly(t *testing.T) {
 // A normaliser that reports success and leaves no usable file publishes nothing.
 // Mutation: produce_assemble.go assemble, drop the check of the normalised file -> RED.
 func TestAssembleChecksTheNormalisedFile(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	f.normNoop = true
 	p, j := assembleFixture(t, f)
@@ -200,6 +203,7 @@ func TestAssembleChecksTheNormalisedFile(t *testing.T) {
 // or without audio is an error and nothing is published.
 // Mutation: produce_assemble.go assemble, drop the wavInfoFile check -> RED.
 func TestAssembleChecksTheNormalisedRate(t *testing.T) {
+	t.Parallel()
 	for name, out := range map[string][]byte{
 		"other rate": fixtureTake(24000).Encode(),
 		"no audio":   pcm.Clip{Rate: 48000}.Encode(),
@@ -219,6 +223,7 @@ func TestAssembleChecksTheNormalisedRate(t *testing.T) {
 // any audio is written.
 // Mutation: produce_assemble.go assemble, drop the validLUFS call -> RED.
 func TestAssembleValidatesTheTarget(t *testing.T) {
+	t.Parallel()
 	for _, lufs := range []float64{0, -50, math.NaN()} {
 		f := newFakePorts(t)
 		p, j := assembleFixture(t, f)
@@ -234,6 +239,7 @@ func TestAssembleValidatesTheTarget(t *testing.T) {
 // trimmed take, never inside the next chunk's time.
 // Mutation: produce_assemble.go add, drop the math.Min(dur, ...) clamp on S, or on E -> RED.
 func TestAssembleKeepsWordsInsideTheirChunk(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p, j := assembleFixture(t, f)
 	late := []voices.Word{{W: "Первое", S: fixtureLead, E: fixtureLead + 0.5}, {W: "предложение", S: 1.0, E: 1.4}, {W: "здесь.", S: 1.9, E: 1.95}} // the last starts in the take's trimmed tail
@@ -258,6 +264,7 @@ func TestAssembleKeepsWordsInsideTheirChunk(t *testing.T) {
 // An output sibling created after job start is not clobbered (write-time check).
 // Mutation: produce_assemble.go assemble, drop the second checkOutputs -> RED.
 func TestAssembleNoClobberAtWriteTime(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p, j := assembleFixture(t, f)
 	srt := assembledStem(j) + ".srt"
@@ -276,6 +283,7 @@ func TestAssembleNoClobberAtWriteTime(t *testing.T) {
 // An existing sibling at the start is refused too, unless overwrite is set or
 // this project published it.
 func TestAssembleNoClobberAtStart(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p, j := assembleFixture(t, f)
 	wavPath := j.m.Settings.OutPath
@@ -299,6 +307,7 @@ func TestAssembleNoClobberAtStart(t *testing.T) {
 // A sibling that is a symlink is never written through, overwrite or not.
 // Mutation: produce_assemble.go checkOutputs, drop the ModeSymlink case -> RED.
 func TestAssembleRefusesSymlinkedSiblings(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p, j := assembleFixture(t, f)
 	victim := filepath.Join(t.TempDir(), "victim.txt")
@@ -321,6 +330,7 @@ func TestAssembleRefusesSymlinkedSiblings(t *testing.T) {
 // symlink - is refused before anything is read or written.
 // Mutation: produce_assemble.go assemble, drop the vproject.Contained check -> RED.
 func TestAssembleRefusesAProjectOutsideTheRoot(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p, j := assembleFixture(t, f)
 	real := j.dir
@@ -349,6 +359,7 @@ func TestAssembleRefusesAProjectOutsideTheRoot(t *testing.T) {
 // assembly leaves nothing - not even its temp file.
 // Mutation: pcm.Writer.Write, drop the rate check -> RED.
 func TestAssembleRefusesMixedRates(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p, j := assembleFixture(t, f)
 	writeTake(t, j.dir, j.m.Chunks[1].Pick, fixtureTake(24000), "Второе.")
@@ -364,6 +375,7 @@ func TestAssembleRefusesMixedRates(t *testing.T) {
 // A pick that is silent after Trim is an error naming its chunk, not a hole.
 // Mutation: produce_assemble.go stream, drop the empty-trim check -> RED.
 func TestAssembleRefusesASilentPick(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p, j := assembleFixture(t, f)
 	writeTake(t, j.dir, j.m.Chunks[1].Pick, pcm.Silence(48000, 1), "Второе.")
@@ -382,6 +394,7 @@ func TestAssembleRefusesASilentPick(t *testing.T) {
 // depth and has no mutant of its own.
 // Mutation: produce_assemble.go stream, drop `d.Ref.Key != c.Pick` -> RED.
 func TestAssembleNeedsUsableTakes(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(j *job){
 		"no pick":     func(j *job) { j.m.Chunks[1].Pick = "" },
 		"path-shaped": func(j *job) { j.m.Chunks[1].Pick = "../../" + strings.Repeat("c", 18) },
@@ -413,6 +426,7 @@ func copySidecar(j *job, from, to string) {
 // bound or write a malformed gap: a negative, NaN or absurd pause is refused.
 // Mutation: produce_assemble.go stream, drop the pause check -> RED.
 func TestAssembleRefusesAnAbsurdPause(t *testing.T) {
+	t.Parallel()
 	for name, pause := range map[string]float64{"negative": -1, "nan": math.NaN(), "inf": math.Inf(1), "days": 86400} {
 		f := newFakePorts(t)
 		p, j := assembleFixture(t, f)
@@ -427,6 +441,7 @@ func TestAssembleRefusesAnAbsurdPause(t *testing.T) {
 // A gap longer than one block is written whole.
 // Mutation: produce_assemble.go writeSilence, drop the remainder block -> RED.
 func TestWriteSilenceIsExact(t *testing.T) {
+	t.Parallel()
 	const rate = 48000
 	for _, sec := range []float64{0, 0.7, silenceBlockSec, silenceBlockSec + 2.5, 3*silenceBlockSec + 0.25} {
 		f, err := os.Create(filepath.Join(t.TempDir(), "s.wav"))
@@ -454,6 +469,7 @@ func TestWriteSilenceIsExact(t *testing.T) {
 // ENOSPC, bare or wrapped, becomes plain words; anything else passes through.
 // Mutation: produce_assemble.go diskErr, return err -> RED.
 func TestDiskErrIsPlainWords(t *testing.T) {
+	t.Parallel()
 	for name, err := range map[string]error{
 		"bare":    syscall.ENOSPC,
 		"wrapped": fmt.Errorf("write x: %w", &os.PathError{Op: "write", Path: "/x", Err: syscall.ENOSPC}),
@@ -509,6 +525,7 @@ func TestMoveFileAcrossVolumes(t *testing.T) {
 // Mutation: produce_assemble.go publish, drop the undoBurst call -> RED.
 // Mutation: produce_assemble.go undoBurst, drop the IsDir guard -> the empty directory is deleted -> RED.
 func TestPublishRollsBackWhatItCreated(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p, j := assembleFixture(t, f)
 	j.m.Settings.Overwrite = true
@@ -773,6 +790,7 @@ func TestPublishSyncsTheOutputDirOnceAfterTheBurst(t *testing.T) {
 // must not say "running" (#154.6).
 // Mutation: produce_assemble.go publish, delete the finalizeExport call -> status "" -> RED.
 func TestExportCarriesTheFinalStatus(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p, j := assembleFixture(t, f)
 	j.started = time.Now().Add(-5 * time.Second)
@@ -795,6 +813,7 @@ func TestExportCarriesTheFinalStatus(t *testing.T) {
 // made with the gap and no speech (#154 amendment 3; F1-4 Noted).
 // Mutation: produce_assemble.go add, drop the ChunkReview exception -> the assembly fails -> RED.
 func TestAssembleToleratesASilentReviewChunk(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p, j := assembleFixture(t, f)
 	writeTake(t, j.dir, j.m.Chunks[1].Pick, pcm.Silence(48000, 1), "Второе.")
@@ -811,6 +830,7 @@ func TestAssembleToleratesASilentReviewChunk(t *testing.T) {
 // padded) is not published.
 // Mutation: produce_assemble.go assemble, drop the math.Abs(secs-tl.total) test -> RED.
 func TestAssembleChecksTheNormalisedLength(t *testing.T) {
+	t.Parallel()
 	short := pcm.Clip{Rate: 48000, S: toneClip(1, 0).S[:9600]} // 0.2 s against a 2.86 s timeline
 	long := pcm.Clip{Rate: 48000, S: append(append([]int16{}, toneClip(1, 0).S...), make([]int16, 48000*4)...)}
 	for name, clip := range map[string]pcm.Clip{"0.2 s": short, "padded to 5 s": long} {
@@ -829,6 +849,7 @@ func TestAssembleChecksTheNormalisedLength(t *testing.T) {
 // cleared again when a later assembly keeps one gain.
 // Mutation: produce_assemble.go assemble, drop the withNote call -> RED.
 func TestAssembleRecordsLimitedLoudness(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p, j := assembleFixture(t, f)
 	if err := p.assemble(j); err != nil {
@@ -864,6 +885,7 @@ func hasNote(notes []string) bool {
 // The output name must be a .wav (any case); siblings share its stem.
 // Mutation: produce_assemble.go outputStem, drop the extension check -> RED.
 func TestOutputStem(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{"/a/v.wav": "/a/v", "/a/V.WAV": "/a/V", "/a/my.reel.wav": "/a/my.reel"} {
 		if got, err := outputStem(in); err != nil || got != want {
 			t.Errorf("%s: %q %v", in, got, err)
@@ -880,6 +902,7 @@ func TestOutputStem(t *testing.T) {
 // they must still decode, or every stored take would lose its heard words.
 // Mutation: voices/refcut.go, change a tag to a different name -> RED.
 func TestSidecarsWithUntaggedWordKeysStillDecode(t *testing.T) {
+	t.Parallel()
 	key := strings.Repeat("a", 24)
 	path := filepath.Join(t.TempDir(), key+".json")
 	old := `{"ref":{"key":"` + key + `","seed":1,"attempt":0,"cfg_value":2,"duration_s":1,"wer":0,"passed":true},"heard":[{"W":"раз","S":0.5,"E":0.9}]}`
@@ -900,6 +923,7 @@ func TestSidecarsWithUntaggedWordKeysStillDecode(t *testing.T) {
 // Mutation: produce_ops.go ownedPaths, drop the export-ID check -> the first case is RED.
 // Mutation: produce_ops.go ownedPaths, drop the WAV sha check -> the second case is RED.
 func TestReassemblyNeverReplacesFilesThatAreNotItsOwn(t *testing.T) {
+	t.Parallel()
 	t.Run("another project published there", func(t *testing.T) {
 		f := newFakePorts(t)
 		out := filepath.Join(t.TempDir(), "v.wav")

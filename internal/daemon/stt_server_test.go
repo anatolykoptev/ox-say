@@ -390,6 +390,7 @@ func TestSTTServerBackoffFallsBackFast(t *testing.T) {
 // Mutation: pass cfg.StartupTimeout uncapped in the STT engine.Config ->
 // RED (sttGot = 300s).
 func TestSTTStartupTimeoutCap(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	var ttsGot, sttGot time.Duration

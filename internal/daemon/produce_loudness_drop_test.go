@@ -156,6 +156,7 @@ func TestLoudnessOnlyBurstFailureUnrestoredIsFailed(t *testing.T) {
 // Mutation: produce.go outcome, drop the pendingLUFS branch of the
 // p.ctx.Err() case -> interrupted with no error -> RED.
 func TestLoudnessOnlyInterruptKeepsFinishedAndSaysDropped(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	s, err := p.create(reelInput(t))
@@ -198,6 +199,7 @@ func TestLoudnessOnlyInterruptKeepsFinishedAndSaysDropped(t *testing.T) {
 // lufs, j.prevStatus` -> the manifest carries nothing -> RED. Mutation:
 // produce_ops.go deliver, record only PendingLUFS -> the status is empty -> RED.
 func TestLoudnessOnlyDeliveryRecordsThePendingTarget(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	s, err := p.create(reelInput(t))
@@ -233,6 +235,7 @@ func TestLoudnessOnlyDeliveryRecordsThePendingTarget(t *testing.T) {
 // PendingLUFS mapping -> error empty -> RED. Mutation: produce.go launch, drop
 // the clearing of a stale pending value -> the resume still carries it -> RED.
 func TestLoudnessOnlyCrashReadsThePreviousStatusWithMaybeDropped(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	s, err := p.create(reelInput(t))
@@ -298,6 +301,7 @@ func TestLoudnessOnlyCrashReadsThePreviousStatusWithMaybeDropped(t *testing.T) {
 // produce_ops.go settledStatus, return true -> a hand-edited status "running"
 // is shown -> RED.
 func TestPendingMarkerWithBadValuesIsIgnored(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		lufs   float64
 		status string

@@ -27,6 +27,7 @@ import (
 // Env: BOOST_EVAL_WORK (clips, manifests, lists — the spike's directory), BOOST_EVAL_STT (ox-stt built from
 // this tree), BOOST_EVAL_MODEL, BOOST_EVAL_VAD (silero model, optional), BOOST_EVAL_OUT (jsonl results), BOOST_EVAL_ALPHA (default 2).
 func TestBoostEval(t *testing.T) {
+	t.Parallel()
 	work, bin, model, out := os.Getenv("BOOST_EVAL_WORK"), os.Getenv("BOOST_EVAL_STT"), os.Getenv("BOOST_EVAL_MODEL"), os.Getenv("BOOST_EVAL_OUT")
 	if work == "" || bin == "" || model == "" || out == "" {
 		t.Skip("BOOST_EVAL_WORK/STT/MODEL/OUT not set")
@@ -153,6 +154,7 @@ func loadGlossary(t *testing.T, d *Daemon, list string, alpha float64) {
 // the set's names are injected as plain term lines (written form only: English speech, no heard form exists for
 // a roster). Writes <id>@<set>/ox.json in the shape civic_eval.py reads. Run through civic_stage_b.sh.
 func TestCivicEval(t *testing.T) {
+	t.Parallel()
 	root, bin, model, termsFile := os.Getenv("BOOST_CIVIC_DIR"), os.Getenv("BOOST_EVAL_STT"), os.Getenv("BOOST_EVAL_MODEL"), os.Getenv("BOOST_CIVIC_TERMS")
 	if root == "" || bin == "" || model == "" || termsFile == "" {
 		t.Skip("BOOST_CIVIC_DIR/TERMS, BOOST_EVAL_STT/MODEL not set")

@@ -57,6 +57,7 @@ func serve(h http.Handler, req *http.Request) *httptest.ResponseRecorder {
 // of this contract). Mutation: internal/daemon/guard.go ServerConfig, delete
 // `Middleware: ...Guard` -> TestGuardRefusesAMeetingPostWithoutJSON RED.
 func TestMeetingCallsOfTheAppPassTheGuard(t *testing.T) {
+	t.Parallel()
 	d := installFixture(t, "#!/bin/sh\nexit 0\n")
 	t.Cleanup(d.Shutdown)
 	h := servedFor(t, d)
@@ -110,6 +111,7 @@ func TestMeetingCallsOfTheAppPassTheGuard(t *testing.T) {
 // Mutation: internal/daemon/guard.go ServerConfig, delete the
 // `Middleware: []mcpserver.Middleware{Guard},` line -> RED.
 func TestGuardRefusesAMeetingPostWithoutJSON(t *testing.T) {
+	t.Parallel()
 	d := installFixture(t, "#!/bin/sh\nexit 0\n")
 	t.Cleanup(d.Shutdown)
 	h := servedFor(t, d)

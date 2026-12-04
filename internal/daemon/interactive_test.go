@@ -16,6 +16,7 @@ import (
 // not. Mutation: register "POST /v1/audio/transcriptions/sessions/{id}/audio"
 // without the wrapper -> RED.
 func TestInteractiveRoutesStamp(t *testing.T) {
+	t.Parallel()
 	d := newTestDaemon(t, t.TempDir(), nil)
 	mux := http.NewServeMux()
 	d.Routes(mux)
@@ -66,6 +67,7 @@ func TestProducerSTTDoesNotStamp(t *testing.T) {
 // Mutation: interactive.go waitQuiet, drop the maxYield branch -> never returns -> RED.
 // Mutation: drop the interactiveQuiet comparison -> returns at once -> RED.
 func TestWaitQuiet(t *testing.T) {
+	t.Parallel()
 	d := newTestDaemon(t, t.TempDir(), nil)
 	interactiveQuiet, maxYield, waitingAfter = 50*time.Millisecond, 200*time.Millisecond, 0
 	t.Cleanup(func() { interactiveQuiet, maxYield, waitingAfter = 3*time.Second, 120*time.Second, 2*time.Second })

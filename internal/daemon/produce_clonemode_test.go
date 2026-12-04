@@ -23,6 +23,7 @@ import (
 // Mutation: produce_take.go chunkClone, drop "clone_mode" from the
 // voxCloneMode body -> the job renders ultimate -> RED.
 func TestCloneModeReferencePinsEveryChunk(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -58,6 +59,7 @@ func TestCloneModeReferencePinsEveryChunk(t *testing.T) {
 // Mutation: produce_ops.go newManifest, drop the jobCloneMode check -> the
 // create writes a project -> RED.
 func TestCloneModeUltimateRefusesStylesAtCreate(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -86,6 +88,7 @@ func TestCloneModeUltimateRefusesStylesAtCreate(t *testing.T) {
 // Mutation: produce_ops.go deliveryModeGate, drop the cloneUltimate branch ->
 // the op is not refused with this 409 -> RED.
 func TestCloneModeUltimateRefusesDeliveryStyle(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -125,6 +128,7 @@ func TestCloneModeUltimateRefusesDeliveryStyle(t *testing.T) {
 // running origin/main (c1c9ebc) against the same fakePorts, script, voice
 // and seed — never this branch's code.
 func TestAutoModeTakeKeysMatchMain(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		style string
@@ -204,6 +208,7 @@ func asOldManifest(t *testing.T, f *fakePorts, id, resolved string) {
 // Mutation: produce_ops.go refresh, read the pin from Settings.CloneMode ->
 // the edit renders ultimate -> RED.
 func TestOldUltimateManifestEditsAsAuto(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -234,6 +239,7 @@ func TestOldUltimateManifestEditsAsAuto(t *testing.T) {
 // style") mid-run and fails the job instead.
 // Mutation: as (a) -> resume leaves the job failed -> RED.
 func TestOldUltimateManifestResumesAfterVoiceStyle(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -262,6 +268,7 @@ func TestOldUltimateManifestResumesAfterVoiceStyle(t *testing.T) {
 // Mutation: produce_ops.go deliveryModeGate, read the pin from
 // Settings.CloneMode -> the 409 misattributes the pin -> RED.
 func TestOldUltimateManifestDeliveryReadsAsAuto(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -287,6 +294,7 @@ func TestOldUltimateManifestDeliveryReadsAsAuto(t *testing.T) {
 // (409), not the unconditional pass a mistaken pin gives.
 // Mutation: as (c) -> the op is accepted -> RED.
 func TestOldReferenceManifestClearingStyleReadsAsAuto(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -309,6 +317,7 @@ func TestOldReferenceManifestClearingStyleReadsAsAuto(t *testing.T) {
 // Mutation: produce_ops.go newManifest, drop the jobCloneMode check -> the
 // create is accepted -> RED.
 func TestCloneModeInvalidIsRefused(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	rec := do(mux, http.MethodPost, "/v1/produce", `{"script":"Привет.","voice":"nar","clone_mode":"bogus"}`)
@@ -333,6 +342,7 @@ func TestCloneModeInvalidIsRefused(t *testing.T) {
 // Mutation: internal/daemon/voxcpm2.go voxCloneMode, reduce the ultimate-with-a-style message to "drop instructions
 // or use clone_mode reference" -> RED.
 func TestUltimateProjectWhoseVoiceGainedAStyleNamesTheWayOut(t *testing.T) {
+	t.Parallel()
 	chunks := []vscript.Chunk{{Spoken: "Привет."}}
 	voice := voiceFacts{Name: "nar", RefText: "Привет мир.", Style: "solemn"}
 	_, _, err := jobCloneMode(voice, "", chunks, cloneUltimate)

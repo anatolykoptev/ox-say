@@ -24,21 +24,8 @@ import (
 // meetingFixture is a daemon whose recognizer and notes model are fakes.
 func meetingFixture(t *testing.T, edit func(*config.Config)) (*Daemon, *http.ServeMux) {
 	t.Helper()
-	// liveHold reads the host's real memory pressure; on a Mac under pressure
-	// (level 2) the live-caption tests held every decode and stalled. Tests
-	// that exercise the hold set their own level after this.
-	oldPressure := memoryPressureLevel
-	memoryPressureLevel = func() int { return 0 }
-	t.Cleanup(func() { memoryPressureLevel = oldPressure })
-	// Same for Low Power Mode (liveLowPower -> pmset): pin AC power, normal mode.
-	oldPmset := pmsetOutput
-	pmsetOutput = func(_ context.Context, args ...string) ([]byte, error) {
-		if len(args) == 2 { // -g batt
-			return []byte("Now drawing from 'AC Power'\n"), nil
-		}
-		return []byte(" lowpowermode         0\n"), nil
-	}
-	t.Cleanup(func() { pmsetOutput = oldPmset })
+	// The host's memory pressure and low-power mode are pinned "not held"
+	// by TestMain; a test exercising the hold sets its own level after this.
 	// A known memory size: unreadable memory (0) counts as the 16 GB tier, so a download of the 9B would be refused. A test
 	// about unreadable memory sets 0 itself, in edit.
 	// The fixture's notes tests are about GGUF sizes and install state, so its host is an Intel Mac: on the machine that
@@ -96,6 +83,7 @@ func writeTone(t *testing.T, path string, seconds int) {
 // Mutation: internal/daemon/service.go busy, delete the `Meetings:` line ->
 // RED (a restart would interrupt a transcription and look idle).
 func TestStatusCountsMeetingsAsBusy(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, nil)
 	if !d.Status().Idle {
 		t.Fatal("an empty daemon is idle")
@@ -109,6 +97,7 @@ func TestStatusCountsMeetingsAsBusy(t *testing.T) {
 }
 
 func TestStatusReportsWhyNotesCannotRun(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, nil)
 	n := d.Status().Notes
 	if n.Available || n.ReasonCode != config.NotesReasonEngineMissing {
@@ -123,6 +112,7 @@ func TestStatusReportsWhyNotesCannotRun(t *testing.T) {
 // `if d.notes.running {` to `if false {` -> RED (two downloads write one
 // .part file).
 func TestInstallNotesModelRunsTheFetchScript(t *testing.T) {
+	t.Parallel()
 	var model string
 	d, _ := meetingFixture(t, func(c *config.Config) {
 		bin := filepath.Join(filepath.Dir(c.Home), "ox-llm")
@@ -163,6 +153,7 @@ func TestInstallNotesModelRunsTheFetchScript(t *testing.T) {
 }
 
 func TestInstallNotesModelReportsAFailure(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, func(c *config.Config) {
 		bin := filepath.Join(filepath.Dir(c.Home), "ox-llm")
 		_ = os.MkdirAll(filepath.Dir(bin), 0o755)
@@ -185,6 +176,7 @@ func TestInstallNotesModelReportsAFailure(t *testing.T) {
 }
 
 func TestInstallNotesModelNeedsTheScript(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, func(c *config.Config) {
 		bin := filepath.Join(filepath.Dir(c.Home), "ox-llm")
 		_ = os.MkdirAll(filepath.Dir(bin), 0o755)
@@ -200,6 +192,7 @@ func TestInstallNotesModelNeedsTheScript(t *testing.T) {
 // An operator's OX_SAY_NOTES_MODEL outside <home>/models is fetched into the
 // pin's own directory — the path the engine is configured to read.
 func TestInstallWithAnEnvPinOutsideTheModelsDirFetchesThere(t *testing.T) {
+	t.Parallel()
 	d := installFixture(t, "#!/bin/sh\n[ \"$1\" = --notes ] || exit 9\necho model > \"$5/$2\"\n")
 	elsewhere := filepath.Join(d.Cfg.Home, "elsewhere", "Qwen3.5-9B-Q4_K_M.gguf")
 	d.Cfg.NotesModel, d.Cfg.NotesModelEnv = elsewhere, true
@@ -222,6 +215,7 @@ func TestInstallWithAnEnvPinOutsideTheModelsDirFetchesThere(t *testing.T) {
 // Mutation: internal/daemon/meetings.go notesServerArgs, delete the
 // `"--cors-origins", "localhost",` line -> RED (CORS stays open to any page).
 func TestNotesServerArgsWriteAPrivateKeyPerSpawn(t *testing.T) {
+	t.Parallel()
 	cfg := testCfg(t, t.TempDir())
 	cfg.NotesModel = "/m/notes.gguf"
 	// notesPrepare's port probe needs a port that is actually free; the
@@ -374,6 +368,7 @@ func TestAFailedNotesStartIsReportedAsFailed(t *testing.T) {
 // `r.TranscribeReady` gate -> RED (the meeting is re-queued and unmarked
 // while the model is still absent).
 func TestAWaitingMeetingIsNotRequeuedWhileTheSTTModelIsMissing(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, nil)
 	d.Meet.Transcribe = func(context.Context, string) (*stt.Result, error) {
 		return nil, &stt.ModelError{}
@@ -411,6 +406,7 @@ func TestAWaitingMeetingIsNotRequeuedWhileTheSTTModelIsMissing(t *testing.T) {
 // Mutation: internal/daemon/meetings.go pieceSeconds, return
 // meeting.DefaultPieceSeconds unconditionally -> RED.
 func TestPieceSecondsFollowTheMemoryModel(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, nil) // testCfg has no unified memory
 	if got := d.pieceSeconds(); got != cpuPieceSeconds {
 		t.Fatalf("discrete: pieceSeconds = %d, want %d", got, cpuPieceSeconds)
@@ -422,6 +418,7 @@ func TestPieceSecondsFollowTheMemoryModel(t *testing.T) {
 }
 
 func TestInstallNotesModelRefusesAForeignFileName(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, func(c *config.Config) {
 		bin := filepath.Join(filepath.Dir(c.Home), "ox-llm")
 		_ = os.MkdirAll(filepath.Dir(bin), 0o755)
@@ -440,6 +437,7 @@ func TestInstallNotesModelRefusesAForeignFileName(t *testing.T) {
 // the env come from the same memory-model decision, so they are pinned together.
 // Mutation: internal/daemon/meetings.go notesEngineConfig, drop the `Env: notesServerEnv(cfg),` line -> RED.
 func TestNotesEnginePinsCPUDecodeAndMetalConcurrencyTogether(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		memory  string

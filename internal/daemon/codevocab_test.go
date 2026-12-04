@@ -25,6 +25,7 @@ func putPacks(t *testing.T, mux http.Handler, body string) int {
 // and is shown in /status.
 // Mutation: codevocab.go Enabled, return stored unchanged -> RED (order / unknown pack survive).
 func TestCodeVocabularySettingRoundTrip(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	if got := settingsOf(t, mux).CodeVocabulary; got == nil || len(got) != 0 {
@@ -92,6 +93,7 @@ func TestPackToggleRebuildsBoostGlossaryFirst(t *testing.T) {
 // chords / Tokyo / salary rewrite).
 // Mutation: glossary_http.go glossaryPairs, return pairs without the packs' rewrite pairs -> RED.
 func TestPackPostPass(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	fix := func() func(string) string { return d.corrector() }
@@ -123,6 +125,7 @@ func TestPackPostPass(t *testing.T) {
 
 // A glossary pair and a pack pair for the same heard form: the owner's pair wins in the post-pass.
 func TestGlossaryPairBeatsPackPair(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	approvedPair(t, d, "Quargs", "KWARGS-OWNER")
@@ -139,6 +142,7 @@ func TestGlossaryPairBeatsPackPair(t *testing.T) {
 // DropOwned drops it on the matcher's Latin fold, and the owner pass claims «Stаrts» first.
 // Mutation: glossary apply.go runs the pack pass first -> RED ("startswith care").
 func TestOwnerMixedScriptPairBeatsPack(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	approvedPair(t, d, "Stаrts", "MyBrand") // the а is Cyrillic
@@ -156,6 +160,7 @@ func TestOwnerMixedScriptPairBeatsPack(t *testing.T) {
 // Mutation: codevocab.go DropOwned comparing Latinized(Key(f)) word sets -> RED
 // ("startс with care" stays unchanged).
 func TestCyrillicOwnerKeepsUnmatchablePackAlias(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	approvedPair(t, d, "стартс", "MyBrand")
@@ -244,6 +249,7 @@ func TestOwnerGlossaryFitsBeforeThePacks(t *testing.T) {
 // An owner pair beats a pack pair in the post-pass even when the pack phrase is longer.
 // Mutation: glossary_http.go glossaryPairs, `d.packFixPairs(pairs)` -> `d.packFixPairs(nil)` -> RED.
 func TestOwnerPairBeatsLongerPackPair(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	approvedPair(t, d, "dunder", "Dunder")

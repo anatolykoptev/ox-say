@@ -32,6 +32,7 @@ const (
 )
 
 func TestParseListDevicesTotal(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, out string
 		want      uint64
@@ -53,6 +54,7 @@ func TestParseListDevicesTotal(t *testing.T) {
 }
 
 func TestParseIoregAlloc(t *testing.T) {
+	t.Parallel()
 	two := ioregFixture + strings.Replace(ioregFixture, "4014014464", "1000", 1)
 	for _, tc := range []struct {
 		name, out string
@@ -113,6 +115,7 @@ func wiredWarm(p *gpuProbe) (uint64, uint64) {
 // Mutation (F6): notesfit_probe.go gpuProbe.limit, return 0 instead of the
 // Metal total (p.metal.Load()) when the sysctl is 0 -> this goes RED.
 func TestProbeLimitFallsBackToMetalWhenSysctlZero(t *testing.T) {
+	t.Parallel()
 	f := &fakeRunner{ioregOut: ioregFixture}
 	limit, used := wiredWarm(newFakeProbe(0, f))
 	if limit != 38338<<20 || used != 4014014464 {
@@ -121,6 +124,7 @@ func TestProbeLimitFallsBackToMetalWhenSysctlZero(t *testing.T) {
 }
 
 func TestProbeSysctlWinsOverMetal(t *testing.T) {
+	t.Parallel()
 	f := &fakeRunner{ioregOut: ioregFixture}
 	p := newFakeProbe(10922, f)
 	limit, _ := p.wired(testLlamaSrc)
@@ -136,6 +140,7 @@ func TestProbeSysctlWinsOverMetal(t *testing.T) {
 // `p.metal.Load() != 0 ||` guard so a known total is read again at every
 // spawn -> this goes RED.
 func TestProbeListDevicesRunsOncePerProcess(t *testing.T) {
+	t.Parallel()
 	f := &fakeRunner{ioregOut: ioregFixture}
 	p := newFakeProbe(0, f)
 	wiredWarm(p)
@@ -153,6 +158,7 @@ func TestProbeListDevicesRunsOncePerProcess(t *testing.T) {
 // While the total is unknown a spawn-time read reports unknown at once and
 // starts the one background retry; it never waits for it.
 func TestProbeUnknownUntilWarmed(t *testing.T) {
+	t.Parallel()
 	f := &fakeRunner{ioregOut: ioregFixture}
 	p := newFakeProbe(0, f)
 	if limit, used := p.wired(testLlamaSrc); limit != 0 || used != 0 {
@@ -170,6 +176,7 @@ func TestProbeUnknownUntilWarmed(t *testing.T) {
 // Mutation (F5'): notesfit_probe.go gpuProbe.wired, drop the `p.warm(bin)`
 // call on an unknown limit -> this goes RED.
 func TestProbeRetriesTheMetalReadWhileUnknown(t *testing.T) {
+	t.Parallel()
 	f := &fakeRunner{ioregOut: ioregFixture, listErr: errors.New("gpu busy")}
 	p := newFakeProbe(0, f)
 	if limit, _ := wiredWarm(p); limit != 0 {
@@ -190,6 +197,7 @@ func TestProbeRetriesTheMetalReadWhileUnknown(t *testing.T) {
 // At most one read is in flight: a burst of spawns while it runs starts no
 // second one.
 func TestProbeRetryIsSingleFlight(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	var calls atomic.Int32
 	p := newGPUProbe(func() uint64 { return 0 }, func(ctx context.Context, name string, args ...string) (string, error) {
@@ -245,6 +253,7 @@ func TestProbeDiscreteCardsAreNotWarmed(t *testing.T) {
 }
 
 func TestProbeFailuresAreUnknown(t *testing.T) {
+	t.Parallel()
 	boom := errors.New("boom")
 	for _, tc := range []struct {
 		name string
@@ -266,6 +275,7 @@ func TestProbeFailuresAreUnknown(t *testing.T) {
 // instead of "Alloc system memory" -> TestParseIoregAlloc/fixture goes RED.
 
 func TestParseMetalBytes(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		in   string
 		want uint64

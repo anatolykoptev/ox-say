@@ -32,6 +32,7 @@ func storedRetention(t *testing.T, d *Daemon) int {
 // Mutation: internal/daemon/meetings_http.go handleMeetingSettingsSet, decode
 // into meeting.Settings (value, not *int) again -> RED.
 func TestSettingsPutWithoutRetentionIsRefusedAndChangesNothing(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	if rec := putRetention(t, mux, `{"retention_days":90}`); rec.Code != http.StatusOK {
 		t.Fatalf("put 90 = %d", rec.Code)
@@ -59,6 +60,7 @@ func TestSettingsPutWithoutRetentionIsRefusedAndChangesNothing(t *testing.T) {
 // the app shows as they are (#252): the message in the refusal is replaced by
 // "conflict" -> RED.
 func TestMeetingDeleteRefusedWhileRecording(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	m, dir, _ := d.Meet.Store.Create(meeting.Manifest{}, time.Now())
 	rec := call(t, mux, "DELETE", "/v1/meetings/"+m.ID, "")
@@ -93,6 +95,7 @@ func failedWithError(t *testing.T, d *Daemon, msg string) meeting.Manifest {
 // Mutation: internal/daemon/meetings_http.go summarize/publicManifest, return
 // m.Error unchanged -> RED (list, get, MCP list and MCP get leak the path).
 func TestServedMeetingErrorsCarryNoAbsolutePath(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	home := d.Cfg.Home
 	m := failedWithError(t, d, "notes run: open "+home+"/models/notes.gguf: no such file; also /srv/bob/secret/dir/x.txt")
@@ -121,6 +124,7 @@ func TestServedMeetingErrorsCarryNoAbsolutePath(t *testing.T) {
 // Mutation: internal/daemon/meetings_http.go handleMeetingFinish, answer the
 // raw manifest -> RED.
 func TestFinishAnswerCarriesNoAbsolutePath(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	m, _, _ := d.Meet.Store.Create(meeting.Manifest{}, time.Now())
 	_, _ = d.Meet.Store.Update(m.ID, func(mm *meeting.Manifest) { mm.Error = "boom at " + d.Cfg.Home + "/x/y.pcm" })
@@ -134,6 +138,7 @@ func TestFinishAnswerCarriesNoAbsolutePath(t *testing.T) {
 // Mutation: internal/daemon/meetings_http.go handleMeetingGet, `_ =` the Text
 // error again -> RED (200 with no notes); likewise meetings_mcp.go toolMeetingGet.
 func TestUnreadableTextIsAnErrorNotEmptyNotes(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	m, dir, _ := d.Meet.Store.Create(meeting.Manifest{}, time.Now())
 	if err := os.Mkdir(filepath.Join(dir, meeting.NotesMD), 0o700); err != nil { // reading a directory fails
@@ -168,6 +173,7 @@ func TestUnreadableTextIsAnErrorNotEmptyNotes(t *testing.T) {
 // Mutation: internal/daemon/meetings_mcp.go page, restore
 // `if offset < 0 || offset >= len(r) { return "", 0 }` -> RED.
 func TestPageRefusesInvalidOffsets(t *testing.T) {
+	t.Parallel()
 	text := strings.Repeat("ж", 25)
 	for _, c := range []struct{ off, max int }{{-1, 10}, {26, 10}, {999, 10}, {0, -5}} {
 		if _, _, err := page(text, c.off, c.max); err == nil {
@@ -189,6 +195,7 @@ func TestPageRefusesInvalidOffsets(t *testing.T) {
 // label/source length checks -> RED; delete cleanText -> the control-character
 // cases RED.
 func TestCreateCapsAndCleansLabelsSourceAndTitle(t *testing.T) {
+	t.Parallel()
 	_, mux := meetingFixture(t, nil)
 	long := strings.Repeat("x", 500)
 	for _, body := range []string{
@@ -212,6 +219,7 @@ func TestCreateCapsAndCleansLabelsSourceAndTitle(t *testing.T) {
 // Mutation: internal/daemon/meetings_http.go handleMeetingGet, back to
 // strings.Contains(include, "notes") -> RED.
 func TestIncludeIsACommaList(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	m, dir, _ := d.Meet.Store.Create(meeting.Manifest{}, time.Now())
 	_ = os.WriteFile(filepath.Join(dir, meeting.NotesMD), []byte("N"), 0o600)
@@ -237,6 +245,7 @@ func TestIncludeIsACommaList(t *testing.T) {
 // Mutation: internal/daemon/meetings_http.go handleMeetingCreate, delete the `meeting.HasBidiControl(f.text)` check
 // -> RED.
 func TestCreateRefusesBidiOverrides(t *testing.T) {
+	t.Parallel()
 	_, mux := meetingFixture(t, nil)
 	for _, body := range []string{
 		`{"labels":{"speaker":"Sp‮eaker"}}`,

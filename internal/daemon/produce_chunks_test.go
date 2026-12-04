@@ -22,6 +22,7 @@ import (
 // Mutation: produce_ops.go detailOf, drop TakeFiles -> the bulk and the
 // single read both go empty -> RED on the non-empty check.
 func TestChunksDetailReturnsEveryChunkInOneRead(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	s, err := p.create(reelInput(t))
@@ -48,6 +49,7 @@ func TestChunksDetailReturnsEveryChunkInOneRead(t *testing.T) {
 // T11: the route is registered and carries every chunk; an id that is not a
 // project gets the daemon's own 404, not the mux's.
 func TestChunksRouteServesEveryChunk(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -77,6 +79,7 @@ func TestChunksRouteServesEveryChunk(t *testing.T) {
 // Mutation: produce_ops.go deliver, drop `j.m.Settings.LUFS = *lufs` -> the
 // old target stays -> RED.
 func TestLoudnessOnlyDeliveryReassemblesWithoutRendering(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	s, err := p.create(reelInput(t))
@@ -113,6 +116,7 @@ func TestLoudnessOnlyDeliveryReassemblesWithoutRendering(t *testing.T) {
 // Mutation: produce_ops.go deliver, move the validLUFS check after the apply
 // loop -> the entry's pause is stored -> RED on the manifest diff.
 func TestDeliveryBadLoudnessAppliesNothing(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	s, err := p.create(reelInput(t))
@@ -140,6 +144,7 @@ func TestDeliveryBadLoudnessAppliesNothing(t *testing.T) {
 // T11: over HTTP loudness_lufs sits next to chunks; a bad one is a 400 before
 // anything moves, a good one alone is a 202 that re-assembles at the target.
 func TestLoudnessDeliveryHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -169,6 +174,7 @@ func TestLoudnessDeliveryHTTP(t *testing.T) {
 // (the restart case) reads it back, and a later re-render's re-assembly still
 // normalises to it.
 func TestLoudnessSurvivesRestartAndEdit(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	s, err := p.create(reelInput(t))
@@ -209,6 +215,7 @@ func TestLoudnessSurvivesRestartAndEdit(t *testing.T) {
 // Mutation: produce_ops.go deliver, persist the new target into the manifest
 // before the run again -> lufs is -18 and the status failed -> RED.
 func TestLoudnessOnlyFailureKeepsTheFinishedState(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	s, err := p.create(reelInput(t))
@@ -253,6 +260,7 @@ func TestLoudnessOnlyFailureKeepsTheFinishedState(t *testing.T) {
 // Mutation: produce_ops.go deliver, drop the countSettled refusal -> a run
 // with real renders -> RED.
 func TestLoudnessOnlyOnUnfinishedIsRefused(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	f.block, f.started = make(chan struct{}), make(chan struct{}, 8)
 	p := newProducer(f)

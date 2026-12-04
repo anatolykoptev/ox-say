@@ -50,6 +50,7 @@ func TestCancelledNormalisationIsNotAFailure(t *testing.T) {
 // bytes that exist, not read as a 44739 s take.
 // Mutation: speak.go wavInfoSized, drop the clamp -> RED.
 func TestWavInfoClampsDataSizeToTheBytesPresent(t *testing.T) {
+	t.Parallel()
 	wav := testutil.ToneWAV(testutil.QwenRate, 1, testutil.ToneAmp)
 	binary.LittleEndian.PutUint32(wav[40:44], 0xFFFFFFFF) // canonical 44-byte header: data size
 	_, secs := wavInfo(wav)
@@ -71,6 +72,7 @@ func TestWavInfoClampsDataSizeToTheBytesPresent(t *testing.T) {
 // Mutation: loudness.go sweepLoudnormTemps, drop the age check -> the fresh
 // temp is removed -> RED; drop the prefix check -> the cache file goes -> RED.
 func TestSweepLoudnormTemps(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	old := time.Now().Add(-2 * time.Hour)
 	put := func(name string, mt time.Time) string {

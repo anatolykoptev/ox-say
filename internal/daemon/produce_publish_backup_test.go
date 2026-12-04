@@ -522,6 +522,7 @@ func TestBackupNeverTouchesAFileThatIsNotReplaceable(t *testing.T) {
 // publicMessage of the broken-set error is its sentence, with no hidden file
 // name and no path.
 func TestBrokenSetSentenceNamesNoTempFile(t *testing.T) {
+	t.Parallel()
 	msg := publicMessage(fmt.Errorf("x: %w", errOutputsBroken), "/srv/u")
 	if strings.Contains(msg, backupMark) || strings.Contains(msg, vproject.TempMark) || !strings.Contains(msg, "the previous version is kept beside the files") {
 		t.Fatalf("%q", msg)
@@ -592,6 +593,7 @@ func TestBackupsStayWhenDurabilityFails(t *testing.T) {
 // today and in the untagged one a publish before the tag could have left.
 // Mutation: produce_ops.go deleteOwnedOutputs, drop the listBackupLeftovers loop -> the backups survive -> RED.
 func TestDeleteOutputsRemovesPublishBackups(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p, j := assembleFixture(t, f)
 	if err := p.assemble(j); err != nil {
@@ -625,6 +627,7 @@ func TestDeleteOutputsRemovesPublishBackups(t *testing.T) {
 // Mutation: produce_ops.go deleteOwnedOutputs, restore `if len(paths) == 0 { return nil }` before the backup
 // loop -> the backups survive -> RED (TestDeleteOutputsRemovesBackupsOfAProjectWithNoRecordedOutputs/unrecorded).
 func TestDeleteOutputsRemovesBackupsOfAProjectWithNoRecordedOutputs(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		exportID string // the stem's export manifest names this project when empty
@@ -674,6 +677,7 @@ func TestDeleteOutputsRemovesBackupsOfAProjectWithNoRecordedOutputs(t *testing.T
 // foreign backup matches stemA's list -> RED; publish, remove the `durable` guard together with it -> the
 // foreign backup is removed -> RED.
 func TestBackupsMatchTheirOwnStemOnly(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	long := strings.Repeat("a", 235)
 	stemA := filepath.Join(dir, long+"1")
@@ -698,6 +702,7 @@ func TestBackupsMatchTheirOwnStemOnly(t *testing.T) {
 
 // The same end to end: a successful publish of one project leaves the other's leftover backup alone.
 func TestPublishLeavesAForeignStemsBackupsAlone(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	dir := t.TempDir()
 	long := strings.Repeat("a", 235)

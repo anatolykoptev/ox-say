@@ -208,6 +208,7 @@ func TestLongInputIsSplitOnHTTP(t *testing.T) {
 }
 
 func TestSplitSpeech(t *testing.T) {
+	t.Parallel()
 	const max = 50
 	check := func(name, text string, wantMin int) {
 		t.Helper()
@@ -565,6 +566,7 @@ func TestRunawayRetryIsSkippedWhenTheDeadlineCannotFitIt(t *testing.T) {
 }
 
 func TestRetryFits(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	in := func(d time.Duration) context.Context {
 		ctx, cancel := context.WithDeadline(context.Background(), now.Add(d))

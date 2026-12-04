@@ -43,6 +43,7 @@ func stubDiar(t *testing.T, body string) (*config.Config, string) {
 // -> RED; change `[]string{pcmPath, out,` to `[]string{out, out,` -> RED (the stub is not given the channel); append
 // `"--engine", "pyannote"` to the args -> RED (the stub sees six arguments: ox-diar answers that with a usage error).
 func TestRunDiarizerPassesTheContractAndReadsTheResult(t *testing.T) {
+	t.Parallel()
 	cfg, pcm := stubDiar(t, `
 in=$1; out=$2
 [ "$3" = "--models" ] || { echo "no --models: $*" >&2; exit 2; }
@@ -67,6 +68,7 @@ printf '{"size":%s}' "$(wc -c < "$in" | tr -d ' ')" > "$out"
 // Mutations: internal/daemon/diarize.go, change `diarExitUnsupportedOS = 5` to `6` -> RED (the refusal reads as a
 // failure); change `diarExitModels = 3` to `4` -> RED (models that will not load read as a failure).
 func TestRunDiarizerMapsTheExitCodes(t *testing.T) {
+	t.Parallel()
 	cfg, pcm := stubDiar(t, `echo "ox-diar needs macOS 15 or later" >&2; exit 5`)
 	_, err := runDiarizer(context.Background(), cfg, pcm)
 	var un *meeting.DiarUnavailableError
@@ -85,6 +87,7 @@ func TestRunDiarizerMapsTheExitCodes(t *testing.T) {
 }
 
 func TestRunDiarizerRefusesAnExitWithoutAResult(t *testing.T) {
+	t.Parallel()
 	cfg, pcm := stubDiar(t, `exit 0`)
 	if _, err := runDiarizer(context.Background(), cfg, pcm); err == nil || !strings.Contains(err.Error(), "without writing") {
 		t.Fatalf("err = %v", err)
@@ -95,6 +98,7 @@ func TestRunDiarizerRefusesAnExitWithoutAResult(t *testing.T) {
 // Mutation: internal/oneshot/oneshot.go, change `exec.CommandContext(ctx, bin, args...)` to `exec.Command(bin, args...)`
 // -> RED (this test runs the stub's 30 s sleep out).
 func TestRunDiarizerStopsWhenCancelled(t *testing.T) {
+	t.Parallel()
 	cfg, pcm := stubDiar(t, `exec sleep 30`)
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
@@ -230,6 +234,7 @@ func TestDiarReadyPlatformRefusalsHoldOnAFullyInstalledMac(t *testing.T) {
 // is started and the error is not the unavailable one); change `>` to `>=` -> RED (the recording of exactly the cap is
 // refused); change `diarMaxSecondsNemotron = 6 * 3600` to `2 * 3600` -> RED (the cap is not six hours).
 func TestRunDiarizerSkipsARecordingAboveTheSizeCap(t *testing.T) {
+	t.Parallel()
 	const capBytes = 6 * 3600 * diarBytesPerSecond
 	if got := diarMaxPCMBytes(); got != capBytes {
 		t.Fatalf("diarMaxPCMBytes() = %d, want %d", got, capBytes)
@@ -265,6 +270,7 @@ func TestRunDiarizerSkipsARecordingAboveTheSizeCap(t *testing.T) {
 // Platform.swift, change `minimumMajor = 15` to `14` -> RED; engine/diar/Sources/OxDiarCore/Platform.swift, change
 // `case unsupportedOS = 5` to `= 6` -> RED.
 func TestDiarPinsAgreeAcrossLanguages(t *testing.T) {
+	t.Parallel()
 	_, here, _, _ := runtime.Caller(0)
 	root := filepath.Join(filepath.Dir(here), "..", "..")
 	read := func(rel string) string {
@@ -332,6 +338,7 @@ func TestDiarPinsAgreeAcrossLanguages(t *testing.T) {
 // Mutation: internal/daemon/diarize.go runDiarizer, change `out := filepath.Join(work, meeting.DiarizationJSON)` to
 // `out := filepath.Join(filepath.Dir(pcmPath), meeting.DiarizationJSON)` -> RED.
 func TestAKilledDiarizerLeavesNothingOutsideWork(t *testing.T) {
+	t.Parallel()
 	cfg, pcm := stubDiar(t, `
 printf 'voiceprint' > "$(dirname "$2")/partial.tmp"  # what ox-diar's atomic write leaves beside its answer
 printf 'voiceprint' > "$2"
@@ -364,6 +371,7 @@ exec sleep 30
 // Mutations: internal/daemon/diarize.go diarTimeout, change `max(` to `min(` -> RED (the 2 h cap gets the floor);
 // change `diarTimeoutDivisor = 10` to `1` -> RED.
 func TestDiarTimeoutIsTightAndHasAFloor(t *testing.T) {
+	t.Parallel()
 	const hour = 3600 * diarBytesPerSecond
 	cases := map[string]struct {
 		bytes int64
@@ -388,6 +396,7 @@ func TestDiarTimeoutIsTightAndHasAFloor(t *testing.T) {
 // "Try Again" for it. It used to read as engine_error, which offers a voices retry (#258).
 // Mutation: internal/daemon/diarize.go runDiarizer, delete the `exit.Code() == diarExitInput` branch -> RED.
 func TestRunDiarizerExit4IsUnavailableWithoutRetry(t *testing.T) {
+	t.Parallel()
 	cfg, pcm := stubDiar(t, `echo "cannot read the audio" >&2; exit 4`)
 	_, err := runDiarizer(context.Background(), cfg, pcm)
 	var un *meeting.DiarUnavailableError

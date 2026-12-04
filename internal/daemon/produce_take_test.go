@@ -246,6 +246,7 @@ func noQuiet(context.Context) error { return nil }
 // Every input that changes audio is in the key; one row per field.
 // Mutation: tag Seed `json:"-"` in takeSpec -> RED.
 func TestTakeKeyCoversInputs(t *testing.T) {
+	t.Parallel()
 	base := takeSpec{V: takeKeyVersion, Engine: "e", Voice: "nar", VoiceSHA: "aa", RefText: "r", Mode: cloneReference,
 		Style: "calm", Text: "Текст.", Seed: 1, Cfg: 2, Steps: 10}
 	muts := []func(*takeSpec){
@@ -271,6 +272,7 @@ func TestTakeKeyCoversInputs(t *testing.T) {
 // resets the chunk), while seed and cfg stay outside the basis.
 // Mutation: produce_take.go basis, `s.Seed, s.Cfg = 0, 0` -> `s.Seed, s.Cfg, s.Steps = 0, 0, 0` -> RED.
 func TestTakeBasisCoversSteps(t *testing.T) {
+	t.Parallel()
 	a := takeSpec{V: takeKeyVersion, Engine: "e", Voice: "nar", VoiceSHA: "aa", Mode: cloneReference, Text: "Текст.", Seed: 1, Cfg: 2, Steps: 10}
 	b := a
 	b.Steps = 8
@@ -289,6 +291,7 @@ func TestTakeBasisCoversSteps(t *testing.T) {
 // Mutation: append the warning to fails in take -> the warning case fails -> RED.
 // Mutation: drop the WER branch in gateTake -> the wrong-words case passes -> RED.
 func TestTakeGates(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	tk := &taker{ports: f, dir: t.TempDir(), quiet: noQuiet}
 	spec := takeSpec{V: takeKeyVersion, Engine: "e", Voice: "nar", Mode: cloneReference, Seed: 1, Cfg: 2, Steps: 10}
@@ -322,6 +325,7 @@ func TestTakeGates(t *testing.T) {
 // a wav without a sidecar (crash between) is transcribed, not rendered.
 // Mutation: skip the sidecar read in take -> second call hears again -> RED.
 func TestTakeIsCached(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	tk := &taker{ports: f, dir: t.TempDir(), quiet: noQuiet}
 	s := takeSpec{V: takeKeyVersion, Engine: "e", Voice: "nar", Mode: cloneReference, Text: "Раз два три.", Seed: 7, Cfg: 2, Steps: 10}
@@ -343,6 +347,7 @@ func TestTakeIsCached(t *testing.T) {
 
 // A non-voxcpm2 take (a degraded qwen render) is refused, never stored.
 func TestTakeRefusesOtherModels(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	tk := &taker{ports: &qwenPorts{f}, dir: t.TempDir(), quiet: noQuiet}
 	s := takeSpec{V: takeKeyVersion, Text: "Текст.", Seed: 1, Cfg: 2, Steps: 10}

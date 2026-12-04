@@ -26,6 +26,7 @@ import (
 // invalid filings come back as tool errors and callMCP fails before the
 // result is read).
 func TestMCPGlossaryAddJourney(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	cs := mcpSession(t, d)
@@ -103,6 +104,7 @@ func TestMCPGlossaryAddJourney(t *testing.T) {
 // Mutation: store.go AddChecked, append context to p.Sightings instead of
 // hash8(key(context)) -> RED (the sentinel is on disk).
 func TestMCPGlossaryAddStoresNoSentence(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	cs := mcpSession(t, d)
@@ -129,6 +131,7 @@ func TestMCPGlossaryAddStoresNoSentence(t *testing.T) {
 // server, so this session goes through d.NewMCPServer the way cmdServe does.
 // Mutation: mcp.go NewMCPServer, pass nil ServerOptions -> RED.
 func TestMCPServerInstructionsPointAtGlossaryAdd(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	srv := d.NewMCPServer(&mcp.Implementation{Name: "t", Version: "0"})
@@ -156,6 +159,7 @@ func TestMCPServerInstructionsPointAtGlossaryAdd(t *testing.T) {
 
 // Mutation: glossary_mcp.go or mcp.go, restore "only proposes a candidate" -> this test fails.
 func TestGlossaryAddTextsAdmitInstantActivation(t *testing.T) {
+	t.Parallel()
 	for _, text := range []string{glossaryAddDescription, MCPInstructions} {
 		if !strings.Contains(text, "already knows") {
 			t.Fatalf("text missing key phrase: %q", text)

@@ -19,6 +19,7 @@ const (
 // Mutation: power.go parsePower, drop the 'Battery Power' test -> RED.
 // Mutation: power.go lowPowerRe matches "lowpowermode 0" too -> RED.
 func TestParsePower(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, batt, all string
 		onBattery, low  bool
@@ -39,6 +40,7 @@ func TestParsePower(t *testing.T) {
 // Mutation: produce.go run, delete p.ports.Background(true) -> RED.
 // Mutation: delete p.ports.Background(false) -> RED.
 func TestRunWorksInTheBackground(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	s, err := p.create(reelInput(t))
@@ -59,6 +61,7 @@ func TestRunWorksInTheBackground(t *testing.T) {
 // for the soft path turns this red.
 // Mutation: produce_wire.go strictNormalize, write the input to out and return nil -> RED.
 func TestNormalizePortIsStrict(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	d := newTestDaemon(t, dir, nil)
 	in, out := filepath.Join(dir, "in.wav"), filepath.Join(dir, "out.wav")

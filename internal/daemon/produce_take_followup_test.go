@@ -25,6 +25,7 @@ func followupSpec(text string) takeSpec {
 // Mutation: produce_take.go take, return the readClip error instead of
 // falling through to render -> both cases error -> RED.
 func TestCorruptCachedWAVIsACacheMiss(t *testing.T) {
+	t.Parallel()
 	garbage := []byte("RIFF....not a wav")
 	for name, dropSidecar := range map[string]bool{"with sidecar": false, "orphan wav": true} {
 		f := newFakePorts(t)
@@ -55,6 +56,7 @@ func TestCorruptCachedWAVIsACacheMiss(t *testing.T) {
 
 // A cached WAV with a valid header and no samples is also a miss.
 func TestEmptyCachedWAVIsACacheMiss(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	tk := &taker{ports: f, dir: t.TempDir(), quiet: noQuiet}
 	s := followupSpec("Раз два три четыре.")
@@ -72,6 +74,7 @@ func TestEmptyCachedWAVIsACacheMiss(t *testing.T) {
 // Mutation: produce_take.go gateWith, errs += extra -> errs += 0 -> RED.
 // Mutation: produce_take.go gateWith, extra := unk - punct -> extra := 0 -> RED.
 func TestGateBoundsDroppedUnknownTokens(t *testing.T) {
+	t.Parallel()
 	plain := "один два три четыре пять шесть семь восемь девять десять"
 	heard := wordsOf(plain + " <unk> <unk> <unk>")
 	fails, errs, _ := gateTake(plain, toneClip(2, 0), heard)
@@ -92,6 +95,7 @@ func TestGateBoundsDroppedUnknownTokens(t *testing.T) {
 // single word with no transcript error (#149.4).
 // Mutation: produce_take.go gateWith, delete the empty-Trim check -> RED.
 func TestSilentTakeIsRejected(t *testing.T) {
+	t.Parallel()
 	silent := pcm.Clip{Rate: 48000, S: make([]int16, 48000)}
 	fails, errs, _ := gateTake("Привет.", silent, wordsOf("Привет."))
 	if errs != 0 {
@@ -138,6 +142,7 @@ func (o *orderPorts) Hear(ctx context.Context, wav string) ([]voices.Word, error
 // Mutation: produce_take.go render, delete the t.quiet(ctx) call -> "render,quiet,hear" -> RED.
 // Mutation: produce_take.go gate, delete the t.quiet(ctx) call -> "quiet,render,hear" -> RED.
 func TestTakerYieldsBeforeRenderAndBeforeHear(t *testing.T) {
+	t.Parallel()
 	log := &eventLog{}
 	tk := &taker{ports: &orderPorts{newFakePorts(t), log}, dir: t.TempDir(),
 		quiet: func(context.Context) error { log.add("quiet"); return nil }}
@@ -154,6 +159,7 @@ func TestTakerYieldsBeforeRenderAndBeforeHear(t *testing.T) {
 // Mutation: produce_take.go take, drop `&& d.Ref.Key == key` -> the planted
 // sidecar is used, no transcription happens -> RED.
 func TestSidecarForAnotherTakeIsIgnored(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	tk := &taker{ports: f, dir: t.TempDir(), quiet: noQuiet}
 	s := followupSpec("Раз два три четыре.")
@@ -195,6 +201,7 @@ func writeDetailT(t *testing.T, path string, d takeDetail) {
 // json.Marshal fails on it, and two different takes would share one cache slot.
 // Mutation: produce_take.go key, ignore the Marshal error again -> RED.
 func TestTakeKeyStaysDistinctForNonFiniteCfg(t *testing.T) {
+	t.Parallel()
 	a := followupSpec("Раз два три.")
 	b := followupSpec("Совсем другой текст.")
 	a.Cfg, b.Cfg = math.NaN(), math.Inf(1)

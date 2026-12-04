@@ -541,6 +541,7 @@ func TestSmallMemoryRefusesToStartWhenTheOtherEngineCannotStop(t *testing.T) {
 // The voice-design routes keep the typed busy body (the app keys on the code, not the words).
 // Mutation: http.go writeErrOrBusy, delete the busy branch -> the body has no code -> RED.
 func TestBusyKeepsItsTypedBodyOnTheDesignRoutes(t *testing.T) {
+	t.Parallel()
 	rec := httptest.NewRecorder()
 	writeErrOrBusy(rec, &engineBusyError{err: context.DeadlineExceeded}, "scrubbed text")
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"code":"`+engineBusyCode+`"`) {

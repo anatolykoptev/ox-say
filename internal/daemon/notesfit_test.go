@@ -515,6 +515,7 @@ func TestTheOOMScanReadsTheTailAndSurvivesTruncation(t *testing.T) {
 // fitter output (captured at -lv 4): none may look like an OOM, or a
 // healthy start that the fitter trimmed would be retried.
 func TestOOMSignaturesMatchRealLlamaWords(t *testing.T) {
+	t.Parallel()
 	match := func(line string) bool {
 		low := strings.ToLower(line)
 		for _, sig := range notesOOMSignatures {

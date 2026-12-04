@@ -113,6 +113,7 @@ func TestNotesUpstreamNeverReadsATransportErrorAsGone(t *testing.T) {
 // The verdict words for every answer the HEAD can give: only a clear no is
 // "gone", only a clear yes is "available", everything else is "unknown".
 func TestNotesUpstreamClassifiesTheHeadAnswer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		code int
 		err  error

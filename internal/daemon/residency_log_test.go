@@ -16,6 +16,7 @@ import (
 // Mutation: residency.go take, delete `held = r.active` -> RED (held stays
 // nil and the wait line never comes).
 func TestEngineTurnWaitNamesItsHolder(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	supA, supB := new(engine.Supervisor), new(engine.Supervisor)
 	r := &residency{

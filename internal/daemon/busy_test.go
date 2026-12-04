@@ -69,6 +69,7 @@ func waitStatusIdle(t *testing.T, srv *httptest.Server, what string) {
 // Mutation: service.go Status, `Idle: busy.idle()` -> `Idle: true` -> RED
 // everywhere below.
 func TestStatusIdleWhenQuiet(t *testing.T) {
+	t.Parallel()
 	d := newTestDaemon(t, t.TempDir(), nil)
 	srv := transcriptionServer(t, d)
 	if b := statusBusy(t, srv); !b.idle() {
@@ -160,6 +161,7 @@ func TestBusySpeakingViaMCP(t *testing.T) {
 // with the render.
 // Mutation: drop the designing Add/defer pair in DesignVoice -> RED.
 func TestBusyDesigning(t *testing.T) {
+	t.Parallel()
 	d := newTestDaemon(t, t.TempDir(), nil)
 	hold := make(chan struct{})
 	var release sync.Once

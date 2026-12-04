@@ -173,6 +173,7 @@ func TestBoostFollowsGlossaryEdits(t *testing.T) {
 
 // sttBoost never blocks and never fails a request: before the first derivation it returns no terms.
 func TestSTTBoostBeforeFirstDerivation(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	d := newTestDaemonSTT(t, dir, func(c *config.Config) { c.STTBoostAlpha = 2 }, nil, nil)
 	approvedPair(t, d, "оксей", "OxSay")
@@ -261,6 +262,7 @@ func TestVerdictMemoSparesTheDictionary(t *testing.T) {
 // The first dictation after a start is boosted: the daemon derives the list once at start, not on the first request.
 // Mutation: glossary_http.go initGlossary, drop the d.sttBoost() kick -> RED.
 func TestListIsDerivedAtStart(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	st := glossary.NewStore(filepath.Join(dir, "home"))
@@ -289,6 +291,7 @@ func TestListIsDerivedAtStart(t *testing.T) {
 // never the terms) so a long glossary is not silently half-boosted.
 // Mutation: boost.go deriveBoost, drop the Dropped() warning -> RED.
 func TestOverBudgetListIsReportedByCount(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemonSTT(t, dir, func(c *config.Config) { c.STTBoostAlpha = 2 }, nil, nil)

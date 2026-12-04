@@ -135,6 +135,7 @@ func TestAKeyFileThatIsNotPrivateRefusesTheStart(t *testing.T) {
 }
 
 func TestCheckNotesKey(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	good := filepath.Join(dir, "good")
 	_ = os.WriteFile(good, []byte("abc\n"), 0o600)
@@ -157,6 +158,7 @@ func TestCheckNotesKey(t *testing.T) {
 // Mutation: internal/daemon/meetings.go writeNotesKey, delete the
 // `_ = os.Remove(tmp)` line -> RED (the exclusive create hits the link).
 func TestTheKeyLivesInAPrivateDirAndIgnoresAPlantedLink(t *testing.T) {
+	t.Parallel()
 	cfg := testCfg(t, t.TempDir())
 	if err := os.MkdirAll(cfg.RunDir(), 0o755); err != nil {
 		t.Fatal(err)
@@ -216,6 +218,7 @@ func TestAKeyedServerStartsAndAnswersWithItsKey(t *testing.T) {
 // Mutation: internal/daemon/meetings.go notesKey, delete the `key == ""`
 // branch -> RED (the daemon would send `Bearer ` and nothing would notice).
 func TestTheDaemonRefusesABlankKey(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, nil)
 	if err := os.MkdirAll(d.Cfg.RunDir(), 0o700); err != nil {
 		t.Fatal(err)
@@ -275,6 +278,7 @@ func TestAForeignListenerOnTheNotesPortFailsTheStart(t *testing.T) {
 // `func(context.Context) error { return nil }` -> RED; deleting the
 // `Before:` line -> RED.
 func TestInitMeetingsWiresTheDependencies(t *testing.T) {
+	t.Parallel()
 	// An Intel host: an Apple Silicon one has an MLX row to download for every memory size, so it answers model_missing
 	// where this test wants the missing engine of the llama.cpp rows.
 	discrete := newTestDaemonSTT(t, t.TempDir(), func(c *config.Config) { c.HostArch = "amd64" }, nil, nil)
@@ -432,6 +436,7 @@ func readPid(t *testing.T, path string) int {
 // Mutation: internal/daemon/meetings.go InstallNotesModel, change the
 // cmd.Cancel body to `return cmd.Process.Kill()` -> RED (curl survives).
 func TestShutdownKillsTheModelDownloadAndItsChildren(t *testing.T) {
+	t.Parallel()
 	pids := filepath.Join(t.TempDir(), "pids")
 	_ = os.MkdirAll(pids, 0o755)
 	body := "#!/bin/sh\necho $$ > '" + pids + "/script'\nsleep 600 &\necho $! > '" + pids + "/curl'\nwait\n"
@@ -467,6 +472,7 @@ func TestShutdownKillsTheModelDownloadAndItsChildren(t *testing.T) {
 // Mutation: internal/daemon/meetings.go lockPart, delete the syscall.Flock
 // block -> RED (a second writer is let in).
 func TestADownloadInFlightBlocksASecondWriter(t *testing.T) {
+	t.Parallel()
 	d := installFixture(t, "#!/bin/sh\nsleep 600\n")
 	lockPath := filepath.Join(d.Cfg.ModelsDir(), d.Cfg.NotesAutomaticDefault().Files[0].Name) + ".part.lock"
 	if err := d.InstallNotesModel(""); err != nil {
@@ -606,6 +612,7 @@ func TestTheNotesDownloadMarginIsTwoGiB(t *testing.T) {
 // Mutation: internal/daemon/meetings.go installTail, delete the
 // `strings.LastIndex(...)` redraw cut -> RED.
 func TestInstallErrorCarriesCurlsWordsNotTheMeter(t *testing.T) {
+	t.Parallel()
 	d := installFixture(t, "#!/bin/sh\nprintf '  1  100M\\r  2  100M\\r  3  100M\\rcurl: (22) The requested URL returned error: 404\\n' >&2\nexit 22\n")
 	if err := d.InstallNotesModel(""); err != nil {
 		t.Fatal(err)
@@ -623,6 +630,7 @@ func TestInstallErrorCarriesCurlsWordsNotTheMeter(t *testing.T) {
 // installFailureCode, delete the "No space left" arm -> RED (disk_full rows); the "checksum mismatch" arm -> RED;
 // `case "22"` returning "network" -> RED (http rows); `"stalled"` arm deleted -> RED (stall row).
 func TestAFailedDownloadHasAStableCode(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ name, stderr, want string }{
 		{"no network", "curl: (6) Could not resolve host: huggingface.co", "network"},
 		{"refused", "curl: (7) Failed to connect to huggingface.co port 443 after 15003 ms: Couldn't connect to server", "network"},
@@ -668,6 +676,7 @@ func TestAFailedDownloadHasAStableCode(t *testing.T) {
 // Mutation: internal/daemon/meetings.go InstallNotesModel, replace the
 // os.Stat(d.Cfg.NotesModel) test with `code == ""` -> RED.
 func TestInstallRefusesWhenTheModelIsThereButNotesAreBlockedElsewhere(t *testing.T) {
+	t.Parallel()
 	d := installFixture(t, "#!/bin/sh\nexit 0\n")
 	if err := os.MkdirAll(filepath.Dir(d.Cfg.NotesModel), 0o755); err != nil {
 		t.Fatal(err)
@@ -742,6 +751,7 @@ func TestACurl23FailureLooksAtTheDisk(t *testing.T) {
 // internal/daemon/meetings.go notesStatus, serve the raw ierr -> the
 // install_error case fails.
 func TestInstallFailuresNameNoAbsolutePath(t *testing.T) {
+	t.Parallel()
 	pathFree := func(t *testing.T, what, got, home string) {
 		t.Helper()
 		if strings.Contains(got, home) {
@@ -806,6 +816,7 @@ func TestInstallFailuresNameNoAbsolutePath(t *testing.T) {
 // Mutations: meetings_http.go writeMeetingErr, log `slog.Any("error", err)` -> the refusal case fails;
 // meetings.go runNotesInstall, log the raw `msg` as stderr -> the fetch case fails.
 func TestInstallFailureLogsNameNoAbsolutePath(t *testing.T) {
+	t.Parallel()
 	d := installFixture(t, "#!/bin/sh\nexit 0\n")
 	if err := os.WriteFile(d.Cfg.ModelsDir(), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
@@ -846,6 +857,7 @@ func TestInstallFailureLogsNameNoAbsolutePath(t *testing.T) {
 // Mutation: produce.go absPathRe back to the old `(^|[\s"'(:=])(/[^\s"'()<>]+)` -> the bracket, backtick, brace and
 // comma rows fail, and install_error keeps "/srv/other/part".
 func TestPublicMessageScrubsPathsAtPunctuation(t *testing.T) {
+	t.Parallel()
 	home := "/home/me/ox"
 	for _, c := range []struct{ name, in, want string }{
 		{"paren", "curl: (23) Failure writing output to destination (/opt/x/model.bin)", "curl: (23) Failure writing output to destination (model.bin)"},
@@ -865,6 +877,7 @@ func TestPublicMessageScrubsPathsAtPunctuation(t *testing.T) {
 // The install_error /status serves for a failed fetch keeps the useful words and names no path, inside the home or
 // not, even when the path is closed by punctuation.
 func TestInstallErrorScrubsFetchStderrPaths(t *testing.T) {
+	t.Parallel()
 	d := installFixture(t, "#!/bin/sh\necho \"curl: (23) Failure writing output to destination (/opt/x/model.bin) while copying [/srv/other/part]\" >&2\nexit 1\n")
 	if err := d.InstallNotesModel(""); err != nil {
 		t.Fatal(err)
@@ -885,6 +898,7 @@ func TestInstallErrorScrubsFetchStderrPaths(t *testing.T) {
 // function's return statements, so a new one cannot be added without a row in NotesWriterState.downloadFailureKey.
 // Mutation: MeetingWindowService.swift, delete `case "checksum": return .settingsNotesWriterDownloadChecksum` -> RED.
 func TestEveryInstallFailureCodeHasASwiftSentence(t *testing.T) {
+	t.Parallel()
 	swift, err := os.ReadFile("../../app/dictation/Sources/DictationCore/MeetingWindowService.swift")
 	if err != nil {
 		t.Fatal(err)
@@ -922,6 +936,7 @@ func TestEveryInstallFailureCodeHasASwiftSentence(t *testing.T) {
 // The zero-byte .part.lock does not outlive the download that took it (#249).
 // Mutation: internal/daemon/meetings.go runNotesInstall, delete the `removePartLock(...)` line -> RED.
 func TestTheLockFileGoesWhenTheDownloadEnds(t *testing.T) {
+	t.Parallel()
 	d := installFixture(t, "#!/bin/sh\nexit 0\n")
 	lockPath := filepath.Join(d.Cfg.ModelsDir(), d.Cfg.NotesAutomaticDefault().Files[0].Name) + ".part.lock"
 	if err := d.InstallNotesModel(""); err != nil {
@@ -936,6 +951,7 @@ func TestTheLockFileGoesWhenTheDownloadEnds(t *testing.T) {
 // Only the owner of the lock may remove the file: another ox-say's running download keeps its lock file.
 // Mutation: internal/daemon/meetings.go removePartLock, replace `lockPart(path)` with a plain os.Remove -> RED.
 func TestRemovePartLockLeavesAHeldLock(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "m.gguf.part.lock")
 	held, err := lockPart(path)
 	if err != nil {

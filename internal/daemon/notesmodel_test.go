@@ -47,6 +47,7 @@ func notesDaemon(t *testing.T, files ...string) *Daemon {
 // reported default, not a forced download. F1's falsification deletes the
 // installed branch of the automatic pick and this goes RED.
 func TestAnUpdatedUserWithOnlyThe4BKeepsNotes(t *testing.T) {
+	t.Parallel()
 	d := notesDaemon(t, config.NotesModelFile)
 	res := d.notesResolve()
 	if res.ID != "qwen3.5-4b" || res.Source != config.NotesSourceAutomatic || !res.Installed {
@@ -62,6 +63,7 @@ func TestAnUpdatedUserWithOnlyThe4BKeepsNotes(t *testing.T) {
 // surface at the daemon: the choice file the PUT wrote is read back, and the
 // env pin outranks it).
 func TestNotesResolveReadsTheSavedChoiceAndEnvWins(t *testing.T) {
+	t.Parallel()
 	d := notesDaemon(t, config.NotesModelFile, "Qwen3.5-9B-Q4_K_M.gguf")
 	if err := writeNotesChoice(d.Cfg.Home, config.NotesChoice{ID: "qwen3.5-9b"}); err != nil {
 		t.Fatal(err)
@@ -80,6 +82,7 @@ func TestNotesResolveReadsTheSavedChoiceAndEnvWins(t *testing.T) {
 // and a malformed file reads as "no choice" so a hand-edited one cannot take
 // notes down.
 func TestTheNotesChoiceFileIsPrivateAndAtomic(t *testing.T) {
+	t.Parallel()
 	d := notesDaemon(t)
 	path := filepath.Join(d.Cfg.Home, notesChoiceFile)
 	if err := os.MkdirAll(d.Cfg.Home, 0o755); err != nil {
@@ -123,6 +126,7 @@ func TestTheNotesChoiceFileIsPrivateAndAtomic(t *testing.T) {
 // every catalog row; PUT saves the pick, stops the child and answers the new
 // state. Refusals come first: unknown id, relative path, empty body fields.
 func TestNotesModelGetAndPut(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, func(c *config.Config) {
 		bin := filepath.Join(filepath.Dir(c.Home), "ox-llm")
 		_ = os.MkdirAll(filepath.Dir(bin), 0o755)
@@ -174,6 +178,7 @@ func TestNotesModelGetAndPut(t *testing.T) {
 // internal/daemon/meetings.go InstallNotesModel, delete the NotesBlock check
 // -> RED (the 27B download starts).
 func TestNotesModelPutRefusesAModelTheMacCannotRun(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, func(c *config.Config) {
 		bin := filepath.Join(filepath.Dir(c.Home), "ox-llm")
 		_ = os.MkdirAll(filepath.Dir(bin), 0o755)
@@ -366,6 +371,7 @@ func TestNotesModelPutIsOneStepAgainstJobAdmission(t *testing.T) {
 // != nil && res.Entry.ID == entry.ID` -> `Selected: res.Entry != nil` -> RED
 // (every catalog row marks itself).
 func TestModelsListMarksTheSelectedNotesModel(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, func(c *config.Config) {
 		bin := filepath.Join(filepath.Dir(c.Home), "ox-llm")
 		_ = os.MkdirAll(filepath.Dir(bin), 0o755)
@@ -445,6 +451,7 @@ func mapsEqual(a, b map[string]bool) bool {
 // and changes nothing (F4). Mutation: drop the notesModelBusy check in
 // handleNotesModelPut -> the PUT writes the file -> RED.
 func TestNotesModelPutWhileBusyIsConflict(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, func(c *config.Config) {
 		bin := filepath.Join(filepath.Dir(c.Home), "ox-llm")
 		_ = os.MkdirAll(filepath.Dir(bin), 0o755)
@@ -668,6 +675,7 @@ func TestInstallWithAnIDReportsTheDiskInsteadOfFallingBack(t *testing.T) {
 // file; with the user's own file resolved a "notes:custom" row appears and
 // nothing in the API can delete it or the file.
 func TestModelsListCarriesTheCatalogRows(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, func(c *config.Config) {
 		bin := filepath.Join(filepath.Dir(c.Home), "ox-llm")
 		_ = os.MkdirAll(filepath.Dir(bin), 0o755)
@@ -921,6 +929,7 @@ func TestANotesJobRecyclesAnEngineSpawnedOnAnOlderModel(t *testing.T) {
 // id on NotesBlock(res) (the selected model) -> RED (the 24 GB Mac refuses
 // the 4B for the 27B's 32 GB floor).
 func TestAnExplicitInstallChecksTheTargetNotTheSelection(t *testing.T) {
+	t.Parallel()
 	d := installFixture(t, "#!/bin/sh\nexit 0\n")
 	d.Cfg.HostMemoryBytes = 24 * gib
 	if err := writeNotesChoice(d.Cfg.Home, config.NotesChoice{ID: "qwen3.8-27b-uncensored"}); err != nil {

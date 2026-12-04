@@ -35,6 +35,7 @@ func do(mux *http.ServeMux, method, path, body string) *httptest.ResponseRecorde
 
 // Creation-time validation, status codes, and no internal paths in 4xx.
 func TestProduceHTTPValidation(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	out := filepath.Join(t.TempDir(), "v.wav")
@@ -73,6 +74,7 @@ func TestProduceHTTPValidation(t *testing.T) {
 // (#154.5); the detail stays in the log.
 // Mutation: produce_http.go writeProduceErr, answer err.Error() -> RED.
 func TestProduceHTTPErrorsHideInternalPaths(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	f.voiceErr = fmt.Errorf("open %s/voices/nar.wav: boom", f.home)
 	_, mux := produceMux(t, f)
@@ -85,6 +87,7 @@ func TestProduceHTTPErrorsHideInternalPaths(t *testing.T) {
 // Every {id} route validates the id before touching the disk.
 // Mutation: drop the ValidID check in the GET handler path (producer.manifest) -> RED.
 func TestProduceHTTPIDs(t *testing.T) {
+	t.Parallel()
 	_, mux := produceMux(t, newFakePorts(t))
 	for _, r := range []struct{ method, path, body string }{
 		{http.MethodGet, "/v1/produce/..%2F..%2Fetc", ""},
@@ -105,6 +108,7 @@ func TestProduceHTTPIDs(t *testing.T) {
 // Mutation: produce_http.go writeProduceErr, drop the noSavedVoiceError case -> a plain
 // {"message","type"} body -> RED; produce_ops.go create, &requestError back -> RED.
 func TestProduceNoSavedVoiceCarriesACode(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	f.defaultVoice = ""
 	_, mux := produceMux(t, f)
@@ -128,6 +132,7 @@ func TestProduceNoSavedVoiceCarriesACode(t *testing.T) {
 
 // Busy: 409 with the running id. DELETE keeps outputs unless asked.
 func TestProduceHTTPBusyAndDelete(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	f.block, f.started = make(chan struct{}), make(chan struct{}, 8)
 	_, mux := produceMux(t, f)
@@ -172,6 +177,7 @@ func TestProduceHTTPBusyAndDelete(t *testing.T) {
 // Mutation: produce_http.go handleProduceCreate, `explicitTimesteps(in.InferenceTimesteps)` -> `0` (field dropped) -> RED.
 // Mutation: produce_http.go explicitTimesteps, drop the `*p < 1` bound (0 passes as default) -> RED on "steps zero".
 func TestProduceHTTPLoudnessAndStepsOverrides(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	d, mux := produceMux(t, f)
 	bad := []struct{ name, body, want string }{
@@ -226,6 +232,7 @@ func TestProduceHTTPLoudnessAndStepsOverrides(t *testing.T) {
 // Mutation: produce_http.go wholeField, `!r.IsInt()` -> `false` -> RED on the
 // fraction rows, including the one-plus-epsilon ones a float64 cannot see.
 func TestProduceHTTPWholeJSONNumbers(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	d, mux := produceMux(t, f)
 	var lastID string

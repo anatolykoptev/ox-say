@@ -75,6 +75,7 @@ func ggufFile(t *testing.T, body []byte) string {
 }
 
 func TestGGUFReadMetaReadsVersionNameAndArchitecture(t *testing.T) {
+	t.Parallel()
 	path := ggufFile(t, writeTestGGUF(t, 3, []ggufKV{
 		{Key: "general.architecture", Type: ggufTypeString, Str: "qwen3"},
 		{Key: "general.name", Type: ggufTypeString, Str: "My Model"},
@@ -96,6 +97,7 @@ func TestGGUFReadMetaReadsVersionNameAndArchitecture(t *testing.T) {
 }
 
 func TestGGUFReadMetaWithoutTheGeneralStrings(t *testing.T) {
+	t.Parallel()
 	path := ggufFile(t, writeTestGGUF(t, 2, []ggufKV{
 		{Key: "llama.context_length", Type: ggufTypeUint32, U32: 40960},
 	}))
@@ -109,6 +111,7 @@ func TestGGUFReadMetaWithoutTheGeneralStrings(t *testing.T) {
 }
 
 func TestGGUFReadMetaReportsAnUnsupportedVersion(t *testing.T) {
+	t.Parallel()
 	path := ggufFile(t, writeTestGGUF(t, 4, nil))
 	m, err := ggufReadMeta(path)
 	if err != nil {
@@ -125,6 +128,7 @@ func TestGGUFReadMetaReportsAnUnsupportedVersion(t *testing.T) {
 // restore the early `if m.Name != "" && m.Architecture != "" { return m,
 // nil }` -> both rows RED (the tail is never reached).
 func TestGGUFReadMetaReadsThroughTheDeclaredEntries(t *testing.T) {
+	t.Parallel()
 	head := writeTestGGUF(t, 3, []ggufKV{
 		{Key: "general.architecture", Type: ggufTypeString, Str: "qwen3"},
 		{Key: "general.name", Type: ggufTypeString, Str: "Mine"},
@@ -167,6 +171,7 @@ func TestGGUFReadMetaReadsThroughTheDeclaredEntries(t *testing.T) {
 // most ggufMaxMetaRunes runes. Mutation: ggufReadMeta, drop the
 // ggufMetaString calls -> the raw values come back -> RED.
 func TestGGUFReadMetaCleansTheReportedStrings(t *testing.T) {
+	t.Parallel()
 	path := ggufFile(t, writeTestGGUF(t, 3, []ggufKV{
 		{Key: "general.architecture", Type: ggufTypeString, Str: "qwen\x003\x07"},
 		{Key: "general.name", Type: ggufTypeString, Str: "Mine\n" + strings.Repeat("y", 200)},
@@ -187,6 +192,7 @@ func TestGGUFReadMetaCleansTheReportedStrings(t *testing.T) {
 }
 
 func TestGGUFReadMetaRefusesNonGGUFAndTruncated(t *testing.T) {
+	t.Parallel()
 	if _, err := ggufReadMeta(ggufFile(t, []byte("not a gguf at all"))); !errors.Is(err, errGGUFNotModel) {
 		t.Fatalf("not-a-gguf err = %v", err)
 	}
@@ -205,6 +211,7 @@ func TestGGUFReadMetaRefusesNonGGUFAndTruncated(t *testing.T) {
 // dropping the count cap is the named mutation: the all-present 4097-entry
 // file then parses to the end and this test reads a different verdict.
 func TestGGUFReadMetaRefusesAMalformedFile(t *testing.T) {
+	t.Parallel()
 	t.Run("kv count over the cap with every entry present", func(t *testing.T) {
 		kvs := make([]ggufKV, ggufMaxKVEntries+1)
 		for i := range kvs {

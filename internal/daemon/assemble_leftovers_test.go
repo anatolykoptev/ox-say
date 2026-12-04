@@ -55,6 +55,7 @@ func TestPublishedWAVIsSyncedBeforeItsRename(t *testing.T) {
 // Mutation: produce_assemble.go publish, delete the sweepOutputTemps call -> RED.
 // Mutation: sweepOutputTemps, drop the age check -> the fresh temp goes -> RED.
 func TestPublishSweepsStaleOutputTemps(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p, j := assembleFixture(t, f)
 	stem := assembledStem(j)
@@ -92,6 +93,7 @@ func TestPublishSweepsStaleOutputTemps(t *testing.T) {
 // #154.7: a take of another rate fails the assembly naming its chunk.
 // Mutation: produce_assemble.go add, return the bare Write error -> RED.
 func TestMixedRateErrorNamesTheChunk(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p, j := assembleFixture(t, f)
 	writeTake(t, j.dir, j.m.Chunks[1].Pick, fixtureTake(24000), "Второе.")

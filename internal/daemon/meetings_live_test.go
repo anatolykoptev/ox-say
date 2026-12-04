@@ -38,6 +38,7 @@ func settingsOf(t *testing.T, mux http.Handler) meetingSettingsAnswer {
 // Mutation: internal/daemon/meetings_live.go liveDefault, `return d.Cfg.UnifiedMemory()` -> `return true` -> RED
 // (an Intel Mac captions by default).
 func TestLiveCaptionsDefaultFollowsTheMacAndTheChoiceWins(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		edit        func(*config.Config)
@@ -69,6 +70,7 @@ func TestLiveCaptionsDefaultFollowsTheMacAndTheChoiceWins(t *testing.T) {
 
 // A settings file written before the option existed (no live_captions) is "never chosen", not "off".
 func TestLiveCaptionsAnOldSettingsFileMeansNeverChosen(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, unifiedMemory)
 	if err := os.MkdirAll(d.Meet.Store.Root, 0o700); err != nil {
 		t.Fatal(err)
@@ -86,6 +88,7 @@ func TestLiveCaptionsAnOldSettingsFileMeansNeverChosen(t *testing.T) {
 // Mutation: internal/daemon/meetings_http.go handleMeetingSettingsSet, replace `cur, err := d.Meet.Store.LoadSettings()`
 // with `cur, err := d.Meet.Store.Settings(), error(nil)` -> RED (the unusable file is written over with 30 days).
 func TestMeetingSettingsPutMergesAndProtectsAnUnusableFile(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	put := func(body string) int { return call(t, mux, "PUT", "/v1/meetings/settings", body).Code }
 	if put(`{"retention_days":90}`) != 200 || put(`{"live_captions":true}`) != 200 {
@@ -124,6 +127,7 @@ func TestMeetingSettingsPutMergesAndProtectsAnUnusableFile(t *testing.T) {
 // The cursor over HTTP: every poll with the returned next yields the new captions once; a bad cursor is a 400, an
 // unknown meeting a 404, and an empty answer carries [] and the cursor unchanged.
 func TestMeetingLiveRouteCursor(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	m, dir, err := d.Meet.Store.Create(meeting.Manifest{}, time.Now())
 	if err != nil {
@@ -373,6 +377,7 @@ func TestLiveCaptionsNeverDecodeWhileADictationIsInFlight(t *testing.T) {
 // turning them on again starts one.
 // Mutation: internal/daemon/meetings_live.go reconcile, delete `delete(m.workers, id)` -> RED.
 func TestLiveWorkerStartsOnlyWhenEnabledAndStopsWhenSwitchedOff(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil) // discrete memory: off by default
 	d.live.decode = func(context.Context, []byte) (string, error) { return "x", nil }
 	rec := call(t, mux, "POST", "/v1/meetings", `{}`)
@@ -407,6 +412,7 @@ func TestLiveWorkerStartsOnlyWhenEnabledAndStopsWhenSwitchedOff(t *testing.T) {
 // Mutation: internal/meeting/retention.go UpdateSettings, delete `s.settingsMu.Lock()` -> RED (the retention
 // reverts to 30 under the live toggles).
 func TestConcurrentSettingsPutsDoNotLoseTheRetention(t *testing.T) {
+	t.Parallel()
 	_, mux := meetingFixture(t, nil)
 	if rec := call(t, mux, "PUT", "/v1/meetings/settings", `{"retention_days":90}`); rec.Code != http.StatusOK {
 		t.Fatal(rec.Body)
@@ -522,6 +528,7 @@ func TestLiveDecodeEndsAtItsDeadlineWhenTheServerNeverAnswers(t *testing.T) {
 // stored in that very file.
 // Mutation: internal/daemon/meetings_live.go liveEnabled, the `return false` of the error branch -> `return d.liveDefault()` -> RED.
 func TestLiveCaptionsStayOffWhenTheSettingsFileIsUnusable(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, unifiedMemory)
 	if err := os.MkdirAll(d.Meet.Store.Root, 0o700); err != nil {
 		t.Fatal(err)
@@ -543,6 +550,7 @@ func TestLiveCaptionsStayOffWhenTheSettingsFileIsUnusable(t *testing.T) {
 
 // What GET answers can be sent back: live_captions_default is accepted and ignored.
 func TestSettingsPutAcceptsTheGetAnswerBack(t *testing.T) {
+	t.Parallel()
 	_, mux := meetingFixture(t, nil)
 	got := call(t, mux, "GET", "/v1/meetings/settings", "").Body.String()
 	if rec := call(t, mux, "PUT", "/v1/meetings/settings", got); rec.Code != http.StatusOK {
@@ -560,6 +568,7 @@ func TestSettingsPutAcceptsTheGetAnswerBack(t *testing.T) {
 // (the choice is acknowledged and never stored); internal/meeting/retention.go AECEnabled,
 // `st.AEC != AECOff` -> `st.AEC == AECOn` -> RED (the never-chosen settings read as off).
 func TestMeetingAECSettingDefaultsOnAndIsStored(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	put := func(body string) int { return call(t, mux, "PUT", "/v1/meetings/settings", body).Code }
 	if got := settingsOf(t, mux); got.AEC != meeting.AECOn {
@@ -597,6 +606,7 @@ func TestMeetingAECSettingDefaultsOnAndIsStored(t *testing.T) {
 // /status says whether the canceller is configured, whether the binary is on this Mac, and how the last stage ended;
 // the runner's AEC dep runs the configured binary, not a path fixed at startup.
 func TestAECStatusAndWiring(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, nil)
 	st := d.Status().AEC
 	if st.Setting != meeting.AECOn || st.Bin != "missing" || st.Last != nil {
@@ -620,6 +630,7 @@ func TestAECStatusAndWiring(t *testing.T) {
 
 // An explicit live_captions null clears the stored choice: the key is removed and the Mac's default is back in force.
 func TestMeetingSettingsLiveCaptionsNullClearsTheChoice(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, unifiedMemory)
 	put := func(body string) int { return call(t, mux, "PUT", "/v1/meetings/settings", body).Code }
 	if c := put(`{"live_captions":false}`); c != http.StatusOK {

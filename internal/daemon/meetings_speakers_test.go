@@ -40,6 +40,7 @@ func groupMeeting(t *testing.T, d *Daemon, mux http.Handler, status meeting.Stat
 }
 
 func TestSpeakersJourney(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	id := groupMeeting(t, d, mux, meeting.StatusDone)
 
@@ -68,6 +69,7 @@ func TestSpeakersJourney(t *testing.T) {
 // Mutations: meetings_speakers.go, `errors.Is(err, meeting.ErrSpeakers)` -> `false` -> the 400 cases are RED;
 // `errors.Is(err, meeting.ErrSpeakersBusy)` -> `false` -> the 409 case is RED.
 func TestSpeakersRefusals(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	id := groupMeeting(t, d, mux, meeting.StatusDone)
 	for body, want := range map[string]int{
@@ -94,6 +96,7 @@ func TestSpeakersRefusals(t *testing.T) {
 // Mutation: internal/daemon/meetings_http.go meetingRetryRefusals, delete the `has no failed diarization to retry`
 // row -> RED (the refusal is a 500).
 func TestVoicesRetryRoute(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	healthy := groupMeeting(t, d, mux, meeting.StatusDone)
 	if rec := call(t, mux, "POST", "/v1/meetings/"+healthy+"/voices", ""); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "no voice problem") {
@@ -152,6 +155,7 @@ func TestInitMeetingsWiresTheDiarizer(t *testing.T) {
 // -> RED (the list lacks them); internal/daemon/meetings_mcp.go toolMeetingGet, delete `Voices: m.Voices, VoiceMode: m.VoiceMode`
 // -> RED (meeting_get lacks them).
 func TestVoicesReachTheListTheDetailAndMCP(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	id := groupMeeting(t, d, mux, meeting.StatusDone)
 	if _, err := d.Meet.Store.Update(id, func(m *meeting.Manifest) { m.DiarReason = meeting.DiarTooLong }); err != nil {
@@ -178,6 +182,7 @@ func TestVoicesReachTheListTheDetailAndMCP(t *testing.T) {
 // The list says when a meeting's audio is gone, so the app offers no "Try Again" that the daemon would refuse.
 // Mutation: internal/daemon/meetings_http.go summarize, delete `AudioDeleted: m.AudioDeleted` -> RED.
 func TestTheListSaysWhenTheAudioIsGone(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	id := groupMeeting(t, d, mux, meeting.StatusDone)
 	list := func() map[string]any {
@@ -205,6 +210,7 @@ func TestTheListSaysWhenTheAudioIsGone(t *testing.T) {
 // and cleaned and bounded like the other labels.
 // Mutation: internal/daemon/meetings_http.go handleMeetingCreate, drop `Speaker: speaker` from the Labels literal -> RED.
 func TestCreateStoresTheSpeakerWord(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	rec := call(t, mux, "POST", "/v1/meetings", `{"labels":{"me":"Я","them":"Они","speaker":"Спикер"}}`)
 	var created createMeetingResponse
@@ -226,6 +232,7 @@ func TestCreateStoresTheSpeakerWord(t *testing.T) {
 // internal/daemon/meetings_mcp.go toolMeetingGet, delete `FailReason: m.FailReason` -> RED; the detail embeds the
 // manifest, so deleting the `fail_reason` tag in internal/meeting/meeting.go -> RED.
 func TestFailReasonReachesTheListTheDetailAndMCP(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	id := groupMeeting(t, d, mux, meeting.StatusDone)
 	if _, err := d.Meet.Store.Update(id, func(m *meeting.Manifest) {

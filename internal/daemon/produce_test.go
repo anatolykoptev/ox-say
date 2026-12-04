@@ -59,6 +59,7 @@ func reelInput(t *testing.T) produceInput {
 // Create -> done; resume renders nothing (Q3); edit renders one take (Q2).
 // Mutation: skip the sidecar lookup in taker.take -> resume hears again -> RED.
 func TestProduceLifecycle(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	s, err := p.create(reelInput(t))
@@ -91,6 +92,7 @@ func TestProduceLifecycle(t *testing.T) {
 // A chunk failing every attempt ends in review; the file is still made.
 // Mutation: return an error instead of settling to the best take -> failed -> RED.
 func TestProduceReviewNotFailed(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	for i := 0; i < 3; i++ {
 		f.heard[i] = "совсем другие слова звучат здесь"
@@ -116,6 +118,7 @@ func TestProduceReviewNotFailed(t *testing.T) {
 // whose every take is silent is review, not a failed job (#154 amendment 3).
 // Mutation: produce.go better, drop the silent preference -> the silent take wins -> RED.
 func TestSilentTakeIsNotTheFallback(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	f.silentAt[0] = true
 	f.heard[1], f.heard[2] = "совсем другие слова звучат здесь", "совсем другие слова звучат"
@@ -138,6 +141,7 @@ func TestSilentTakeIsNotTheFallback(t *testing.T) {
 
 // Mutation: produce_assemble.go add, drop the ChunkReview exception -> the job fails -> RED.
 func TestAllSilentChunkIsReviewAndStillAssembles(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	f.silentAt[0], f.silentAt[1], f.silentAt[2] = true, true, true
 	p := startedProducer(t, f)
@@ -155,6 +159,7 @@ func TestAllSilentChunkIsReviewAndStillAssembles(t *testing.T) {
 
 // A job whose every chunk is silent has nothing to publish: it fails in plain words.
 func TestEverySilentJobFailsInPlainWords(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	for i := 0; i < 3; i++ {
 		f.silentAt[i] = true
@@ -172,6 +177,7 @@ func TestEverySilentJobFailsInPlainWords(t *testing.T) {
 // the engine never sees two requests at once (#137.1).
 // Mutation: drop the busy check in launch -> two jobs run -> RED.
 func TestProduceOneAtATime(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	f.block, f.started = make(chan struct{}), make(chan struct{}, 8)
 	p := startedProducer(t, f)
@@ -196,6 +202,7 @@ func TestProduceOneAtATime(t *testing.T) {
 // stops before the next take (D11).
 // Mutation: render under the job context and cancel it -> the take is lost -> RED.
 func TestCancelKeepsInFlightTake(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	f.block, f.started = make(chan struct{}), make(chan struct{}, 8)
 	p := startedProducer(t, f)
@@ -221,6 +228,7 @@ func TestCancelKeepsInFlightTake(t *testing.T) {
 // Shutdown stops a running job within the bound and leaves it interrupted.
 // Mutation: drop p.stop() in shutdown -> the bound is exceeded -> RED.
 func TestShutdownInterrupts(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	f.block, f.started = make(chan struct{}), make(chan struct{}, 8)
 	p := newProducer(f)
@@ -286,6 +294,7 @@ func TestWaitingStatuses(t *testing.T) {
 // the chunks render again (D10). Mutation: keep Settings.VoiceSHA from
 // creation in refresh -> no re-render -> RED.
 func TestResumeRefreshesVoice(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	s, err := p.create(reelInput(t))
@@ -308,6 +317,7 @@ func TestResumeRefreshesVoice(t *testing.T) {
 // base seed at the top of the engine's range wraps (#149.8).
 // Mutation: produce.go record, `ref.Seed = j.m.Settings.Seed + int64(ref.Attempt)` -> RED.
 func TestSeedsComeFromTheTakeRef(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	in := reelInput(t)
@@ -336,6 +346,7 @@ func TestSeedsComeFromTheTakeRef(t *testing.T) {
 // free-text one that names a path.
 // Mutation: produce.go publicMessage, return err.Error() -> RED.
 func TestPublicMessageHidesPaths(t *testing.T) {
+	t.Parallel()
 	home := "/Users/someone/Library/Application Support/ox-say"
 	dir := filepath.Join(home, "produce", "20261015-120000-a1b2c3")
 	_, lstatErr := os.Lstat(filepath.Join(t.TempDir(), "missing"))
@@ -365,6 +376,7 @@ func TestPublicMessageHidesPaths(t *testing.T) {
 
 // A failed job's manifest error is in plain words, with no path.
 func TestFailedJobErrorHasNoPath(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	f.normErr = errors.New("ffmpeg failed on " + filepath.Join(f.home, "produce", "x", "out", ".a.tmp-1.wav") + ": bad")
 	p := startedProducer(t, f)
@@ -383,6 +395,7 @@ func TestFailedJobErrorHasNoPath(t *testing.T) {
 // Mutation: produce_ops.go ownedPaths, drop the export-ID check -> the victim is deleted -> RED.
 // Mutation: produce_ops.go ownedPaths, drop the recorded-vs-stem comparison -> RED.
 func TestRemoveWithOutputsRefusesTamperedManifests(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	s, err := p.create(reelInput(t))
@@ -444,6 +457,7 @@ func TestRemoveWithOutputsRefusesTamperedManifests(t *testing.T) {
 
 // A manifest in directory A that says it is project B is refused.
 func TestManifestIDMustMatchItsDirectory(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	s, err := p.create(reelInput(t))
@@ -466,6 +480,7 @@ func TestManifestIDMustMatchItsDirectory(t *testing.T) {
 // running project is refused as busy BEFORE anything is removed (#154.6).
 // Mutation: produce_ops.go open, sweep the directory before the busy check -> RED.
 func TestSweepOnlyBehindTheBusyCheck(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	f.block, f.started = make(chan struct{}), make(chan struct{}, 8)
 	p := startedProducer(t, f)
@@ -496,6 +511,7 @@ func TestSweepOnlyBehindTheBusyCheck(t *testing.T) {
 // Mutation: produce.go launch, sweep with age 0 -> the fresh file goes -> RED.
 // Mutation: produce.go launch, drop the sweep -> the stale file stays -> RED.
 func TestStartSweepsStaleSparesFresh(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	s, err := p.create(reelInput(t))
@@ -531,6 +547,7 @@ var adapterFiles = map[string]bool{"produce_wire.go": true, "produce_http.go": t
 // Mutation: add a `d *Daemon` field to producer (produce.go) -> RED.
 // Mutation: give portFuncs a `d *Daemon` field (produce_wire.go) -> RED.
 func TestProducerUsesPortsOnly(t *testing.T) {
+	t.Parallel()
 	files, _ := filepath.Glob("produce*.go")
 	core := 0
 	for _, f := range files {
@@ -573,6 +590,7 @@ func TestProducerUsesPortsOnly(t *testing.T) {
 // whatever pre-checks the callers did.
 // Mutation: produce.go launch, drop the `p.cur != nil` busy answer -> RED.
 func TestLaunchRefusesASecondJob(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	f.block, f.started = make(chan struct{}), make(chan struct{}, 8)
 	p := startedProducer(t, f)
@@ -594,6 +612,7 @@ func TestLaunchRefusesASecondJob(t *testing.T) {
 // writes) is reused on resume: no render, no transcription.
 // Mutation: produce_take.go take, skip the sidecar lookup -> resume hears again -> RED.
 func TestResumeAfterCrashReusesStoredTake(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	s, err := p.create(reelInput(t))
@@ -646,6 +665,7 @@ func TestCancelWhilePausedOnBattery(t *testing.T) {
 // settling still marks a failing pick as review (TestProduceReviewNotFailed).
 // Mutation: produce.go settle, ignore UserPick (status from Passed only) -> the project stays review -> RED.
 func TestUserPickClearsReview(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	for i := 0; i < 3; i++ {
 		f.heard[i] = "совсем другие слова звучат здесь"
@@ -686,6 +706,7 @@ func TestUserPickClearsReview(t *testing.T) {
 // A user pick of a silent take is not accepted: the assembly needs audio.
 // Mutation: produce.go settle, drop the isSilent guard -> the chunk is ok and the assembly fails -> RED.
 func TestUserPickOfSilentTakeStaysReview(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	f.silentAt[0], f.silentAt[1], f.silentAt[2] = true, true, true
 	p := startedProducer(t, f)
@@ -710,6 +731,7 @@ func TestUserPickOfSilentTakeStaysReview(t *testing.T) {
 // or a chunk dense with numbers fails the render (buildVoxCPM2 rejects it).
 // Mutation: produce.go presetOpts without `MaxSpokenChars: maxVoxChars` -> RED.
 func TestPresetsCapSpokenAtEngineLimit(t *testing.T) {
+	t.Parallel()
 	for name, p := range presets {
 		if p.opts.MaxSpokenChars != maxVoxChars {
 			t.Errorf("preset %s: MaxSpokenChars = %d, want %d", name, p.opts.MaxSpokenChars, maxVoxChars)
@@ -722,6 +744,7 @@ func TestPresetsCapSpokenAtEngineLimit(t *testing.T) {
 // Mutation: produce_ops.go newManifest, `lufs = *in.LoudnessLUFS` -> `lufs = pr.lufs` -> RED.
 // Mutation: produce_ops.go newManifest, `Steps: steps` -> `Steps: defaultTimesteps` -> RED.
 func TestCreateTakesLoudnessAndStepsOverrides(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	in := reelInput(t)
@@ -748,6 +771,7 @@ func TestCreateTakesLoudnessAndStepsOverrides(t *testing.T) {
 // Mutation: produce_ops.go newManifest, delete the validLUFS call in the override branch -> RED.
 // Mutation: produce_ops.go newManifest, delete the validTimesteps call -> RED.
 func TestCreateRefusesOutOfRangeLoudnessAndSteps(t *testing.T) {
+	t.Parallel()
 	p := startedProducer(t, newFakePorts(t))
 	for name, edit := range map[string]func(*produceInput){
 		"lufs too loud":  func(in *produceInput) { in.LoudnessLUFS = ptr(-3.0) },
@@ -771,6 +795,7 @@ func TestCreateRefusesOutOfRangeLoudnessAndSteps(t *testing.T) {
 // Mutation: produce_ops.go refresh, `Steps: s.Steps` -> `Steps: defaultTimesteps` -> RED.
 // Mutation: produce_ops.go newManifest, drop `Settings.LUFS` from the persisted manifest (LUFS: pr.lufs) -> RED.
 func TestOverridesSurviveRetakeEditAndRestart(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	in := reelInput(t)

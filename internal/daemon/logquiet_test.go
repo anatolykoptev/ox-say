@@ -15,6 +15,7 @@ import (
 // of its message or attributes shows up here instead of silently disabling
 // the filter.
 func TestQuietSessionChunks(t *testing.T) {
+	t.Parallel()
 	const chunk = "/v1/audio/transcriptions/sessions/0123456789abcdef0123456789abcdef/audio"
 	var buf bytes.Buffer
 	logger := slog.New(QuietSessionChunks(slog.NewTextHandler(&buf, nil)))

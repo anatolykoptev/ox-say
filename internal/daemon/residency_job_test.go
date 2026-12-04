@@ -12,6 +12,7 @@ import (
 // Mutation: produce.go runChunks, call the loop directly instead of through p.holdTurn -> no take sees the turn held ->
 // RED.
 func TestProducerJobHoldsTheTurnAcrossAllTakes(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	s, err := p.create(reelInput(t))
@@ -39,6 +40,7 @@ func TestProducerJobHoldsTheTurnAcrossAllTakes(t *testing.T) {
 // A cancelled job releases its turn.
 // Mutation: produce.go holdTurn, delete `defer release()` -> the cancelled job keeps the turn -> RED.
 func TestCancelledProducerJobReleasesItsTurn(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	f.block = make(chan struct{})
 	f.started = make(chan struct{}, 8)
@@ -66,6 +68,7 @@ func TestCancelledProducerJobReleasesItsTurn(t *testing.T) {
 // cancelled, not failed.
 // Mutation: produce.go holdTurn, drop the `j.cancel.Load()` branch -> the cancel reads as a failure -> RED (second case).
 func TestProducerJobTurnRefusalAndCancelWhileWaiting(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	f.turnErr = errors.New("another engine is busy")
 	p := startedProducer(t, f)
@@ -89,6 +92,7 @@ func TestProducerJobTurnRefusalAndCancelWhileWaiting(t *testing.T) {
 // Mutation: produce.go holdTurn, replace `defer release()` with a release after fn() returns -> the panic skips it ->
 // RED.
 func TestHoldTurnReleasesOnPanic(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := newProducer(f)
 	j := &job{}

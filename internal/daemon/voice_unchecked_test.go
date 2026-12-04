@@ -26,6 +26,7 @@ import (
 func sttBusy(context.Context, string) ([]voices.Word, error) { return nil, errors.New("stt: busy") }
 
 func TestAddVoiceHTTPReportsAnUncheckedRefText(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, nil)
@@ -66,6 +67,7 @@ func TestAddVoiceHTTPReportsAnUncheckedRefText(t *testing.T) {
 }
 
 func TestAddVoiceMCPReportsAnUncheckedRefText(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, nil)

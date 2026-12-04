@@ -91,6 +91,7 @@ func fields(o searchOut) []string {
 // name the field; a transcript hit carries the time and the speaker's shown name.
 // Mutation: internal/meeting/search.go foldRune, return r unchanged for non-ASCII (no case or diacritic fold) -> RED.
 func TestSearchIgnoresCaseAndYoInRussian(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	seedMeeting(t, d, "Встреча по бюджету", "# Встреча по бюджету — 2026-10-20 10:00\n\n## Резюме\n\nОбсудили ёлочные игрушки.\n\n## Решения\n\n- Согласовать смету\n",
 		[]meeting.Turn{
@@ -146,6 +147,7 @@ func TestSearchIgnoresCaseAndYoInRussian(t *testing.T) {
 // The shape the app reads: {"meetings":[{id,title,started,status,hits:[{field,snippet,start?,speaker?}]}]}; start and
 // speaker only on a transcript hit, and a start of 0 is still there.
 func TestSearchResultShape(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	m := seedMeeting(t, d, "Plan", "# Plan — x\n\nthe budget is approved\n", []meeting.Turn{
 		{Speaker: meeting.SpeakerMe, S: 0, E: 4, Text: "budget first"},
@@ -179,6 +181,7 @@ func TestSearchResultShape(t *testing.T) {
 // Newest first, at most 50 meetings, at most 5 hits each; truncated says there was more.
 // Mutation: internal/meeting/search.go, MaxHitsPerMeeting 5 -> 50, or drop the meetings cap -> RED.
 func TestSearchLimits(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	for i := range 60 {
 		seedMeeting(t, d, fmt.Sprintf("Sync %d", i), "", nil, searchT0.Add(time.Duration(i)*time.Hour))
@@ -213,6 +216,7 @@ func TestSearchLimits(t *testing.T) {
 // and a cut by bytes leaves half a letter.
 // Mutation: internal/meeting/search.go snippet, slice the string by byte offsets instead of the rune slice -> RED.
 func TestSearchSnippetIsCutOnRuneBoundaries(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	text := strings.Repeat("жук ", 60) + "ИСКОМОЕ слово" + strings.Repeat(" щит", 60)
 	seedMeeting(t, d, "Long", "", []meeting.Turn{{Speaker: meeting.SpeakerMe, S: 3, E: 9, Text: text}}, searchT0)
@@ -242,6 +246,7 @@ func TestSearchSnippetIsCutOnRuneBoundaries(t *testing.T) {
 // Empty, blank and over-long queries are refused with a plain message; 200 characters (not bytes) are fine.
 // Mutation: internal/meeting/search.go Search, drop the TrimSpace emptiness check or count bytes for the cap -> RED.
 func TestSearchRefusesEmptyAndLongQueries(t *testing.T) {
+	t.Parallel()
 	_, mux := meetingFixture(t, nil)
 	for _, q := range []string{"", "   ", "\t\n"} {
 		rec := call(t, mux, "GET", "/v1/meetings/search?q="+url.QueryEscape(q), "")
@@ -265,6 +270,7 @@ func TestSearchRefusesEmptyAndLongQueries(t *testing.T) {
 // A meeting still being recorded or processed is searched by its title only: its files are being written or about to
 // be replaced. The notes' own first line (the title again) and the section headings are not hits.
 func TestSearchSkipsUnfinishedTextsAndHeadings(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	live := seedMeeting(t, d, "Roadmap", "# Roadmap — x\n\nsecretword here\n", []meeting.Turn{{Speaker: meeting.SpeakerMe, S: 1, E: 2, Text: "secretword"}}, searchT0)
 	_, _ = d.Meet.Store.Update(live.ID, func(m *meeting.Manifest) { m.Status = meeting.StatusSummarizing })
@@ -286,6 +292,7 @@ func TestSearchSkipsUnfinishedTextsAndHeadings(t *testing.T) {
 
 // The speaker of a hit is the name the user gave the voice, as the transcript shows it.
 func TestSearchHitNamesTheSpeakerAsShown(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	m := seedMeeting(t, d, "Call", "", []meeting.Turn{{Speaker: meeting.SpeakerThem, S: 5, E: 9, Text: "we will ship on friday"}}, searchT0)
 	dir, _ := d.Meet.Store.Dir(m.ID)
@@ -300,6 +307,7 @@ func TestSearchHitNamesTheSpeakerAsShown(t *testing.T) {
 
 // The MCP tool answers the same shape and refuses the same queries, and cannot change anything.
 func TestSearchMCPToolMirrorsTheRoute(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	seedMeeting(t, d, "Бюджет", "", []meeting.Turn{{Speaker: meeting.SpeakerMe, S: 7, E: 9, Text: "утвердили бюджет"}}, searchT0)
 	cs := mcpSession(t, d)
@@ -332,6 +340,7 @@ func TestSearchMCPToolMirrorsTheRoute(t *testing.T) {
 // Mutation: internal/daemon/meetings_search.go handleMeetingSearch, add
 // d.log.Info("search", slog.String("q", q)) (or log the query in the error path) -> RED.
 func TestSearchLeaksNothingToLogsOrErrors(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	logs := logBuf(d)
 	d.Meet.Log = d.log
@@ -373,6 +382,7 @@ func TestSearchLeaksNothingToLogsOrErrors(t *testing.T) {
 // The scan of 500 meetings, each the size of an hour's talk, is a plain read of their files; the time is logged
 // (go test -v -run SearchTiming) and bounded loosely.
 func TestSearchTimingOver500Meetings(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	words := strings.Fields("встреча бюджет квартал решение команда проект релиз клиент договор срок цена план отчёт задача вопрос ответ неделя пятница")
 	for i := range 500 {
@@ -407,6 +417,7 @@ func TestSearchTimingOver500Meetings(t *testing.T) {
 // Mutation: internal/daemon/meetings_search.go handleMeetingSearch, pass context.Background() instead of
 // r.Context() -> RED (the cancelled request is still answered).
 func TestSearchStopsWhenTheRequestIsCancelled(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	for i := range 5 {
 		seedMeeting(t, d, fmt.Sprintf("Sync %d", i), "", nil, searchT0.Add(time.Duration(i)*time.Hour))
@@ -432,6 +443,7 @@ func TestSearchStopsWhenTheRequestIsCancelled(t *testing.T) {
 // MCP tool shares the slots.
 // Mutation: internal/daemon/meetings_search.go handleMeetingSearch, delete the tryAcquire branch -> RED.
 func TestSearchIsCappedAtTwoAtOnce(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	seedMeeting(t, d, "Sync", "", nil, searchT0)
 	if !d.searchGate.tryAcquire() || !d.searchGate.tryAcquire() {
@@ -458,6 +470,7 @@ func TestSearchIsCappedAtTwoAtOnce(t *testing.T) {
 // whatever its size was when something last looked.
 // Mutation: internal/meeting/search.go transcriptHits, call readTurnsMax(dir, 0) (no bound) -> RED.
 func TestSearchSkipsATranscriptOverTheSizeBound(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	big := strings.Repeat("слово ", (9<<20)/len("слово ")) + " редкийтермин"
 	seedMeeting(t, d, "Huge", "", []meeting.Turn{{Speaker: meeting.SpeakerMe, S: 1, E: 2, Text: big}}, searchT0)
@@ -475,6 +488,7 @@ func TestSearchSkipsATranscriptOverTheSizeBound(t *testing.T) {
 // Only a Markdown heading (one to six # and a space) is left out of the notes search; "#42 fix" is text.
 // Mutation: internal/meeting/search.go notesHits, skip every line that starts with "#" -> RED.
 func TestSearchNotesSkipsHeadingsNotHashtags(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	seedMeeting(t, d, "Bugs", "# Bugs — x\n\n## Решения\n\n- #42 fix the login\n#7 also\n####### seven hashes\n", nil, searchT0)
 	for q, want := range map[string]int{"42 fix": 1, "#7 also": 1, "seven hashes": 1, "решения": 0} {
@@ -489,6 +503,7 @@ func TestSearchNotesSkipsHeadingsNotHashtags(t *testing.T) {
 // Mutation: internal/meeting/search.go matchOnce, delete the `text = norm.NFC.String(text)` line -> RED (a
 // decomposed text is not found by the precomposed query); the same in Search for `norm.NFC.String(q)` -> RED.
 func TestSearchNormalisesDecomposedLetters(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	seedMeeting(t, d, "Café мой друг", "", nil, searchT0)
 	d2, mux2 := meetingFixture(t, nil)

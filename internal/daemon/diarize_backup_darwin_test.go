@@ -17,6 +17,7 @@ import (
 // Mutation: diarize.go runDiarizer, `meeting.MakeWorkDir(filepath.Dir(pcmPath))` -> `filepath.Join(filepath.Dir(pcmPath),
 // meeting.WorkDir)` plus an `os.MkdirAll(work, 0o700)` -> RED ("work/ is not excluded from backup").
 func TestTheDiarizersWorkDirectoryIsExcludedFromBackup(t *testing.T) {
+	t.Parallel()
 	cfg, pcm := stubDiar(t, `printf '{}' > "$2"`)
 	if _, err := runDiarizer(context.Background(), cfg, pcm); err != nil {
 		t.Fatal(err)

@@ -15,6 +15,7 @@ import (
 // F4 mutation: internal/daemon/meetings_http.go handleMeetingList and meetings_mcp.go toolMeetingsList, build
 // the summarizer inside the loop (`out = append(out, d.summarizer()(m))`) -> RED, 5 probes for 5 meetings.
 func TestAMeetingsListAsksTheDiarizerReadinessOnce(t *testing.T) {
+	t.Parallel()
 	d, mux, _, _ := voicesFixture(t)
 	var probes atomic.Int32
 	d.Meet.DiarizeReady = func() string { probes.Add(1); return "" }

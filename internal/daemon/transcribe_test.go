@@ -522,6 +522,7 @@ func TestTranscribeMaxAudioWired(t *testing.T) {
 // Every stt error class has its status.
 // Mutation: drop `errors.Is(err, stt.ErrBusy)` from transcribeStatus -> RED.
 func TestTranscribeStatusMap(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		err  error

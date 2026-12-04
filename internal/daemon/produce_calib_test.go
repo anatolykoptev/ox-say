@@ -15,6 +15,7 @@ import (
 )
 
 func TestCalibrateGatesOnOwnerLabels(t *testing.T) {
+	t.Parallel()
 	dir := os.Getenv("OXSAY_CALIB_DIR")
 	if dir == "" {
 		t.Skip("OXSAY_CALIB_DIR not set")

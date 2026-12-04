@@ -38,6 +38,7 @@ func lastSpeechInput(t *testing.T, dir string) string {
 // is RED; remove the `langHint(body) != "ru"` gate -> the English cases go
 // RED (a time expands with no Russian noun needed).
 func TestSpeechExpandsRussianNumbers(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, nil)
@@ -81,6 +82,7 @@ func TestSpeechExpandsRussianNumbers(t *testing.T) {
 // The MCP speak tool shares Speak with the CLI: its engine request carries
 // the same spoken text the HTTP route sends.
 func TestSpeakToolExpandsRussianNumbers(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, nil)
@@ -96,6 +98,7 @@ func TestSpeakToolExpandsRussianNumbers(t *testing.T) {
 // with it set to Russian an unmarked request is normalized whatever the
 // script; an explicit language field still wins.
 func TestSpeechLangDefaultFeedsNormalizer(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemonSTT(t, dir, func(c *config.Config) { c.Lang = "Russian" }, nil, nil)
@@ -138,6 +141,7 @@ func TestSpeechVoxCPM2ExpandsRussianNumbers(t *testing.T) {
 // Mutation: tts_route.go normalizeSpeakText, SpokenInline -> Spoken -> the
 // cue is spoken aloud as "шёпотом — …" -> RED.
 func TestSpeechKeepsLeadingStyleTag(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, nil)
@@ -174,6 +178,7 @@ func TestSpeechVoxCPM2LeadingStyleTag(t *testing.T) {
 
 // The MCP speak tool shares Speak: the tag reaches the engine verbatim.
 func TestSpeakToolKeepsLeadingStyleTag(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, nil)

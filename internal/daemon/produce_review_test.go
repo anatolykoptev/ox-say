@@ -22,6 +22,7 @@ const cancelWithin = 2 * time.Second
 // acted on that.
 // Mutation: produce_ops.go resume, delete the `cur.cancel.Load()` refusal -> RED.
 func TestResumeWhileCancellingIsRefused(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	f.block, f.started = make(chan struct{}), make(chan struct{}, 8)
 	d, mux := produceMux(t, f)
@@ -47,6 +48,7 @@ func TestResumeWhileCancellingIsRefused(t *testing.T) {
 // the end of the wait.
 // Mutation: produce_ops.go cancel, delete `p.cur.stopWait()` -> the 30 s wait runs on -> RED.
 func TestCancelEndsWaits(t *testing.T) {
+	t.Parallel()
 	for name, setup := range map[string]func(*fakePorts){
 		"dictation": func(f *fakePorts) { f.quietWait = 30 * time.Second },
 		"battery":   func(f *fakePorts) { f.onBattery = true },
@@ -101,6 +103,7 @@ func TestWedgedRenderFailsTheJob(t *testing.T) {
 
 // renderDeadline grows with the text and never drops below its floor.
 func TestRenderDeadlineScalesWithTheText(t *testing.T) {
+	t.Parallel()
 	if renderDeadline(10, defaultTimesteps) != renderFloor {
 		t.Fatalf("short text: %s", renderDeadline(10, defaultTimesteps))
 	}
@@ -113,6 +116,7 @@ func TestRenderDeadlineScalesWithTheText(t *testing.T) {
 // render, in plain words.
 // Mutation: produce_ops.go outputPath, delete the IsAbs check -> renders happen, then the job fails -> RED.
 func TestRelativeOutputRootRefusedBeforeRendering(t *testing.T) {
+	t.Parallel()
 	for _, root := range []string{"Movies/ox-say", "~/Movies/ox-say"} {
 		f := newFakePorts(t)
 		f.outRoot = root
@@ -136,6 +140,7 @@ func TestRelativeOutputRootRefusedBeforeRendering(t *testing.T) {
 // Mutation: produce_http.go decodeStrict, delete the trailing-token check -> RED.
 // Mutation: produce_ops.go title, return the user's title uncut -> RED.
 func TestProduceHTTPBodyEdges(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	_, mux := produceMux(t, f)
 	const unknownID = "20261015-120000-abcdef"
@@ -166,6 +171,7 @@ func extractTitle(body string) string {
 // Mutation: produce_take.go gate, delete the pre-Hear t.quiet call -> RED.
 // Mutation: produce_take.go render, delete the pre-Render t.quiet call -> RED.
 func TestEveryRenderAndHearFollowsAQuietWait(t *testing.T) {
+	t.Parallel()
 	f := newFakePorts(t)
 	p := startedProducer(t, f)
 	s, err := p.create(reelInput(t))
@@ -236,6 +242,7 @@ func TestRealPortsPowerReadsPmset(t *testing.T) {
 // A failed engine read is not remembered: the next job tries again.
 // Mutation: produce_wire.go engineID, cache the error with the id (sync.Once) -> RED.
 func TestEngineIDErrorIsNotCached(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	d := newTestDaemon(t, dir, nil)
 	d.Cfg.VoxCPM2Bin, d.Cfg.VoxCPM2Model = filepath.Join(dir, "audiocpp_server"), filepath.Join(dir, "m.gguf")
@@ -293,6 +300,7 @@ func TestColdStartExtendsRenderDeadline(t *testing.T) {
 // default-step project keeps exactly the old numbers.
 // Mutation: produce_take.go renderDeadline, drop the stepFactor multiplication -> RED.
 func TestRenderDeadlineScalesWithSteps(t *testing.T) {
+	t.Parallel()
 	chars := 400
 	audio := time.Duration(float64(chars) / estCharsPerSec * renderBudgetRTF * float64(time.Second))
 	want := max(renderFloor, audio+renderSlack)
@@ -350,6 +358,7 @@ func TestRenderWithinUsesTheTakesSteps(t *testing.T) {
 // same way; default steps keep today's number.
 // Mutation: produce.go eta, drop the stepFactor multiplication -> RED.
 func TestETAScalesWithSteps(t *testing.T) {
+	t.Parallel()
 	mk := func(steps int) *vproject.Manifest {
 		return &vproject.Manifest{Settings: vproject.Settings{Steps: steps},
 			Chunks: []vproject.Chunk{{Spoken: strings.Repeat("я", 139), Status: vproject.ChunkPending}}}

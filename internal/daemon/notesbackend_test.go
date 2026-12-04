@@ -161,6 +161,7 @@ func mlxStamps(t *testing.T, dir, kind string) []string {
 // the second Prepare's key is the one the next child gets.
 // Mutation: mlxBackend.Args, append "--api-key <key>" to the argv -> RED.
 func TestNotesBackendMLXKeyIsInTheEnvNeverTheArgv(t *testing.T) {
+	t.Parallel()
 	withMLXCatalog(t)
 	dir := t.TempDir()
 	mlxPack(t, dir)
@@ -307,6 +308,7 @@ func TestNotesProgressUnknownSignalFallsBackToCPUTime(t *testing.T) {
 // sum — never the directory's own st_size, which made the room gate see about nothing.
 // Mutation: mlxBackend.Weights, return the directory's own size -> RED.
 func TestNotesBackendMLXWeightsAreTheManifestSum(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "own-model")
 	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
 		t.Fatal(err)
@@ -531,6 +533,7 @@ func TestGateBodyIsTheProductionMLXChunkRequest(t *testing.T) {
 }
 
 func TestThinkingOffFieldsComeFromTheBackend(t *testing.T) {
+	t.Parallel()
 	if got := (llamaBackend{}).ThinkingOff(); got != nil {
 		t.Fatalf("llama.cpp adds %v: the Qwen rows were measured with enable_thinking alone", got)
 	}
@@ -559,6 +562,7 @@ func TestNotesRestartedDaemonReapsAnOrphanedMLXChild(t *testing.T) {
 // (10) The llama.cpp backend is today's behaviour: its argv for a fixed plan is pinned as literals (not computed by
 // the code under test), so moving the code behind the interface cannot change it silently.
 func TestNotesBackendLlamaArgvAndEnvAreUnchanged(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Home: "/h", NotesPort: 8098, GPUMemory: config.GPUMemoryDiscrete}
 	key := filepath.Join(cfg.RunDir(), "notes.key")
 	b := notesBackendFor(config.NotesResolution{Path: "/m/q.gguf", ID: config.NotesCustomID})
@@ -629,6 +633,7 @@ func TestNotesMLXWithoutItsKeyIsNotSpawned(t *testing.T) {
 // does not give one start llama.cpp's argv and Python's binary.
 // Mutation: notesEngineConfig, classify the resolution again in BinFunc/EnvFunc -> RED.
 func TestNotesBackendIsDecidedOncePerSpawn(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	mlxPack(t, dir)
 	cfg := testCfg(t, dir)
@@ -664,6 +669,7 @@ func TestNotesBackendIsDecidedOncePerSpawn(t *testing.T) {
 // same path a different engine, even though both sides now classify as MLX.
 // Mutation: notesSpawn.matches, compare sp.res's classification instead of the recorded engine -> RED.
 func TestNotesSpawnRecordKeepsTheEngineItWasSpawnedWith(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "own-model")
 	mlxModelDir(t, p, "qwen3_5") // today the path is a directory
 	res := config.NotesResolution{ID: config.NotesCustomID, Path: p}
@@ -681,6 +687,7 @@ func TestNotesSpawnRecordKeepsTheEngineItWasSpawnedWith(t *testing.T) {
 // into its target, and a llama.cpp start is not blocked by it.
 // Mutation: clearNotesMLXBase, os.RemoveAll(base) again -> RED (the victim's files are gone).
 func TestNotesMLXCleanupFollowsNoSymlink(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cfg := &config.Config{Home: filepath.Join(dir, "home")}
 	victim := filepath.Join(dir, "victim")
@@ -754,6 +761,7 @@ func TestNotesMLXRestartKeepsTheNewChildsRuntimeDir(t *testing.T) {
 // The authenticated readiness requests never follow a redirect: the key stays with the address the daemon chose.
 // Mutation: mlxHTTP, follow redirects (default client) -> RED (the second server gets the bearer).
 func TestMLXReadinessDoesNotFollowRedirects(t *testing.T) {
+	t.Parallel()
 	var leaked atomic.Int32
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" {
@@ -799,6 +807,7 @@ func TestNotesProgressUnknownSignalSparesAHealthyIdleChild(t *testing.T) {
 // outside the models dir — and the directory counts as installed once it holds its config.json.
 // Mutation: mlxBackend.Args, --model-dir cfg.ModelsDir() again -> RED.
 func TestNotesMLXCustomDirectoryIsServedFromItsOwnParent(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	mlxPack(t, dir)
 	cfg := testCfg(t, dir)
@@ -954,6 +963,7 @@ func TestNotesMLXFolderVerdictRefusesAMacNoPackFits(t *testing.T) {
 // refused instead of read whole.
 // Mutation: readMLXMeta, os.ReadFile(path) again -> RED (the FIFO blocks; the check times out).
 func TestNotesMLXFolderMetadataIsReadBounded(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fifo := filepath.Join(dir, "fifo")
 	mlxModelDir(t, fifo, "qwen3_5")
@@ -1016,6 +1026,7 @@ func TestNotesModelChoicesReportAnInstalledMLXFolder(t *testing.T) {
 // Mutation: mlxBackend.Weights, WalkDir regular entries again -> the linked-shard row RED; weights counted without
 // the size check -> the empty-file row RED; the index error swallowed -> the index rows RED.
 func TestNotesMLXFolderAdmissionSizesAndChecksTheFilesItAccepts(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	blobs := filepath.Join(root, "blobs")
 	if err := os.MkdirAll(blobs, 0o755); err != nil {

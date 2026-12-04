@@ -55,6 +55,7 @@ func audioGet(h http.Handler, id, rng string) *httptest.ResponseRecorder {
 // with a length and range support, through the guard, with the request AVPlayer makes.
 // Mutation: internal/meeting/mixwav.go mixSample, drop the clamp -> RED (wrapped samples).
 func TestAudioServesTheSaturatedMixAsWAV(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	h := servedFor(t, d)
@@ -80,6 +81,7 @@ func TestAudioServesTheSaturatedMixAsWAV(t *testing.T) {
 // Mutation: internal/daemon/meetings_audio.go handleMeetingAudio, io.Copy the reader instead of
 // http.ServeContent -> RED (200 and the whole body).
 func TestAudioSupportsRangeRequests(t *testing.T) {
+	t.Parallel()
 	d, _ := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
 	h := servedFor(t, d)
@@ -113,6 +115,7 @@ func TestAudioSupportsRangeRequests(t *testing.T) {
 
 // A channel that was never written is silence; a file with a stray byte loses only that byte.
 func TestAudioWithAMissingChannelAndOddBytes(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	m, dir := audioMeeting(t, d, nil, []int16{9, 8, 7})
 	rec := call(t, mux, "GET", "/v1/meetings/"+m.ID+"/audio", "")
@@ -133,6 +136,7 @@ func TestAudioWithAMissingChannelAndOddBytes(t *testing.T) {
 // Mutation: internal/daemon/meetings_audio.go handleMeetingAudio, delete the `m.AudioDeleted` check -> RED (the
 // files are still on disk in the flagged case, so it would be served).
 func TestAudioRefusals(t *testing.T) {
+	t.Parallel()
 	d, mux := meetingFixture(t, nil)
 	get := func(id string) *httptest.ResponseRecorder {
 		return call(t, mux, "GET", "/v1/meetings/"+id+"/audio", "")

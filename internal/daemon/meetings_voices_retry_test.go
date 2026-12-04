@@ -76,6 +76,7 @@ func meetingManifest(t *testing.T, d *Daemon, id string) meeting.Manifest {
 // Mutation: internal/meeting/runner.go RetryVoices, make the unavailable-reason branch of wantsVoicesAgain return
 // false -> RED; delete the `r.Enqueue(id)` line -> RED (no job).
 func TestVoicesRetryForAnUnavailableMeetingRunsOnceDiarizationIsReady(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []string{meeting.DiarModelsMissing, meeting.DiarEngineMissing, meeting.DiarOSTooOld, meeting.DiarCPUUnsupported} {
 		d, mux, _, calls := voicesFixture(t)
 		id := unavailableMeeting(t, d, mux, reason)
@@ -100,6 +101,7 @@ func TestVoicesRetryForAnUnavailableMeetingRunsOnceDiarizationIsReady(t *testing
 // Mutation: internal/meeting/runner.go RetryVoices, delete the readiness refusal (always allow) -> RED;
 // invert it (refuse when ready) -> RED in the test above.
 func TestVoicesRetryIsRefusedWhileDiarizationIsNotReady(t *testing.T) {
+	t.Parallel()
 	d, mux, ready, calls := voicesFixture(t)
 	ready.set(meeting.DiarModelsMissing)
 	id := unavailableMeeting(t, d, mux, meeting.DiarModelsMissing)
@@ -127,6 +129,7 @@ func TestVoicesRetryIsRefusedWhileDiarizationIsNotReady(t *testing.T) {
 // Mutation: internal/meeting/diarize.go retryableUnavailable, add DiarInputUnreadable (or DiarTooLong,
 // DiarModelsUnusable) to the set -> RED.
 func TestVoicesRetryStaysRefusedWhereARetryCannotHelp(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []string{meeting.DiarInputUnreadable, meeting.DiarModelsUnusable, meeting.DiarTooLong, "from_the_future", ""} {
 		d, mux, _, calls := voicesFixture(t)
 		id := unavailableMeeting(t, d, mux, reason)
@@ -142,6 +145,7 @@ func TestVoicesRetryStaysRefusedWhereARetryCannotHelp(t *testing.T) {
 
 // A meeting whose audio retention has removed cannot be retried even when diarization is ready.
 func TestVoicesRetryNeedsTheFarSideAudio(t *testing.T) {
+	t.Parallel()
 	d, mux, _, _ := voicesFixture(t)
 	id := unavailableMeeting(t, d, mux, meeting.DiarModelsMissing)
 	dir, _ := d.Meet.Store.Dir(id)
@@ -163,6 +167,7 @@ func TestVoicesRetryNeedsTheFarSideAudio(t *testing.T) {
 // Mutation: internal/meeting/runner.go wantsVoicesAgain, `return !(transcriptReadable(dir) && channelLost(err, m,
 // WarnNoMicAudio))` -> `return true` -> RED (served voices_retryable true, POST 202) in the rows with the mic file gone.
 func TestVoicesRetryNeedsTheMicFileUnlessTheMicWasSilent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		warns   []string
@@ -243,6 +248,7 @@ func servedRetryable(t *testing.T, mux http.Handler, id string) bool {
 // VoicesRetryable to false -> RED here; internal/meeting/runner.go VoicesRetryable, drop the DiarizeReady check
 // -> RED (not ready, yet offered).
 func TestServedMeetingSaysWhetherVoicesCanBeRetried(t *testing.T) {
+	t.Parallel()
 	d, mux, ready, _ := voicesFixture(t)
 	models := unavailableMeeting(t, d, mux, meeting.DiarModelsMissing)
 	unreadable := unavailableMeeting(t, d, mux, meeting.DiarInputUnreadable)
@@ -295,6 +301,7 @@ func servedRetryableField(t *testing.T, mux http.Handler, id string) (present, v
 // -> RED (failed kind served false); internal/daemon/meetings_http.go summarizer / handleMeetingGet, `voicesField(m, ...)`
 // -> `&retryable` or nil for the failed kind -> RED (field absent / wrong).
 func TestServedMeetingSaysWhetherAFailedRunCanBeRetried(t *testing.T) {
+	t.Parallel()
 	d, mux, _, _ := voicesFixture(t)
 	failed := unavailableMeeting(t, d, mux, meeting.DiarEngineError)
 	if _, err := d.Meet.Store.Update(failed, func(m *meeting.Manifest) { m.Warnings = []string{meeting.WarnNoDiarization} }); err != nil {
@@ -354,6 +361,7 @@ func TestServedMeetingSaysWhetherAFailedRunCanBeRetried(t *testing.T) {
 // Mutation: internal/meeting/runner.go VoicesRetryable, delete the `return false` under `default:` of the status
 // switch -> RED (served voices_retryable true while queued / transcribing / ...).
 func TestVoicesRetryIsNeverOfferedWhileTheMeetingIsInProgress(t *testing.T) {
+	t.Parallel()
 	for _, st := range []meeting.Status{meeting.StatusRecording, meeting.StatusQueued, meeting.StatusTranscribing, meeting.StatusSummarizing} {
 		d, mux, _, calls := voicesFixture(t)
 		id := unavailableMeeting(t, d, mux, meeting.DiarModelsMissing)

@@ -165,6 +165,7 @@ func TestLLMEndpointConcurrentRotationKeepsFileAndMemoryAligned(t *testing.T) {
 // A key file readable by group or others is not tightened but replaced: a copy
 // may already have leaked. A private file's key is kept.
 func TestLLMEndpointLooseKeyFileIsReplaced(t *testing.T) {
+	t.Parallel()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	home := t.TempDir()
 	path := filepath.Join(home, llmEndpointKeyFile)

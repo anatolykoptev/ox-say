@@ -32,6 +32,16 @@ func TestMain(m *testing.M) {
 	upstreamHEAD = func(context.Context, string) (int, error) {
 		return 0, errors.New("upstream probe disabled in tests")
 	}
+	// Live-caption tests must not stall on the host's real pressure or power
+	// state: pin both to "not held" for the whole package. A test exercising
+	// the hold sets its own level after this (and restores the pinned value).
+	memoryPressureLevel = func() int { return 0 }
+	pmsetOutput = func(_ context.Context, args ...string) ([]byte, error) {
+		if len(args) == 2 { // -g batt
+			return []byte("Now drawing from 'AC Power'\n"), nil
+		}
+		return []byte(" lowpowermode         0\n"), nil
+	}
 	os.Exit(m.Run())
 }
 
@@ -246,19 +256,24 @@ func newTestDaemonVox(t *testing.T, dir string, editCfg func(*config.Config), tu
 	}
 	// Every supervisor the fixture builds serves its port by inheritance:
 	// inheritBoundPort runs last, after the caller's own tune, so it reads
-	// the port the child will actually get.
+	// the port the child will actually get. The fake env is passed per
+	// supervisor (ec.Env) rather than via the process environment: parallel
+	// tests each carry their own stamp dir and the child never sees a
+	// neighboring test's OXSAY_FAKE_DIR.
 	wire := func(user func(*engine.Config)) func(*engine.Config) {
 		return func(ec *engine.Config) {
 			fast(ec)
 			if user != nil {
 				user(ec)
 			}
+			ec.Env = append(ec.Env, "OXSAY_FAKE_CHILD=1", "OXSAY_FAKE_DIR="+dir)
 			inheritBoundPort(t, ec)
 		}
 	}
 	d, err := newDaemon(cfg, testLogger(t), wire(tune), wire(tuneSTT), wire(tuneVox),
 		func(ec *engine.Config) {
 			fast(ec)
+			ec.Env = append(ec.Env, "OXSAY_FAKE_CHILD=1", "OXSAY_FAKE_DIR="+dir)
 			inheritBoundNotesPort(t, ec, cfg)
 		})
 	if err != nil {
@@ -267,15 +282,16 @@ func newTestDaemonVox(t *testing.T, dir string, editCfg func(*config.Config), tu
 	// Registered before Shutdown's cleanup, so it runs after it: whatever
 	// child the test (or the code under test) spawned must be gone by then.
 	before := testutil.ChildProcs(t)
-	t.Cleanup(func() { testutil.NoNewChildren(t, before) })
+	t.Cleanup(func() { testutil.NoNewChildren(t, before, dir) })
 	t.Cleanup(d.Shutdown)
 	return d
 }
 
+// fakeEnv marks the test as a fake-child test. The env itself is passed per
+// supervisor through engine.Config.Env (see newTestDaemonVox); keeping the
+// call keeps the fixture sites self-describing.
 func fakeEnv(t *testing.T, dir string) {
 	t.Helper()
-	t.Setenv("OXSAY_FAKE_CHILD", "1")
-	t.Setenv("OXSAY_FAKE_DIR", dir)
 }
 
 // childVoices returns name → ref_text for every voice the child lists.
@@ -306,6 +322,7 @@ func childVoices(t *testing.T, base string) map[string]string {
 // must replay the persisted voice into the NEW child process.
 // Mutation: delete the Replay call from the start path -> RED.
 func TestVoicesSurviveRestart(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, func(ec *engine.Config) {
@@ -370,6 +387,7 @@ func TestVoicesSurviveRestart(t *testing.T) {
 // Mutation: move d.Sup.Acquire() back after Store.Prepare in AddVoice ->
 // RED (the idle stop fires while Prepare is blocked; registered=false).
 func TestAddVoicePrepareHoldsGuard(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	const idleStop = 200 * time.Millisecond
@@ -448,6 +466,7 @@ func TestAddVoicePrepareHoldsGuard(t *testing.T) {
 // AddVoice -> RED (every rejected add re-arms the idle window and the
 // engine is still Ready when the loop ends).
 func TestAddVoiceRejectedKeepsIdleClock(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	const idleStop = 300 * time.Millisecond
@@ -478,6 +497,7 @@ func TestAddVoiceRejectedKeepsIdleClock(t *testing.T) {
 // Mutation: skip the existing-file check in validateOutPath -> RED (the
 // engine gets started and the state assertion fails).
 func TestSpeakOutPathRules(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, nil)
@@ -509,6 +529,7 @@ func TestSpeakOutPathRules(t *testing.T) {
 // Speak happy path: default output lands in the cache dir, an mp3 out_path
 // is transcoded through ffmpeg, and overwrite requires the flag.
 func TestSpeakHappyPath(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, nil)
@@ -557,6 +578,7 @@ func TestSpeakHappyPath(t *testing.T) {
 // Mutation: drop the applyVoiceDefault call in Speak or
 // handleSpeech -> RED (the stamp shows no injected voice).
 func TestSpeakVoiceDefault(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemonSTT(t, dir, func(c *config.Config) { c.Voice = "vtest" }, nil, nil)
@@ -653,6 +675,7 @@ func TestSpeakVoiceDefault(t *testing.T) {
 // Mutation: drop the configuredVoice call in applyVoiceDefault -> RED (the
 // stamp shows the global voice or none for every case).
 func TestSpeakVoicePerLanguage(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemonSTT(t, dir, func(c *config.Config) {
@@ -779,6 +802,7 @@ func TestSpeechClientCancelPropagates(t *testing.T) {
 // Mutation: drop the filepath.IsAbs check in voices.Store.Add -> RED
 // (ffmpeg happily normalises it and the route answers 200).
 func TestAddVoiceRejectsRelativePath(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, nil)
@@ -824,6 +848,7 @@ func TestAddVoiceRejectsRelativePath(t *testing.T) {
 // Mutation: classify every AddVoice error as 400 (or by message substring)
 // -> RED.
 func TestAddVoiceStoreFailureIs500(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, nil)
@@ -856,6 +881,7 @@ func TestAddVoiceStoreFailureIs500(t *testing.T) {
 // Mutation: revert LiveURL to ReadyURL in AddVoice -> RED (the register is
 // skipped because the engine is not Ready yet).
 func TestVoiceAddDuringStartup(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	src := testutil.WriteTinyWAV(t, dir, "clip.wav")
@@ -902,6 +928,7 @@ func TestVoiceAddDuringStartup(t *testing.T) {
 // Mutation: drop the voiceMu lock from RemoveVoice -> RED (the remove runs
 // during the replay's hold and the stale register lands after the delete).
 func TestVoiceRemoveDuringReplay(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	src := testutil.WriteTinyWAV(t, dir, "clip.wav")
@@ -972,6 +999,7 @@ func TestVoiceRemoveDuringReplay(t *testing.T) {
 // Two daemons on one home must not coexist: the second fails fast on the
 // home lock instead of reaping the first one's engine.
 func TestDaemonHomeLock(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	home := filepath.Join(dir, "home")
@@ -1017,6 +1045,7 @@ func TestDaemonHomeLock(t *testing.T) {
 // be accepted while 5001 chars are refused before the engine is touched —
 // same cap at the HTTP route.
 func TestSpeakInputCaps(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, nil)
@@ -1045,6 +1074,7 @@ func TestSpeakInputCaps(t *testing.T) {
 
 // readAllCap must fail rather than silently truncate an over-limit body.
 func TestReadAllCap(t *testing.T) {
+	t.Parallel()
 	b, err := readAllCap(strings.NewReader("0123456789abcdef"), 16)
 	if err != nil || string(b) != "0123456789abcdef" {
 		t.Fatalf("at-limit read: b=%q err=%v", b, err)
@@ -1058,6 +1088,7 @@ func TestReadAllCap(t *testing.T) {
 // Mutation: drop the Lstat check in writeFile -> RED (the link target is
 // clobbered).
 func TestSpeakOverwriteRefusesSymlink(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemon(t, dir, nil)
@@ -1088,6 +1119,7 @@ func TestSpeakOverwriteRefusesSymlink(t *testing.T) {
 // (internal/daemon/service.go) -> RED ("remove finished while replay held the
 // voice lock").
 func TestReplayHoldsVoiceLock(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	src := testutil.WriteTinyWAV(t, dir, "clip.wav")

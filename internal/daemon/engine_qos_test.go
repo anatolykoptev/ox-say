@@ -104,6 +104,7 @@ func TestProducerRenderStaysLowered(t *testing.T) {
 // Mutation: engine_use.go applyLocked, `g.lowPID != pid` -> `false` -> the
 // restarted child is never lowered -> RED.
 func TestQoSGateFollowsARestartedChild(t *testing.T) {
+	t.Parallel()
 	rec := &qosRecorder{}
 	pid := 100
 	g := &qosGate{pid: func() int { return pid }, set: rec.set, log: testLogger(t)}

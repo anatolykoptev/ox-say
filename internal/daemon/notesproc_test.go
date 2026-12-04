@@ -8,6 +8,7 @@ import (
 
 // ps prints a process's CPU time as [[DD-]HH:]MM:SS[.cc]; the progress fallback compares two reads of it.
 func TestParsePSTime(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]time.Duration{
 		"0:00.00":    0,
 		"0:01.23":    1230 * time.Millisecond,
@@ -29,6 +30,7 @@ func TestParsePSTime(t *testing.T) {
 
 // The real read works on a live process: this one has spent some CPU by now.
 func TestNotesProcessCPUTimeReadsALiveProcess(t *testing.T) {
+	t.Parallel()
 	got, err := notesProcessCPUTime(os.Getpid())
 	if err != nil || got <= 0 {
 		t.Fatalf("notesProcessCPUTime(self) = %v, %v; want a positive time", got, err)

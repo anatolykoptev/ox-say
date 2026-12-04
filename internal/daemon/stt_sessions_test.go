@@ -160,6 +160,7 @@ func TestSTTSessionProxyRoundTrip(t *testing.T) {
 // (/v1/audio/transcriptions/) -> RED (the refused cases reach the
 // handlers and answer 503).
 func TestGuardSTTSessions(t *testing.T) {
+	t.Parallel()
 	h := servedHandlerSTTOff(t)
 	id := strings.Repeat("a", 32)
 	cases := []struct {
@@ -250,6 +251,7 @@ func TestSTTSessionIDValidation(t *testing.T) {
 // sttSessionOp -> RED (nil-pointer panic, or the request reaches a
 // different status).
 func TestSTTSessionsServerOff(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemonSTT(t, dir, func(c *config.Config) { c.STTServer = "off" }, nil, nil)
@@ -731,6 +733,7 @@ func TestStatusSTTVADModel(t *testing.T) {
 // keys from the Status config map in service.go (Status, the Config literal)
 // -> RED (that key is nil).
 func TestStatusReportsAllEnginePaths(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	want := map[string]string{
@@ -759,6 +762,7 @@ func TestStatusReportsAllEnginePaths(t *testing.T) {
 // size check follow OX_SAY_STT_TIMEOUT_SECS / OX_SAY_STT_MAX_UPLOAD_MB instead of assuming the defaults.
 // Mutation: drop "stt_timeout_s" or "stt_max_upload_mb" from the Status config map in service.go -> RED.
 func TestStatusReportsTheUploadLimits(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	d := newTestDaemonSTT(t, dir, func(c *config.Config) {

@@ -301,6 +301,7 @@ func TestCleanIsRefusedAcrossSitesAndWithoutJSON(t *testing.T) {
 // Mutation (F3): http.go registers the route through the interactive wrapper -> not testable by name alone, so the
 // check is on the list the producer yields to.
 func TestCleanIsNotAnInteractiveRoute(t *testing.T) {
+	t.Parallel()
 	for _, p := range interactiveRoutes {
 		if strings.Contains(p, "/v1/audio/clean") {
 			t.Fatalf("%q is in interactiveRoutes: the producer would yield to a file tool", p)
@@ -355,6 +356,7 @@ func readSwift(t *testing.T, rel string) string {
 
 // Mutation (F2): cleanMinMacOS = 14 -> RED.
 func TestCleanMinMacOSMatchesTheHelper(t *testing.T) {
+	t.Parallel()
 	m := regexp.MustCompile(`minimumMajor\s*=\s*(\d+)`).FindStringSubmatch(readSwift(t, "Platform.swift"))
 	if m == nil {
 		t.Fatal("minimumMajor not found in Platform.swift")
@@ -365,6 +367,7 @@ func TestCleanMinMacOSMatchesTheHelper(t *testing.T) {
 }
 
 func TestCleanSpeedFloorsMatchTheHelper(t *testing.T) {
+	t.Parallel()
 	src := readSwift(t, "ComputePlan.swift")
 	for name, want := range map[string]float64{"appleGPU": cleanFloorAppleGPU, "intelDiscreteGPU": cleanFloorIntelDGPU, "intelCPUOnly": cleanFloorIntelCPUOnly} {
 		m := regexp.MustCompile(`static let ` + name + `: Double = (\d+(?:\.\d+)?)`).FindStringSubmatch(src)
@@ -420,6 +423,7 @@ func TestStatusReportsVoiceCleanAndTheModelsRowAgrees(t *testing.T) {
 // ---- engine failures ----------------------------------------------------------------------------------------------
 
 func TestEngineFailureMapsExitCodesAndReasons(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		exit   int
 		tail   string
@@ -470,6 +474,7 @@ func TestCleanRouteMapsAKnownAnswerFailure(t *testing.T) {
 
 // Every voiceclean code has its status, and the fixed sentences replace the ones that carry a tool's output.
 func TestEveryVoicecleanCodeMapsToItsStatus(t *testing.T) {
+	t.Parallel()
 	d := newTestDaemon(t, t.TempDir(), nil)
 	want := map[string]int{
 		voiceclean.CodeInvalidRequest: 400, voiceclean.CodeNotFound: 404, voiceclean.CodeExists: 409,
@@ -976,6 +981,7 @@ func TestACleanInstallErrorNamesNoAbsolutePath(t *testing.T) {
 
 // produce's wait log names the cleanup, not dictation.
 func TestWaitQuietLogNamesTheCleanup(t *testing.T) {
+	t.Parallel()
 	d := newTestDaemon(t, t.TempDir(), nil)
 	oq, op, om := interactiveQuiet, quietPoll, maxYield
 	interactiveQuiet, quietPoll, maxYield = 0, 10*time.Millisecond, 100*time.Millisecond
