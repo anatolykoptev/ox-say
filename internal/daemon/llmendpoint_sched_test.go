@@ -390,6 +390,133 @@ func TestLLMEndpointMaxDurationEndsWithErrorEvent(t *testing.T) {
 	}
 }
 
+// An SSE stream cut while one event is only partly forwarded drops that
+// partial event: the terminal error event starts on its own line, so the client
+// can parse the cut instead of receiving one malformed data line.
+// Mutation: llmendpoint.go streamLLM, write every read through without buffering
+// complete SSE events -> RED (the partial prefix reaches the client).
+func TestLLMEndpointSSEStreamCutDropsPartialEvent(t *testing.T) {
+	d, _, _ := llmEndpointFixture(t, nil)
+	if err := os.MkdirAll(d.Cfg.RunDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d.Cfg.RunDir(), notesKeyFile), []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	partial := `data: {"partial":`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Length", "1000")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(partial))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		_ = conn.Close()
+	}))
+	defer upstream.Close()
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d.llmProxy(w, r, upstream.URL, []byte(`{"model":"notes","stream":true}`))
+	}))
+	defer front.Close()
+	resp, err := http.Post(front.URL, "application/json", nil)
+	if err != nil {
+		t.Fatalf("the client could not reach the endpoint: %v", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("a cut SSE stream must still end cleanly after its terminal events: %v", err)
+	}
+	if bytes.Contains(raw, []byte(partial)) {
+		t.Fatalf("the incomplete upstream event reached the client: %q", raw)
+	}
+	if !bytes.Contains(raw, []byte(`"stream_cut"`)) || !bytes.Contains(raw, []byte("data: [DONE]\n\n")) {
+		t.Fatalf("the stream did not end with parseable terminal events: %q", raw)
+	}
+}
+
+// SSE forwarding waits for event boundaries even when upstream reads split an
+// event: split complete events reach the client byte for byte, while an event
+// left incomplete at EOF is reported as an upstream cut and is not forwarded.
+func TestStreamLLMSSEForwardsCompleteEventsAcrossReadBoundaries(t *testing.T) {
+	w := newWriteDeadlineWriter()
+	w.Header().Set("Content-Type", "text/event-stream")
+	src := &stringChunksReader{chunks: []string{
+		"data: one",
+		"\n",
+		"\ndata: two\n\n",
+		"data: partial",
+	}}
+	upErr, downErr := streamLLM(w, src)
+	if !errors.Is(upErr, io.ErrUnexpectedEOF) || downErr != nil {
+		t.Fatalf("an incomplete final event: up=%v down=%v, want unexpected EOF upstream", upErr, downErr)
+	}
+	if got, want := w.body.String(), "data: one\n\ndata: two\n\n"; got != want {
+		t.Fatalf("forwarded SSE %q, want only the complete events %q", got, want)
+	}
+}
+
+// A terminal stream-cut write starts a new bounded deadline instead of
+// inheriting one left over from the last chunk; the per-chunk deadline is
+// cleared once that chunk has flushed.
+// Mutation: llmendpoint.go streamLLM, delete the deadline clear after Flush ->
+// RED (the deadline remains armed); writeStreamCut, delete its fresh deadline ->
+// RED (the terminal write hits the expired deadline).
+func TestStreamCutTerminalWriteGetsAFreshDeadline(t *testing.T) {
+	keep := llmWriteDeadline
+	llmWriteDeadline = 40 * time.Millisecond
+	t.Cleanup(func() { llmWriteDeadline = keep })
+	w := newWriteDeadlineWriter()
+	w.Header().Set("Content-Type", "text/event-stream")
+	upErr, downErr := streamLLM(w, io.MultiReader(strings.NewReader("data: one\n\n"), failingReader{}))
+	if upErr == nil || downErr != nil {
+		t.Fatalf("upstream failure not reported: up=%v down=%v", upErr, downErr)
+	}
+	if !w.deadline.IsZero() {
+		t.Errorf("the per-chunk write deadline stayed armed after a successful flush")
+	}
+	time.Sleep(2 * llmWriteDeadline)
+	d, _, _ := llmEndpointFixture(t, nil)
+	w.writeDeadlines = nil
+	before := time.Now()
+	d.writeStreamCut(w, context.Background())
+	if len(w.writeDeadlines) == 0 || w.writeDeadlines[0].IsZero() {
+		t.Fatalf("the terminal write had no fresh deadline: %v", w.writeDeadlines)
+	}
+	if deadline := w.writeDeadlines[0]; deadline.Before(before.Add(llmWriteDeadline)) || deadline.After(time.Now().Add(llmWriteDeadline)) {
+		t.Fatalf("the terminal deadline %v is not the bounded fresh one armed at the write", deadline)
+	}
+	if !w.deadline.IsZero() {
+		t.Errorf("the terminal write deadline stayed armed after a successful flush")
+	}
+	raw := w.body.String()
+	if !strings.Contains(raw, `"stream_cut"`) || !strings.Contains(raw, "data: [DONE]\n\n") {
+		t.Fatalf("the terminal events did not write past the expired chunk deadline (expired=%v): %q", w.expired, raw)
+	}
+}
+
+// A failure writing or flushing the terminal stream-cut events is logged rather
+// than discarded: this is the client's only error signal, and silence reads as
+// a clean EOF in exactly the failure path that needs diagnosis.
+// Mutation: llmendpoint.go writeStreamCut, discard the Flush error -> RED (no log).
+func TestStreamCutTerminalWriteFailureIsLogged(t *testing.T) {
+	w := newWriteDeadlineWriter()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.flushErr = errors.New("broken pipe")
+	var buf bytes.Buffer
+	d, _, _ := llmEndpointFixture(t, nil)
+	d.log = slog.New(slog.NewTextHandler(&buf, nil))
+	d.writeStreamCut(w, context.Background())
+	if !strings.Contains(buf.String(), "could not write the stream-cut events") {
+		t.Fatalf("the terminal flush failure was not logged: %q", buf.String())
+	}
+}
+
 // A non-SSE body cut mid-way is aborted (transport error, never a short body), also behind the server's
 // Recovery middleware, which turns a panic into a 500 text appended to the body.
 // Mutation: llmendpoint.go writeStreamCut, replace abortResponse(w) with panic(http.ErrAbortHandler) -> this test fails.
@@ -458,9 +585,58 @@ type failingReader struct{}
 
 func (failingReader) Read([]byte) (int, error) { return 0, errors.New("upstream reset") }
 
+// stringChunksReader returns at most one configured chunk per Read, making
+// upstream read boundaries deterministic rather than depending on strings.Reader's
+// capacity to fill the proxy buffer at once.
+type stringChunksReader struct{ chunks []string }
+
+func (r *stringChunksReader) Read(p []byte) (int, error) {
+	if len(r.chunks) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, r.chunks[0])
+	r.chunks[0] = r.chunks[0][n:]
+	if r.chunks[0] == "" {
+		r.chunks = r.chunks[1:]
+	}
+	return n, nil
+}
+
 type failingWriter struct{ http.ResponseWriter }
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+
+// writeDeadlineWriter is a response writer whose deadline behaviour matches a
+// network connection closely enough for the proxy: a write after a non-zero
+// expired deadline fails, and ResponseController can both arm and clear it.
+type writeDeadlineWriter struct {
+	header         http.Header
+	body           bytes.Buffer
+	deadline       time.Time
+	writeDeadlines []time.Time
+	expired        bool
+	flushErr       error
+}
+
+func newWriteDeadlineWriter() *writeDeadlineWriter {
+	return &writeDeadlineWriter{header: make(http.Header)}
+}
+
+func (w *writeDeadlineWriter) Header() http.Header { return w.header }
+func (w *writeDeadlineWriter) WriteHeader(int)     {}
+func (w *writeDeadlineWriter) FlushError() error   { return w.flushErr }
+func (w *writeDeadlineWriter) SetWriteDeadline(deadline time.Time) error {
+	w.deadline = deadline
+	return nil
+}
+func (w *writeDeadlineWriter) Write(p []byte) (int, error) {
+	w.writeDeadlines = append(w.writeDeadlines, w.deadline)
+	if !w.deadline.IsZero() && !time.Now().Before(w.deadline) {
+		w.expired = true
+		return 0, errors.New("write deadline exceeded")
+	}
+	return w.body.Write(p)
+}
 
 // Dictation runs on the resident STT server, which is no part of the large
 // engines' turns: a running endpoint request holds the notes model's turn and

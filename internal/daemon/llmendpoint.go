@@ -599,6 +599,13 @@ func (d *Daemon) llmProxy(w http.ResponseWriter, r *http.Request, base string, b
 	}
 }
 
+// llmEventStream is the one content-type test both streaming and its terminal
+// cut use, so a response cannot be buffered as SSE but ended as plain data (or
+// the reverse) when the upstream sends parameters after the media type.
+func llmEventStream(w http.ResponseWriter) bool {
+	return strings.HasPrefix(w.Header().Get("Content-Type"), "text/event-stream")
+}
+
 // writeStreamCut ends a stream that was cut by the cap or by the upstream:
 // an SSE body gets one final error event and [DONE] (never a silent EOF),
 // anything else aborts the connection so the client sees a transport error.
@@ -607,16 +614,23 @@ func (d *Daemon) writeStreamCut(w http.ResponseWriter, uctx context.Context) {
 	if errors.Is(uctx.Err(), context.DeadlineExceeded) {
 		msg = "cap reached"
 	}
-	ct := w.Header().Get("Content-Type")
-	if strings.HasPrefix(ct, "text/event-stream") {
+	if llmEventStream(w) {
 		payload, err := json.Marshal(map[string]any{"error": map[string]string{"message": msg, "type": "stream_cut"}})
 		if err != nil {
 			d.log.Warn("llm endpoint: could not encode the stream-cut event", slog.Any("error", err))
 			return
 		}
-		fmt.Fprintf(w, "data: %s\n\n", payload)
-		fmt.Fprint(w, "data: [DONE]\n\n")
-		_ = http.NewResponseController(w).Flush()
+		rc := http.NewResponseController(w)
+		_ = rc.SetWriteDeadline(time.Now().Add(llmWriteDeadline)) // unsupported writers just have none
+		if _, err := fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", payload); err != nil {
+			d.log.Warn("llm endpoint: could not write the stream-cut events", slog.Any("error", err))
+			return
+		}
+		if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			d.log.Warn("llm endpoint: could not write the stream-cut events", slog.Any("error", err))
+			return
+		}
+		_ = rc.SetWriteDeadline(time.Time{})
 		return
 	}
 	// The server's Recovery middleware turns a panic(http.ErrAbortHandler) into a 500 text appended to the
@@ -662,32 +676,71 @@ func (d *Daemon) logLLMStream(r *http.Request, uctx context.Context, upErr, down
 	}
 }
 
-// streamLLM copies the upstream body through, flushing after every read so an
-// SSE chunk reaches the client as the model emits it rather than at EOF. Each
-// write has its own deadline (llmWriteDeadline): a client that stops reading
-// is cut instead of holding the decode slot. It returns the upstream read
-// error (nil at EOF) and the downstream write error, whichever ended it.
+// streamLLM copies the upstream body through, flushing after every read so a
+// chunk reaches the client as the model emits it rather than at EOF. An SSE
+// body is different in one way: reads do not respect event boundaries, so only
+// complete events are forwarded. A partial event left when the upstream fails
+// is dropped; writeStreamCut then starts the terminal error event on a fresh
+// line instead of appending it to malformed data. Each write has its own
+// deadline (llmWriteDeadline), cleared once the write has flushed: a client
+// that stops reading is cut instead of holding the decode slot, while an idle
+// stream does not carry an expired deadline into its terminal events. It
+// returns the upstream read error (nil at a clean EOF) and the downstream
+// write error, whichever ended it.
 func streamLLM(w http.ResponseWriter, src io.Reader) (upErr, downErr error) {
 	rc := http.NewResponseController(w)
+	sse := llmEventStream(w)
 	buf := make([]byte, llmStreamBufBytes)
+	var pending []byte
 	for {
 		n, err := src.Read(buf)
 		if n > 0 {
-			_ = rc.SetWriteDeadline(time.Now().Add(llmWriteDeadline)) // unsupported writers just have none
-			if _, werr := w.Write(buf[:n]); werr != nil {
+			chunk := buf[:n]
+			if sse {
+				unscanned := len(pending) - 1 // one byte back: a boundary can straddle two reads
+				if unscanned < 0 {
+					unscanned = 0
+				}
+				pending = append(pending, chunk...)
+				complete := 0
+				if i := bytes.LastIndex(pending[unscanned:], []byte("\n\n")); i >= 0 {
+					complete = unscanned + i + 2
+				}
+				if complete > 0 {
+					if werr := writeLLMStreamChunk(w, rc, pending[:complete]); werr != nil {
+						return nil, werr
+					}
+					pending = append(pending[:0], pending[complete:]...)
+				}
+			} else if werr := writeLLMStreamChunk(w, rc, chunk); werr != nil {
 				return nil, werr
-			}
-			if ferr := rc.Flush(); ferr != nil && !errors.Is(ferr, http.ErrNotSupported) {
-				return nil, ferr
 			}
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
+				if sse && len(pending) > 0 {
+					return io.ErrUnexpectedEOF, nil
+				}
 				return nil, nil
 			}
 			return err, nil
 		}
 	}
+}
+
+// writeLLMStreamChunk writes and flushes one downstream chunk under a fresh
+// deadline, then clears that deadline while the stream is idle. Unsupported
+// writers simply have no deadline.
+func writeLLMStreamChunk(w http.ResponseWriter, rc *http.ResponseController, chunk []byte) error {
+	_ = rc.SetWriteDeadline(time.Now().Add(llmWriteDeadline))
+	if _, err := w.Write(chunk); err != nil {
+		return err
+	}
+	if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
+	_ = rc.SetWriteDeadline(time.Time{})
+	return nil
 }
 
 // handleLLMKeyGet is GET /v1/meetings/llm-endpoint/key: the per-install
