@@ -212,3 +212,18 @@ func TestBoostTermsSpokenOnlyFlagIsNotAForm(t *testing.T) {
 		t.Fatalf("terms = %q, want %q", got, want)
 	}
 }
+
+// A NUL has no escape in the term-line format and validation never admits one: a meant form carrying it is
+// dropped whole, a heard form carrying it is dropped as a spoken form while its term stays.
+// Mutation: boost.go, wireSafe drops the \x00 -> RED.
+func TestBoostTermsNULIsNotAForm(t *testing.T) {
+	got := BoostTerms([]Pair{
+		activePair("первый", "Evil\x00Devin", 1),
+		activePair("ок\x00сей", "OxSay", 2),
+		activePair("гитхаб", "GitHub", 3),
+	}, nil)
+	want := []string{"OxSay\t1", "GitHub\t1\tгитхаб"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("terms = %q, want %q", got, want)
+	}
+}
