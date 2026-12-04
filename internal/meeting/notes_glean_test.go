@@ -217,6 +217,20 @@ func TestParseGleanDedupAnswerRefusesARepeatedKeepKey(t *testing.T) {
 	}
 }
 
+// A cut-off object reports cut_off (the object opened but never closed), not empty (no token ever arrived).
+// Mutation: notes_glean.go parseGleanDedupAnswer, the key read in the `for dec.More()` loop: `dedupDecodeReasonAfterOpen` -> `dedupDecodeReason` -> RED (the cut-off object reports malformed). The closing-brace path is never the one that classifies this input.
+func TestParseGleanDedupAnswerCutOffObject(t *testing.T) {
+	_, err := parseGleanDedupAnswer(`{"keep":[1]`, 3)
+	var de *gleanDedupError
+	if !errors.As(err, &de) || de.Reason != "cut_off" {
+		t.Fatalf("err = %v, want reason cut_off", err)
+	}
+	_, err = parseGleanDedupAnswer("", 3)
+	if !errors.As(err, &de) || de.Reason != "empty" {
+		t.Fatalf("err = %v, want reason empty", err)
+	}
+}
+
 // The schema bounds every index to 1..m, so a grammar that honours it cannot emit what the parser refuses.
 // Mutation: notes_glean.go gleanDedupSchema, drop minimum/maximum from the items -> RED.
 func TestGleanDedupSchemaBoundsTheIndices(t *testing.T) {
