@@ -330,3 +330,15 @@ func TestMeetingLiveWaitCapStaysUnderTheToolTimeout(t *testing.T) {
 		t.Fatalf("meeting_live wait cap %s must sit at least %s under the effective tool timeout %s", want, margin, got)
 	}
 }
+
+// TestLiveWaitCapUnderToolDeadline pins the meeting_live long-poll cap under go-mcpserver's default tool deadline.
+// The deadline that applies is the server default: meeting_live has no per-tool ToolTimeouts entry (guard.go), so
+// the go-mcpserver default tier is what cuts the call off — go-mcpserver@v0.21.0, config.go: ToolTimeoutDefault = 90 * time.Second.
+func TestLiveWaitCapUnderToolDeadline(t *testing.T) {
+	if got := time.Duration(liveToolMaxWaitS) * time.Second; got >= mcpserver.ToolTimeoutDefault {
+		t.Fatalf("liveToolMaxWaitS %s must sit strictly under the go-mcpserver default tool deadline %s", got, mcpserver.ToolTimeoutDefault)
+	}
+	if liveToolDefaultWaitS > liveToolMaxWaitS {
+		t.Fatalf("liveToolDefaultWaitS %d must be <= liveToolMaxWaitS %d", liveToolDefaultWaitS, liveToolMaxWaitS)
+	}
+}
