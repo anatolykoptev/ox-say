@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -80,42 +81,147 @@ var (
 type notesExternal struct {
 	// Base is the loopback base URL, without a trailing slash; meeting.HTTPChat appends /v1/chat/completions.
 	Base string
-	// Model is the model id the call names: the pinned one, or the server's first loaded model.
+	// Model is the model id the call names: the pinned one, or the model the server's /api/status names now.
 	Model string
 	// How says how the server was found: notesHowConfig or notesHowDiscovered.
 	How string
+	// Port is the discovered server's loopback port; its /api/status is re-read per call. 0 for a pinned server.
+	Port int
 	// Key reads the bearer per call: the pinned key file (config) or the key the discovery read (discovered).
 	Key func() (string, error)
 }
 
-// notesDiscoverCache is the memo of one discovery pass, found or not.
+// notesDiscoverCache is the memo of one discovery pass, found or not. scanning/scanDone make the scan singleflight:
+// the mutex itself is never held across the process-table, settings-file or HTTP I/O.
 type notesDiscoverCache struct {
-	mu    sync.Mutex
-	at    time.Time
-	found *notesExternal
+	mu         sync.Mutex
+	at         time.Time
+	found      *notesExternal
+	scanning   bool
+	scanDone   chan struct{}
+	generation uint64
+}
+
+// notesExternalHTTP is the client for the running model server. Redirects are answers, never followed: a 307/308
+// would re-POST the meeting transcript to the redirect target.
+var notesExternalHTTP = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+// notesPinnedExternal is the server OX_SAY_NOTES_URL pins, or nil when the variable is unset.
+func (d *Daemon) notesPinnedExternal() *notesExternal {
+	if d.Cfg.NotesURL == "" {
+		return nil
+	}
+	return &notesExternal{Base: d.Cfg.NotesURL, Model: d.Cfg.NotesModelID, How: notesHowConfig,
+		Key: notesPinnedKey(d.Cfg.NotesKeyFile)}
 }
 
 // notesExternalServer is the notes model server a notes call goes to without spawning a child: the pinned
-// OX_SAY_NOTES_URL, else a running oMLX discovered on this Mac, else nil — the daemon's own child.
+// OX_SAY_NOTES_URL, else a running oMLX discovered on this Mac, else nil — the daemon's own child. A memoised
+// discovery is re-read through /api/status here: the memo covers the process scan, never the model choice, so a
+// model the user evicted inside the window is not named again.
 func (d *Daemon) notesExternalServer() *notesExternal {
-	if d.Cfg.NotesURL != "" {
-		return &notesExternal{Base: d.Cfg.NotesURL, Model: d.Cfg.NotesModelID, How: notesHowConfig,
-			Key: notesPinnedKey(d.Cfg.NotesKeyFile)}
+	if ext := d.notesPinnedExternal(); ext != nil {
+		return ext
 	}
-	return d.notesDiscoverCached()
+	ext, justScanned := d.notesDiscoverCached()
+	if ext == nil || justScanned {
+		return ext
+	}
+	return d.notesRefreshDiscovered(ext)
 }
 
-// notesDiscoverCached is notesDiscover behind the 30 s memo: the process scan (and the /api/status read) runs at
-// most once per window, a "nothing found" included, so /status polls do not walk the process table.
-func (d *Daemon) notesDiscoverCached() *notesExternal {
+// notesExternalKnown is the external server /status may report without any I/O: the pinned one, or the discovery
+// already in the memo. It never starts a scan; a Mac whose notes call has not looked yet reports its local engine.
+func (d *Daemon) notesExternalKnown() *notesExternal {
+	if ext := d.notesPinnedExternal(); ext != nil {
+		return ext
+	}
 	d.notesDisc.mu.Lock()
 	defer d.notesDisc.mu.Unlock()
 	if !d.notesDisc.at.IsZero() && time.Since(d.notesDisc.at) < notesDiscoverTTL {
 		return d.notesDisc.found
 	}
-	found := d.notesDiscover()
-	d.notesDisc.at, d.notesDisc.found = time.Now(), found
-	return found
+	return nil
+}
+
+// notesRefreshDiscovered re-reads a memoised server's /api/status and returns a copy naming the model the server
+// serves now. The memo is updated to the same answer. A server whose status no longer names a model is not used on
+// the stale id: its memo is dropped and the caller falls back to the ordinary resolution.
+func (d *Daemon) notesRefreshDiscovered(ext *notesExternal) *notesExternal {
+	key, err := ext.Key()
+	if err != nil {
+		d.notesDiscoverInvalidate(ext)
+		return nil
+	}
+	model, ok := notesLoadedModel(ext.Port, key)
+	if !ok {
+		d.notesDiscoverInvalidate(ext)
+		return nil
+	}
+	refreshed := *ext
+	refreshed.Model = model
+	d.notesDisc.mu.Lock()
+	if notesSameExternal(d.notesDisc.found, ext) {
+		d.notesDisc.found = &refreshed
+	}
+	d.notesDisc.mu.Unlock()
+	return &refreshed
+}
+
+// notesSameExternal reports whether two discoveries name the same server instance for cache replacement purposes.
+func notesSameExternal(a, b *notesExternal) bool {
+	return a != nil && b != nil && a.How == b.How && a.Base == b.Base && a.Port == b.Port
+}
+
+// notesDiscoverInvalidate drops ext's memo only when it is still the memo: a newer scan's answer is never lost to
+// an older call's failure.
+func (d *Daemon) notesDiscoverInvalidate(ext *notesExternal) {
+	d.notesDisc.mu.Lock()
+	if notesSameExternal(d.notesDisc.found, ext) {
+		d.notesDisc.at = time.Time{}
+		d.notesDisc.found = nil
+	}
+	d.notesDisc.mu.Unlock()
+}
+
+// notesDiscoverCached is notesDiscover behind the 30 s memo: the process scan runs at most once per window, a
+// "nothing found" included. The scan is singleflight, and its process-table, settings-file and HTTP I/O run outside
+// notesDisc.mu, so a forget or a status read never parks behind a slow candidate. The bool is true when the answer
+// came from a scan that finished during this call (its /api/status read is already current).
+func (d *Daemon) notesDiscoverCached() (*notesExternal, bool) {
+	d.notesDisc.mu.Lock()
+	startGeneration := d.notesDisc.generation
+	for {
+		if !d.notesDisc.at.IsZero() && time.Since(d.notesDisc.at) < notesDiscoverTTL {
+			found := d.notesDisc.found
+			justScanned := d.notesDisc.generation != startGeneration
+			d.notesDisc.mu.Unlock()
+			return found, justScanned
+		}
+		if d.notesDisc.scanning {
+			done := d.notesDisc.scanDone
+			d.notesDisc.mu.Unlock()
+			<-done
+			d.notesDisc.mu.Lock()
+			continue
+		}
+		d.notesDisc.scanning = true
+		done := make(chan struct{})
+		d.notesDisc.scanDone = done
+		d.notesDisc.mu.Unlock()
+
+		found := d.notesDiscover()
+
+		d.notesDisc.mu.Lock()
+		d.notesDisc.at, d.notesDisc.found = time.Now(), found
+		d.notesDisc.generation++
+		justScanned := d.notesDisc.generation != startGeneration
+		d.notesDisc.scanning = false
+		d.notesDisc.scanDone = nil
+		close(done)
+		d.notesDisc.mu.Unlock()
+		return found, justScanned
+	}
 }
 
 // notesDiscoverForget drops the memo so the next notes call scans again: a call that failed against a discovered
@@ -138,27 +244,49 @@ func (d *Daemon) notesDiscover() *notesExternal {
 	}
 	own := d.notesOwnChildPID()
 	for _, p := range procs {
-		if p.PID <= 0 || p.PID == own || len(p.Ports) == 0 {
+		if p.PID <= 0 {
+			d.notesDiscoverSkip(p, "invalid_pid")
+			continue
+		}
+		if p.PID == own {
+			d.notesDiscoverSkip(p, "own_child")
+			continue
+		}
+		if len(p.Ports) == 0 {
+			d.notesDiscoverSkip(p, "no_loopback_port")
 			continue
 		}
 		set, err := notesDiscoverReadSettings(notesBaseFromArgv(p.Argv))
-		if err != nil || set.Port < 1 {
+		if err != nil {
+			d.notesDiscoverSkip(p, "settings_unreadable")
+			continue
+		}
+		if set.Port < 1 {
+			d.notesDiscoverSkip(p, "settings_port_missing")
 			continue
 		}
 		if !slices.Contains(p.Ports, set.Port) {
 			// The settings name a port this process does not listen on: another server's settings (or a stale
 			// file), not the one this process serves.
+			d.notesDiscoverSkip(p, "settings_port_mismatch")
 			continue
 		}
 		model, ok := notesLoadedModel(set.Port, set.APIKey)
 		if !ok {
+			d.notesDiscoverSkip(p, "status_without_model")
 			continue
 		}
 		key := set.APIKey
 		return &notesExternal{Base: "http://127.0.0.1:" + strconv.Itoa(set.Port), Model: model, How: notesHowDiscovered,
-			Key: func() (string, error) { return key, nil }}
+			Port: set.Port, Key: func() (string, error) { return key, nil }}
 	}
 	return nil
+}
+
+// notesDiscoverSkip logs one line for one skipped candidate. The reason is a fixed token, never settings.json's
+// key or any value derived from it.
+func (d *Daemon) notesDiscoverSkip(p notesDiscoverProc, reason string) {
+	d.log.Info("notes: skipping a running model server candidate", slog.Int("pid", p.PID), slog.String("reason", reason))
 }
 
 // notesOwnChildPID is the pid of the daemon's own notes child, from the engine's pidfile ("<pid> <token>
@@ -185,6 +313,9 @@ func notesBaseFromArgv(argv []string) string {
 	for i, a := range argv {
 		if a == "--base-path" && i+1 < len(argv) {
 			return argv[i+1]
+		}
+		if base, ok := strings.CutPrefix(a, "--base-path="); ok && base != "" {
+			return base
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
@@ -217,9 +348,10 @@ func notesDiscoverSettingsFile(base string) (notesDiscoverSettings, error) {
 	return notesDiscoverSettings{Port: s.Server.Port, APIKey: strings.TrimSpace(s.Auth.APIKey)}, nil
 }
 
-// notesLoadedModel asks the server's /api/status which model to use: the first LOADED one — loading another
-// would evict the user's model — or, with nothing loaded, the server's default_model. ok is false when the
-// server cannot be read or names no model at all: an server without a model cannot serve the notes.
+// notesLoadedModel asks the server's /api/status which model to use: default_model when it is already loaded —
+// the server's own preference costs no load — else the first LOADED one, because loading another would evict the
+// user's model; with nothing loaded, default_model. ok is false when the server cannot be read or names no model
+// at all: a server without a model cannot serve the notes.
 func notesLoadedModel(port int, apiKey string) (string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), notesDiscoverStatusTimeout)
 	defer cancel()
@@ -230,7 +362,7 @@ func notesLoadedModel(port int, apiKey string) (string, bool) {
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := notesExternalHTTP.Do(req)
 	if err != nil {
 		return "", false
 	}
@@ -245,17 +377,23 @@ func notesLoadedModel(port int, apiKey string) (string, bool) {
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&st); err != nil {
 		return "", false
 	}
-	if m := notesModelID(st.Loaded); m != "" {
-		return m, true
+	loaded := notesModelIDs(st.Loaded)
+	def := notesModelIDs([]json.RawMessage{st.Default})
+	if len(loaded) > 0 {
+		if len(def) > 0 && slices.Contains(loaded, def[0]) {
+			return def[0], true
+		}
+		return loaded[0], true
 	}
-	if m := notesModelID([]json.RawMessage{st.Default}); m != "" {
-		return m, true
+	if len(def) > 0 {
+		return def[0], true
 	}
 	return "", false
 }
 
-// notesModelID is the first model id in a /api/status list: an entry is a string, or an object naming its id.
-func notesModelID(entries []json.RawMessage) string {
+// notesModelIDs is the model ids in a /api/status list, in order: an entry is a string, or an object naming its id.
+func notesModelIDs(entries []json.RawMessage) []string {
+	var out []string
 	for _, e := range entries {
 		if len(e) == 0 {
 			continue
@@ -263,7 +401,7 @@ func notesModelID(entries []json.RawMessage) string {
 		if e[0] == '"' {
 			var s string
 			if json.Unmarshal(e, &s) == nil && s != "" {
-				return s
+				out = append(out, s)
 			}
 			continue
 		}
@@ -275,12 +413,13 @@ func notesModelID(entries []json.RawMessage) string {
 		if json.Unmarshal(e, &o) == nil {
 			for _, id := range []string{o.ID, o.Model, o.Name} {
 				if id != "" {
-					return id
+					out = append(out, id)
+					break
 				}
 			}
 		}
 	}
-	return ""
+	return out
 }
 
 // notesSplitProcArgs splits a KERN_PROCARGS2 blob: a little-endian int32 argc, the executable path, NUL padding
@@ -346,6 +485,7 @@ func (c llmChat) completeExternal(ctx context.Context, r meeting.Request, ext *n
 	chat := meeting.HTTPChat{
 		BaseURL: ext.Base,
 		Model:   ext.Model,
+		Client:  notesExternalHTTP,
 		// The server is assumed oMLX-compatible: it honours the MLX backend's "no thinking" extras.
 		Extra: mlxBackend{}.ThinkingOff(),
 	}
@@ -355,7 +495,7 @@ func (c llmChat) completeExternal(ctx context.Context, r meeting.Request, ext *n
 	out, err := chat.Complete(callCtx, r)
 	c.d.notesReqSlot.release()
 	if err != nil {
-		if ext.How == notesHowDiscovered {
+		if ext.How == notesHowDiscovered && notesFailureForgetsDiscovery(err) {
 			// The next call scans again: this server may be gone, or another may have started.
 			c.d.notesDiscoverForget()
 		}
@@ -364,11 +504,35 @@ func (c llmChat) completeExternal(ctx context.Context, r meeting.Request, ext *n
 	return out, nil
 }
 
+// notesFailureForgetsDiscovery reports whether a failed call says the discovered server itself is no longer the
+// one to memoise: a refused/reset/ended connection, a key refusal, or a server-side 5xx. A truncation, memory
+// pressure or the caller's context says something about this request, never about the server, and a network
+// timeout is not proof the server is gone.
+func notesFailureForgetsDiscovery(err error) bool {
+	if errors.Is(err, meeting.ErrMemoryPressure) || errors.Is(err, meeting.ErrTruncated) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var se *meeting.StatusError
+	if errors.As(err, &se) {
+		return se.Code == http.StatusUnauthorized || se.Code == http.StatusForbidden ||
+			(se.Code >= http.StatusInternalServerError && se.Code <= 599)
+	}
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || strings.Contains(err.Error(), "connection refused")
+}
+
 // notesExternalCallError turns a failed call to a running model server into the notes failure the meeting
-// records: a server that is not answering or is busy (refused connection, 429, 5xx) is retryable — the next
-// chunk may find it well — while one that refuses the key never is. The text names the server's URL; the key
-// never rides in it.
+// records: memory pressure and the caller's context pass through unchanged (the Composer waits the first out and
+// owns the second); a server that is not answering or is busy is retryable — the next chunk may find it well —
+// while one that refuses the key never is. The text names the server's URL; the key never rides in it.
 func notesExternalCallError(ext *notesExternal, err error) error {
+	if errors.Is(err, meeting.ErrMemoryPressure) {
+		return err
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
 	var se *meeting.StatusError
 	if errors.As(err, &se) {
 		switch se.Code {
@@ -387,7 +551,10 @@ func notesExternalCallError(ext *notesExternal, err error) error {
 		}
 		return err
 	}
-	if errors.Is(err, syscall.ECONNREFUSED) || strings.Contains(err.Error(), "connection refused") {
+	var netErr net.Error
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &netErr) ||
+		strings.Contains(err.Error(), "connection refused") {
 		return &meeting.EngineDownError{
 			Err:       fmt.Errorf("the notes model server %s is not answering: %w", ext.Base, err),
 			Retryable: true,

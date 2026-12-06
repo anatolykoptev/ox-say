@@ -400,8 +400,8 @@ func newDaemon(cfg *config.Config, logger *slog.Logger, tune, tuneSTT, tuneVox, 
 			return nil, err
 		}
 	}
-	// A Config literal (tests) names no notes binary: no supervisor, and the
-	// notes engine reports itself unavailable in /status.
+	// A Config literal (tests) names no notes binary: no supervisor. With no running model server reachable,
+	// the notes engine reports itself unavailable in /status.
 	if cfg.NotesBin != "" {
 		if d.LLMSup, err = newLLMSupervisor(d, tuneLLM); err != nil {
 			sup.Shutdown()

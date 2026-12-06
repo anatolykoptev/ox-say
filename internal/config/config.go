@@ -662,6 +662,9 @@ func notesURL(c *Config, get func(string) string) error {
 	default:
 		return fmt.Errorf("config: OX_SAY_NOTES_URL %q: only loopback hosts (127.0.0.1, ::1, localhost) are allowed", c.NotesURL)
 	}
+	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return fmt.Errorf("config: OX_SAY_NOTES_URL %q: want the server base only, without a path, query or fragment", c.NotesURL)
+	}
 	if c.NotesModelID = get("OX_SAY_NOTES_MODEL_ID"); c.NotesModelID == "" {
 		return fmt.Errorf("config: OX_SAY_NOTES_URL needs OX_SAY_NOTES_MODEL_ID, the model the server serves")
 	}

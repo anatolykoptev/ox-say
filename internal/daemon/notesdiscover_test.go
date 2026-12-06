@@ -17,7 +17,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/anatolykoptev/ox-say/internal/config"
 	"github.com/anatolykoptev/ox-say/internal/meeting"
@@ -111,6 +113,20 @@ func (s *notesFakeServer) setChatCode(code int) {
 	s.mu.Unlock()
 }
 
+// setChatBody changes the completion endpoint's body under the same mutex the handler reads it with.
+func (s *notesFakeServer) setChatBody(body string) {
+	s.mu.Lock()
+	s.chatBody = body
+	s.mu.Unlock()
+}
+
+// setStatusBody changes the /api/status answer under the same mutex the handler reads it with.
+func (s *notesFakeServer) setStatusBody(body string) {
+	s.mu.Lock()
+	s.statusBody = body
+	s.mu.Unlock()
+}
+
 // urlHostPort is the host:port the fake server listens on, as the discovery builds it.
 func (s *notesFakeServer) urlHostPort() string {
 	return "http://" + s.Listener.Addr().String()
@@ -164,8 +180,10 @@ func TestNotesSplitProcArgs(t *testing.T) {
 
 // The base path a process runs with: --base-path from argv, else ~/.omlx.
 func TestNotesBaseFromArgv(t *testing.T) {
-	if got := notesBaseFromArgv([]string{"omlx-server", "--base-path", "/x/y"}); got != "/x/y" {
-		t.Errorf("notesBaseFromArgv(--base-path /x/y) = %q, want /x/y", got)
+	for _, argv := range [][]string{{"omlx-server", "--base-path", "/x/y"}, {"omlx-server", "--base-path=/x/y"}} {
+		if got := notesBaseFromArgv(argv); got != "/x/y" {
+			t.Errorf("notesBaseFromArgv(%v) = %q, want /x/y", argv, got)
+		}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -195,10 +213,8 @@ func TestNotesDiscoverPicksTheLoadedModel(t *testing.T) {
 	if key, err := ext.Key(); err != nil || key != "test-key" {
 		t.Fatalf("key = %q, %v; want test-key", key, err)
 	}
-	// Inert by design: the test-edit guard forbids changing or removing existing test lines,
-	// and staticcheck forbids the empty branch this line leaves behind.
-	if _, _, _, _ = srv.recorded(); false {
-		t.Fatal("unreachable: the condition above is the constant false")
+	if _, _, _, chatCalls := srv.recorded(); chatCalls != 0 {
+		t.Fatalf("discovery made %d completion calls, want none", chatCalls)
 	}
 	if got := atomic.LoadInt32(&srv.listerCalls); got != 1 {
 		t.Fatalf("lister calls = %d, want 1", got)
@@ -222,7 +238,7 @@ func TestNotesDiscoverUsesTheDefaultModel(t *testing.T) {
 		t.Fatalf("discovered = %+v, want qwen-default", ext)
 	}
 	d.notesDiscoverForget()
-	srv.statusBody = `{"loaded_models":[],"default_model":null}`
+	srv.setStatusBody(`{"loaded_models":[],"default_model":null}`)
 	if ext := d.notesExternalServer(); ext != nil {
 		t.Fatalf("a server without any model was discovered: %+v", ext)
 	}
@@ -242,6 +258,9 @@ func TestNotesDiscoverIgnoresTheOwnChild(t *testing.T) {
 	}
 	if ext := d.notesExternalServer(); ext != nil {
 		t.Fatalf("the daemon's own child was discovered: %+v", ext)
+	}
+	if !testLogSaw(t, "reason=own_child") {
+		t.Fatal("the skipped candidate's reason is missing from the log")
 	}
 	// A second candidate under another pid is the one found.
 	notesDiscoverList = func() ([]notesDiscoverProc, error) {
@@ -334,6 +353,249 @@ func TestNotesCallUsesARunningServer(t *testing.T) {
 	}
 }
 
+// A running model server makes notes available even when this Mac has no local notes model: NotesReady does not
+// park the meeting, the call is served externally, and /status reports the external engine instead of the local
+// model's block.
+// Mutations: internal/daemon/notesmodel.go notesBlock, drop the external bypass -> RED at NotesReady;
+// internal/daemon/meetings.go notesStatus, let the local block return early beside an external server -> RED at /status.
+func TestNotesExternalServerUnblocksNotesWithoutALocalModel(t *testing.T) {
+	dir := t.TempDir()
+	fakeEnv(t, dir)
+	srv := newNotesFakeServer(t, `{"loaded_models":["qwen-loaded"],"default_model":"qwen-default"}`,
+		`{"choices":[{"message":{"role":"assistant","content":"notes from the running server"},"finish_reason":"stop"}]}`)
+	d := notesDiscoverFixture(t, dir, srv, filepath.Join(dir, "omlx-base"), 4242, func(c *config.Config) {
+		c.NotesBin = os.Args[0]
+		c.NotesModel = filepath.Join(dir, "missing-notes.gguf")
+	})
+	if got := d.Meet.NotesReady(); got != "" {
+		t.Fatalf("NotesReady = %q, want none: the running server needs no local model", got)
+	}
+	out, err := (llmChat{d: d}).Complete(context.Background(), meeting.Request{System: "s", User: "u"})
+	if err != nil || out != "notes from the running server" {
+		t.Fatalf("Complete = %q, %v; want the running server's notes", out, err)
+	}
+	n := d.Status().Notes
+	if !n.Available || n.Engine != notesEngineExternal || n.Model != "qwen-loaded" || n.ReasonCode != "" {
+		t.Fatalf("notes = %+v, want available external qwen-loaded with no local block", n)
+	}
+}
+
+// A memory-pressure refusal unwraps to a StatusError (503), but it is still memory pressure: the external error
+// mapping must not turn it into an engine-down error before Composer.summarise's outwaitMemory path can see it.
+// Mutation: internal/daemon/notesdiscover.go notesExternalCallError, drop the ErrMemoryPressure check -> RED.
+func TestNotesExternalMemoryPressureStaysMemoryPressure(t *testing.T) {
+	dir := t.TempDir()
+	srv := newNotesFakeServer(t, `{"loaded_models":["qwen-loaded"],"default_model":"qwen-default"}`,
+		`{"error":{"message":"Request aborted before scheduling because process memory pressure requested this model to unload. Retry with a shorter context or after memory pressure drops.","type":"server_error"}}`)
+	srv.setChatCode(http.StatusServiceUnavailable)
+	d := notesDiscoverFixture(t, dir, srv, filepath.Join(dir, "omlx-base"), 4242, nil)
+	_, err := (llmChat{d: d}).Complete(context.Background(), meeting.Request{System: "s", User: "u"})
+	var down *meeting.EngineDownError
+	if errors.As(err, &down) {
+		t.Fatalf("err = %+v, want memory pressure, not EngineDownError", err)
+	}
+	if !errors.Is(err, meeting.ErrMemoryPressure) {
+		t.Fatalf("err = %+v, want errors.Is ErrMemoryPressure", err)
+	}
+	// Memory pressure says nothing about the server being gone: the discovery stays memoised.
+	srv.setChatCode(http.StatusOK)
+	srv.setChatBody(`{"choices":[{"message":{"role":"assistant","content":"after the wait"},"finish_reason":"stop"}]}`)
+	out, err := (llmChat{d: d}).Complete(context.Background(), meeting.Request{System: "s", User: "u"})
+	if err != nil || out != "after the wait" {
+		t.Fatalf("the next call = %q, %v; want after the wait", out, err)
+	}
+	if got := atomic.LoadInt32(&srv.listerCalls); got != 1 {
+		t.Fatalf("lister calls = %d, want 1: memory pressure must not forget the discovery", got)
+	}
+}
+
+// /status never runs the process scan: it reports the pinned server, or a discovery a notes call has already
+// cached, and otherwise the local engine's own state.
+// Mutation: internal/daemon/meetings.go notesStatus, call the scanning notesExternalServer -> RED on the first count.
+func TestNotesStatusReadsOnlyTheCachedDiscovery(t *testing.T) {
+	dir := t.TempDir()
+	srv := newNotesFakeServer(t, `{"loaded_models":["qwen-loaded"],"default_model":"qwen-default"}`, "")
+	d := notesDiscoverFixture(t, dir, srv, filepath.Join(dir, "omlx-base"), 4242, nil)
+	_ = d.Status().Notes
+	if got := atomic.LoadInt32(&srv.listerCalls); got != 0 {
+		t.Fatalf("/status scanned the process table: lister calls = %d, want 0", got)
+	}
+	if ext := d.notesExternalServer(); ext == nil {
+		t.Fatal("the running oMLX was not discovered")
+	}
+	n := d.Status().Notes
+	if n.Engine != notesEngineExternal || n.Model != "qwen-loaded" {
+		t.Fatalf("notes = %+v, want the cached external server", n)
+	}
+	if got := atomic.LoadInt32(&srv.listerCalls); got != 1 {
+		t.Fatalf("/status scanned again: lister calls = %d, want 1", got)
+	}
+}
+
+// The process scan is I/O; the cache mutex is not held across it. A forget during a slow scan takes the lock at
+// once instead of parking behind the process table and the status reads.
+// Mutation: internal/daemon/notesdiscover.go notesDiscoverCached, hold notesDisc.mu across notesDiscover -> RED.
+func TestNotesDiscoverScanDoesNotHoldTheCacheLock(t *testing.T) {
+	dir := t.TempDir()
+	d := newTestDaemonSTT(t, dir, nil, nil, nil)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce, releaseOnce sync.Once
+	releaseScan := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseScan()
+	notesDiscoverList = func() ([]notesDiscoverProc, error) {
+		startOnce.Do(func() { close(started) })
+		<-release
+		return nil, nil
+	}
+	scanDone := make(chan struct{})
+	go func() {
+		_ = d.notesExternalServer()
+		close(scanDone)
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the discovery scan did not start")
+	}
+	forgot := make(chan struct{})
+	go func() {
+		d.notesDiscoverForget()
+		close(forgot)
+	}()
+	select {
+	case <-forgot:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("notesDiscoverForget parked behind the scan: the cache lock is held across I/O")
+	}
+	releaseScan()
+	select {
+	case <-scanDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the discovery scan did not finish")
+	}
+}
+
+// The server default is preferred when it is already loaded; otherwise the first loaded id wins, because loading
+// another model would evict the user's. With nothing loaded, the default is the only choice.
+// Mutation: notesLoadedModel, return the first loaded id before checking default_model -> RED.
+func TestNotesDiscoverPrefersTheDefaultWhenItIsLoaded(t *testing.T) {
+	dir := t.TempDir()
+	srv := newNotesFakeServer(t, `{"loaded_models":["qwen-first","qwen-default"],"default_model":"qwen-default"}`, "")
+	d := notesDiscoverFixture(t, dir, srv, filepath.Join(dir, "omlx-base"), 4242, nil)
+	ext := d.notesExternalServer()
+	if ext == nil || ext.Model != "qwen-default" {
+		t.Fatalf("discovered = %+v, want the loaded default qwen-default", ext)
+	}
+}
+
+// A memoised discovery is not a memoised model: every notes call re-reads the local /api/status so a model the
+// user evicted inside the 30 s window is never named again. The process scan itself still runs only once.
+// Mutation: internal/daemon/notesdiscover.go notesExternalServer, return the memoised model without the re-read -> RED.
+func TestNotesCallRereadsStatusOnAMemoHit(t *testing.T) {
+	dir := t.TempDir()
+	srv := newNotesFakeServer(t, `{"loaded_models":["qwen-first"],"default_model":"qwen-default"}`,
+		`{"choices":[{"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}]}`)
+	d := notesDiscoverFixture(t, dir, srv, filepath.Join(dir, "omlx-base"), 4242, nil)
+	if _, err := (llmChat{d: d}).Complete(context.Background(), meeting.Request{System: "s", User: "u"}); err != nil {
+		t.Fatalf("first call: %v", err)
+	}
+	srv.setStatusBody(`{"loaded_models":["qwen-second"],"default_model":"qwen-default"}`)
+	if _, err := (llmChat{d: d}).Complete(context.Background(), meeting.Request{System: "s", User: "u"}); err != nil {
+		t.Fatalf("second call: %v", err)
+	}
+	if _, _, chatModel, _ := srv.recorded(); chatModel != "qwen-second" {
+		t.Fatalf("chat model = %q, want the re-read qwen-second", chatModel)
+	}
+	if got := atomic.LoadInt32(&srv.listerCalls); got != 1 {
+		t.Fatalf("lister calls = %d, want 1: the memo still covers the process scan", got)
+	}
+}
+
+// A cut-off answer is about the prompt, not about the server being gone: it neither forgets the discovery nor
+// sends the next call through the process scan again.
+// Mutation: internal/daemon/notesdiscover.go completeExternal, forget on every error -> RED.
+func TestNotesTruncatedAnswerDoesNotForgetTheDiscovery(t *testing.T) {
+	dir := t.TempDir()
+	srv := newNotesFakeServer(t, `{"loaded_models":["qwen-loaded"],"default_model":"qwen-default"}`,
+		`{"choices":[{"message":{"role":"assistant","content":"cut off"},"finish_reason":"length"}]}`)
+	d := notesDiscoverFixture(t, dir, srv, filepath.Join(dir, "omlx-base"), 4242, nil)
+	_, err := (llmChat{d: d}).Complete(context.Background(), meeting.Request{System: "s", User: "u"})
+	if !errors.Is(err, meeting.ErrTruncated) {
+		t.Fatalf("err = %v, want ErrTruncated", err)
+	}
+	srv.setChatBody(`{"choices":[{"message":{"role":"assistant","content":"whole"},"finish_reason":"stop"}]}`)
+	out, err := (llmChat{d: d}).Complete(context.Background(), meeting.Request{System: "s", User: "u"})
+	if err != nil || out != "whole" {
+		t.Fatalf("the next call = %q, %v; want whole", out, err)
+	}
+	if got := atomic.LoadInt32(&srv.listerCalls); got != 1 {
+		t.Fatalf("lister calls = %d, want 1: ErrTruncated must not forget the discovery", got)
+	}
+}
+
+// Transport endings from the external call are engine-down and retryable: the server died or the connection was
+// cut, so the chunk may succeed on retry. Context failure stays the caller's own cancellation, never engine-down.
+// Mutation: notesExternalCallError, return io.EOF unchanged -> RED on its row.
+func TestNotesExternalCallErrorTreatsBrokenTransportAsRetryable(t *testing.T) {
+	ext := &notesExternal{Base: "http://127.0.0.1:1"}
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"EOF", io.EOF},
+		{"unexpected EOF", io.ErrUnexpectedEOF},
+		{"connection reset", syscall.ECONNRESET},
+		{"network timeout", &net.DNSError{Err: "timeout", IsTimeout: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := notesExternalCallError(ext, tc.err)
+			var down *meeting.EngineDownError
+			if !errors.As(err, &down) || !down.Retryable || down.Reason != meeting.FailNotesEngineStart {
+				t.Fatalf("err = %+v, want a retryable notes_engine_start", err)
+			}
+		})
+	}
+	for _, err := range []error{context.Canceled, context.DeadlineExceeded} {
+		got := notesExternalCallError(ext, err)
+		var down *meeting.EngineDownError
+		if errors.As(got, &down) || !errors.Is(got, err) {
+			t.Fatalf("notesExternalCallError(%v) = %+v, want the context error unchanged", err, got)
+		}
+	}
+}
+
+// The external client never follows a redirect: a 307 would re-POST the meeting transcript to the target.
+// Mutation: completeExternal, use http.DefaultClient -> RED (the target sees the transcript).
+func TestNotesExternalCallDoesNotFollowRedirects(t *testing.T) {
+	var targetCalls, redirectorCalls int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&targetCalls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"redirected"},"finish_reason":"stop"}]}`)
+	}))
+	defer target.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&redirectorCalls, 1)
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+	d := newTestDaemonSTT(t, t.TempDir(), func(c *config.Config) {
+		c.NotesURL = redirector.URL
+		c.NotesModelID = "qwen-x"
+	}, nil, nil)
+	_, err := (llmChat{d: d}).Complete(context.Background(), meeting.Request{System: "s", User: "secret transcript"})
+	if err == nil {
+		t.Fatal("the redirect answer completed the notes call, want a refusal")
+	}
+	if got := atomic.LoadInt32(&redirectorCalls); got != 1 {
+		t.Fatalf("the redirector received %d calls, want 1", got)
+	}
+	if got := atomic.LoadInt32(&targetCalls); got != 0 {
+		t.Fatalf("the redirect target received %d calls, want none", got)
+	}
+}
+
 // The pinned OX_SAY_NOTES_URL takes the call with its model id, and the key file is read per call: a rotated
 // token reaches the next call without a restart.
 func TestNotesCallUsesThePinnedServer(t *testing.T) {
@@ -401,9 +663,7 @@ func TestNotesExternalServerErrorMapping(t *testing.T) {
 		}
 		// The discovery was forgotten: the next call scans again, and a server that answers wins.
 		srv.setChatCode(http.StatusOK)
-		srv.mu.Lock()
-		srv.chatBody = `{"choices":[{"message":{"role":"assistant","content":"second try"},"finish_reason":"stop"}]}`
-		srv.mu.Unlock()
+		srv.setChatBody(`{"choices":[{"message":{"role":"assistant","content":"second try"},"finish_reason":"stop"}]}`)
 		out, err := (llmChat{d: d}).Complete(context.Background(), meeting.Request{System: "s", User: "u"})
 		if err != nil || out != "second try" {
 			t.Fatalf("the rediscovered call = %q, %v; want second try", out, err)
@@ -471,6 +731,9 @@ func TestNotesStatusReportsTheRunningServer(t *testing.T) {
 	notesDiscoverList = func() ([]notesDiscoverProc, error) {
 		return []notesDiscoverProc{{PID: 4242, Exe: "/Applications/oMLX.app/Contents/MacOS/oMLX",
 			Argv: []string{"omlx-server", "--base-path", base}, Ports: []int{srv.port(t)}}}, nil
+	}
+	if ext := d.notesExternalServer(); ext == nil {
+		t.Fatal("the running oMLX was not discovered")
 	}
 	n := d.Status().Notes
 	if !n.Available || n.Engine != notesEngineExternal || n.Model != "qwen-loaded" {

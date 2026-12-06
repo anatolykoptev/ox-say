@@ -1322,6 +1322,7 @@ func (d *Daemon) notesStatus() notesStatus {
 		Engine: config.NotesEngineOf(res), EngineFallbacks: d.notesEngineFallbacks.Load()}
 	// One evaluation serves availability, reason and the offered size: the installer can finish between two of them.
 	blockCode, blockReason := notesBlockOf(d.Cfg, res)
+	ext := d.notesExternalKnown() // a read of the memo only: /status never scans the process table
 	out.InstallBytes = d.notesOfferBytes(res, blockCode)
 	d.notes.mu.Lock()
 	for _, r := range d.notes.reused {
@@ -1339,12 +1340,12 @@ func (d *Daemon) notesStatus() notesStatus {
 			}
 		}
 	}
-	if blockReason != "" {
+	if blockReason != "" && ext == nil {
 		out.State, out.Reason, out.ReasonCode = stateNotesUnavailable, blockReason, blockCode
 		return out
 	}
 	out.Available, out.State = true, engine.StateStopped
-	if ext := d.notesExternalServer(); ext != nil {
+	if ext != nil {
 		// Notes run on a server that is already up (pinned or discovered): /status names that server's model and
 		// calls the engine external. The child's own state — a start failure, a taken port — says nothing about
 		// notes that need no child, so it is not reported beside it.

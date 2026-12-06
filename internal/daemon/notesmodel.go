@@ -128,8 +128,12 @@ func (d *Daemon) notesResolve() config.NotesResolution {
 	return d.Cfg.ResolveNotes(readNotesChoice(d.Cfg.Home), notesInstalled)
 }
 
-// notesBlock is NotesBlock over the live resolution.
+// notesBlock is NotesBlock over the live resolution. A model server that is already running needs none of the
+// local artifacts the block checks (the model file, the engine pack or the memory floor), so it is never blocked by them.
 func (d *Daemon) notesBlock() (code, reason string) {
+	if d.notesExternalServer() != nil {
+		return "", ""
+	}
 	return d.Cfg.NotesBlock(d.notesResolve())
 }
 

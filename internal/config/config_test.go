@@ -1027,7 +1027,7 @@ func TestNotesURLPinsALoopbackServer(t *testing.T) {
 	if c, err := Load(nil); err != nil || c.NotesKeyFile != "/tmp/oxk-4917/notes.key" {
 		t.Fatalf("key file: %q %v", c.NotesKeyFile, err)
 	}
-	for _, bad := range []string{"http://192.168.1.10:18099", "http://example.com:18099", "ftp://127.0.0.1:18099", "http://user@127.0.0.1:18099", "127.0.0.1:18099"} {
+	for _, bad := range []string{"http://192.168.1.10:18099", "http://example.com:18099", "ftp://127.0.0.1:18099", "http://user@127.0.0.1:18099", "127.0.0.1:18099", "http://127.0.0.1:18099/v1", "http://127.0.0.1:18099/?model=x"} {
 		t.Setenv("OX_SAY_NOTES_URL", bad)
 		if _, err := Load(nil); err == nil || !strings.Contains(err.Error(), "OX_SAY_NOTES_URL") {
 			t.Fatalf("OX_SAY_NOTES_URL=%q accepted: %v", bad, err)
