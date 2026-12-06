@@ -207,7 +207,7 @@ torch is not in the pack. xgrammar declares it, but oMLX never uses its torch pa
 (`omlx/_torch_stub.py`) for exactly this, as its own app does; its dependency pair is pinned in the oMLX wheel
 (`xgrammar==0.2.9`, `apache-tvm-ffi==0.1.11`) and the lock follows the wheel's `grammar` extra.
 
-`mlx` is 0.32.5, the exact pin of oMLX 0.8.4 (CPython 3.11 for the same reason: oMLX builds and tests its own app
+`mlx` is 0.32.5, the exact pin of oMLX 0.8.5 (the same pin 0.8.4 carried; CPython 3.11 for the same reason: oMLX builds and tests its own app
 on it and its wheel is cp311). A bump of any pin re-runs `lock.sh` and the whole recipe.
 
 ### Checks
