@@ -278,19 +278,12 @@ func (d *Daemon) notesDiscover() *notesExternal {
 			d.notesDiscoverSkip(p, "no_loopback_port")
 			continue
 		}
-		set, err := notesDiscoverReadSettings(notesResolveBase(p))
-		if err != nil {
-			d.notesDiscoverSkip(p, "settings_unreadable")
-			continue
-		}
-		if set.Port < 1 {
-			d.notesDiscoverSkip(p, "settings_port_missing")
-			continue
-		}
-		if !slices.Contains(p.Ports, set.Port) {
-			// The settings name a port this process does not listen on: another server's settings (or a stale
-			// file), not the one this process serves.
-			d.notesDiscoverSkip(p, "settings_port_mismatch")
+		// Every candidate base the process attests, not just the first: a base whose settings name a port this
+		// process does not listen on is another server's (or stale) file, and a later open-file base may be the
+		// one this process serves. The skip reason logged when none wins is the FIRST candidate's, as before.
+		set, ok := notesBaseServingPort(p, notesBaseCandidates(p))
+		if !ok {
+			d.notesDiscoverSkip(p, notesFirstSkipReason(notesBaseCandidates(p)))
 			continue
 		}
 		model, statusErr := notesLoadedModel(set.Port, set.APIKey)
@@ -342,16 +335,65 @@ func (d *Daemon) notesOwnChildPID() int {
 // default. oMLX rewrites its process title to "omlx-server", so the argv and the environment are what the
 // kernel still holds of a start, and the open files are what the running process itself attests.
 func notesResolveBase(p notesDiscoverProc) string {
-	if base := notesBaseFromArgvFlag(p.Argv); base != "" {
-		return base
+	if bases := notesBaseCandidates(p); len(bases) > 0 {
+		return bases[0]
 	}
-	if base := notesBaseFromEnv(p.Env); base != "" {
-		return base
+	return ""
+}
+
+// notesBaseCandidates is every oMLX base path a candidate runs with, in order: the --base-path value in its
+// argv, then OMLX_BASE_PATH in the environment the kernel left in its KERN_PROCARGS2 blob (oMLX reads that
+// variable), then every base its open files name (oMLX keeps <base>/logs/… and its settings open), and only
+// when that list is otherwise empty the ~/.omlx default (notesBaseFromArgv), oMLX's own last resort. The bases
+// are deduplicated, order kept.
+func notesBaseCandidates(p notesDiscoverProc) []string {
+	var out []string
+	add := func(base string) {
+		if base != "" && !slices.Contains(out, base) {
+			out = append(out, base)
+		}
 	}
-	if base := notesBaseFromOpenFiles(p.OpenFiles); base != "" {
-		return base
+	add(notesBaseFromArgvFlag(p.Argv))
+	add(notesBaseFromEnv(p.Env))
+	for _, base := range notesBasesFromOpenFiles(p.OpenFiles) {
+		add(base)
 	}
-	return notesBaseFromArgv(p.Argv) // ~/.omlx, oMLX's own default: the last resort
+	if len(out) == 0 {
+		add(notesBaseFromArgv(p.Argv)) // ~/.omlx, oMLX's own default: the last resort
+	}
+	return out
+}
+
+// notesBaseServingPort reads each candidate base's settings.json and returns the first whose port is >= 1 and
+// is one of the process's listening ports — the base the process serves. ok is false when no candidate wins;
+// the caller logs the first candidate's skip reason then (notesFirstSkipReason).
+func notesBaseServingPort(p notesDiscoverProc, bases []string) (set notesDiscoverSettings, ok bool) {
+	for _, base := range bases {
+		set, err := notesDiscoverReadSettings(base)
+		if err != nil || set.Port < 1 || !slices.Contains(p.Ports, set.Port) {
+			continue
+		}
+		return set, true
+	}
+	return notesDiscoverSettings{}, false
+}
+
+// notesFirstSkipReason is why the FIRST candidate base was skipped, the reason notesDiscover logs when no
+// candidate serves: settings_unreadable, settings_port_missing or settings_port_mismatch, exactly as the
+// single-base lookup logged it. With no candidates at all, the empty base made the settings read fail today.
+func notesFirstSkipReason(bases []string) string {
+	if len(bases) == 0 {
+		return "settings_unreadable"
+	}
+	set, err := notesDiscoverReadSettings(bases[0])
+	switch {
+	case err != nil:
+		return "settings_unreadable"
+	case set.Port < 1:
+		return "settings_port_missing"
+	default:
+		return "settings_port_mismatch"
+	}
 }
 
 // notesBaseFromArgv is the oMLX base path a process runs with: the value after --base-path in its argv, else
@@ -395,19 +437,34 @@ func notesBaseFromEnv(env []string) string {
 	return ""
 }
 
-// notesBaseFromOpenFiles is the base the process's open files name: the first open path that sits directly under
-// a base in a known oMLX file (settings.json, usage.sqlite3, …) or under <base>/logs/, and whose
-// <base>/settings.json exists. An open file alone does not name a base — only these oMLX files do — and a base
-// without a settings.json is not one this discovery can read a port from, so the scan moves on.
-func notesBaseFromOpenFiles(paths []string) string {
+// notesBasesFromOpenFiles is every base the process's open files name, in order and deduplicated: each open
+// path that sits directly under a base in a known oMLX file (settings.json, usage.sqlite3, …) or under
+// <base>/logs/, and whose <base>/settings.json exists. An open file alone does not name a base — only these
+// oMLX files do — and a base without a settings.json is not one this discovery can read a port from, so the
+// scan moves on. More than one base may qualify: the process can have files open under several bases, and only
+// the settings' port says which one this process serves.
+func notesBasesFromOpenFiles(paths []string) []string {
+	var out []string
 	for _, path := range paths {
 		base, ok := notesBaseOfOpenFile(path)
 		if !ok {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(base, "settings.json")); err == nil {
-			return base
+		if _, err := os.Stat(filepath.Join(base, "settings.json")); err != nil {
+			continue
 		}
+		if !slices.Contains(out, base) {
+			out = append(out, base)
+		}
+	}
+	return out
+}
+
+// notesBaseFromOpenFiles is the first base the process's open files name, or "" when none does (see
+// notesBasesFromOpenFiles).
+func notesBaseFromOpenFiles(paths []string) string {
+	if bases := notesBasesFromOpenFiles(paths); len(bases) > 0 {
+		return bases[0]
 	}
 	return ""
 }
