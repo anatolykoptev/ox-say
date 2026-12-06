@@ -14,9 +14,10 @@ import (
 )
 
 // notesDiscoverProcesses lists the processes of this uid whose executable path names oMLX (case-insensitive) and
-// that listen on a loopback TCP port, with their argv and those ports. A process whose argv cannot be read (it
-// exited, or the system refuses) is skipped, never an error: discovery degrades to "nothing found", and the
-// daemon keeps spawning its own child.
+// that listen on a loopback TCP port, with their argv, the environment the kernel left in their KERN_PROCARGS2
+// blob, the file paths they keep open, and those ports. A process whose argv cannot be read (it exited, or the
+// system refuses) is skipped, never an error: discovery degrades to "nothing found", and the daemon keeps
+// spawning its own child.
 func notesDiscoverProcesses() ([]notesDiscoverProc, error) {
 	// KERN_PROC_UID through the name form x/sys/unix serves (the hand-built mib is not the node the kernel
 	// answers): the kernel filters to this uid, so the scan stays small on a busy Mac.
@@ -27,7 +28,7 @@ func notesDiscoverProcesses() ([]notesDiscoverProc, error) {
 	var out []notesDiscoverProc
 	for i := range kinfo {
 		pid := int(kinfo[i].Proc.P_pid)
-		exe, argv, err := notesProcArgv(pid)
+		exe, argv, env, err := notesProcArgv(pid)
 		if err != nil || !strings.Contains(strings.ToLower(exe), "omlx") {
 			continue
 		}
@@ -35,20 +36,21 @@ func notesDiscoverProcesses() ([]notesDiscoverProc, error) {
 		if len(ports) == 0 {
 			continue
 		}
-		out = append(out, notesDiscoverProc{PID: pid, Exe: exe, Argv: argv, Ports: ports})
+		out = append(out, notesDiscoverProc{PID: pid, Exe: exe, Argv: argv, Env: env,
+			OpenFiles: notesOpenFiles(pid), Ports: ports})
 	}
 	return out, nil
 }
 
-// notesProcArgv reads one process's executable path and argv through the KERN_PROCARGS2 sysctl, by the name form
-// x/sys/unix serves (SysctlRaw("kern.procargs2", pid)); the split itself is platform-free and tested in
-// notesdiscover.go.
-func notesProcArgv(pid int) (string, []string, error) {
+// notesProcArgv reads one process's executable path, argv and the environment the kernel left in the same blob
+// through the KERN_PROCARGS2 sysctl, by the name form x/sys/unix serves (SysctlRaw("kern.procargs2", pid)); the
+// split itself is platform-free and tested in notesdiscover.go.
+func notesProcArgv(pid int) (string, []string, []string, error) {
 	raw, err := unix.SysctlRaw("kern.procargs2", pid)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
-	return notesSplitProcArgs(raw)
+	return notesSplitProcArgsEnv(raw)
 }
 
 // notesListenPorts are the loopback (or wildcard — a wildcard binds loopback too) TCP ports the pid listens on,
@@ -91,4 +93,20 @@ func notesListenPorts(pid int) []int {
 		return nil // lsof failed or matched nothing: no ports, never a discovery failure
 	}
 	return ports
+}
+
+// notesOpenFiles are the file paths the pid keeps open, read through lsof -Fn (the same reader the listening
+// ports use): the plain-file, directory and socket rows, which is where a running oMLX's <base>/logs/… files
+// show. An lsof that fails or matches nothing is "no files", never an error: the base lookup simply moves on.
+func notesOpenFiles(pid int) []string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, _ := exec.CommandContext(ctx, "/usr/sbin/lsof", "-p", strconv.Itoa(pid), "-Fn").Output()
+	var files []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if path, ok := strings.CutPrefix(line, "n"); ok && path != "" {
+			files = append(files, path)
+		}
+	}
+	return files
 }

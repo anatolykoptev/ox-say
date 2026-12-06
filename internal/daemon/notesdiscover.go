@@ -51,12 +51,15 @@ const (
 )
 
 // notesDiscoverProc is one candidate the process lister found: a process of this uid whose executable path names
-// oMLX (case-insensitive) and that listens on a loopback TCP port, with its argv and those ports.
+// oMLX (case-insensitive) and that listens on a loopback TCP port, with its argv, the environment the kernel
+// left in the process's KERN_PROCARGS2 blob, the file paths it keeps open, and those ports.
 type notesDiscoverProc struct {
-	PID   int
-	Exe   string
-	Argv  []string
-	Ports []int
+	PID       int
+	Exe       string
+	Argv      []string
+	Env       []string
+	OpenFiles []string
+	Ports     []int
 }
 
 // notesDiscoverSettings is what oMLX's settings.json says: the port its server binds and the bearer it accepts.
@@ -275,7 +278,7 @@ func (d *Daemon) notesDiscover() *notesExternal {
 			d.notesDiscoverSkip(p, "no_loopback_port")
 			continue
 		}
-		set, err := notesDiscoverReadSettings(notesBaseFromArgv(p.Argv))
+		set, err := notesDiscoverReadSettings(notesResolveBase(p))
 		if err != nil {
 			d.notesDiscoverSkip(p, "settings_unreadable")
 			continue
@@ -333,9 +336,40 @@ func (d *Daemon) notesOwnChildPID() int {
 	return pid
 }
 
+// notesResolveBase is the oMLX base path a candidate runs with, in order: the --base-path value in its argv;
+// else OMLX_BASE_PATH in the environment the kernel left in its KERN_PROCARGS2 blob (oMLX reads that variable);
+// else the base its open files name (oMLX keeps <base>/logs/… and its settings open); else ~/.omlx, oMLX's own
+// default. oMLX rewrites its process title to "omlx-server", so the argv and the environment are what the
+// kernel still holds of a start, and the open files are what the running process itself attests.
+func notesResolveBase(p notesDiscoverProc) string {
+	if base := notesBaseFromArgvFlag(p.Argv); base != "" {
+		return base
+	}
+	if base := notesBaseFromEnv(p.Env); base != "" {
+		return base
+	}
+	if base := notesBaseFromOpenFiles(p.OpenFiles); base != "" {
+		return base
+	}
+	return notesBaseFromArgv(p.Argv) // ~/.omlx, oMLX's own default: the last resort
+}
+
 // notesBaseFromArgv is the oMLX base path a process runs with: the value after --base-path in its argv, else
-// ~/.omlx, oMLX's own default.
+// ~/.omlx, oMLX's own default. oMLX rewrites its process title to "omlx-server", and the kernel keeps no argv
+// for a rewritten title — notesResolveBase is what asks the environment and the open files in between.
 func notesBaseFromArgv(argv []string) string {
+	if base := notesBaseFromArgvFlag(argv); base != "" {
+		return base
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".omlx")
+	}
+	return ""
+}
+
+// notesBaseFromArgvFlag is the --base-path value in a process's argv in either form ("--base-path X" or
+// "--base-path=X"), or "" when the argv carries none — a rewritten process title carries no arguments at all.
+func notesBaseFromArgvFlag(argv []string) string {
 	for i, a := range argv {
 		if a == "--base-path" && i+1 < len(argv) {
 			return argv[i+1]
@@ -344,10 +378,54 @@ func notesBaseFromArgv(argv []string) string {
 			return base
 		}
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, ".omlx")
+	return ""
+}
+
+// notesBaseFromEnv is the OMLX_BASE_PATH a process started with: oMLX reads the variable (settings.py and the
+// mac app's AppConfig both honour it), and the kernel leaves the start's environment in the process's
+// KERN_PROCARGS2 blob. The value is a directory path, never logged.
+func notesBaseFromEnv(env []string) string {
+	for _, e := range env {
+		if base, ok := strings.CutPrefix(e, "OMLX_BASE_PATH="); ok {
+			if base = strings.TrimSpace(base); base != "" {
+				return base
+			}
+		}
 	}
 	return ""
+}
+
+// notesBaseFromOpenFiles is the base the process's open files name: the first open path that sits directly under
+// a base in a known oMLX file (settings.json, usage.sqlite3, …) or under <base>/logs/, and whose
+// <base>/settings.json exists. An open file alone does not name a base — only these oMLX files do — and a base
+// without a settings.json is not one this discovery can read a port from, so the scan moves on.
+func notesBaseFromOpenFiles(paths []string) string {
+	for _, path := range paths {
+		base, ok := notesBaseOfOpenFile(path)
+		if !ok {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(base, "settings.json")); err == nil {
+			return base
+		}
+	}
+	return ""
+}
+
+// notesBaseOfOpenFile maps one open file path to the oMLX base it sits in: the files oMLX keeps directly under
+// its base (settings.json and friends) name their directory, and the files under <base>/logs/ name the
+// grandparent. Everything else — the app bundle, the python runtime, a stdout log in /tmp — names no base.
+func notesBaseOfOpenFile(path string) (string, bool) {
+	dir, name := filepath.Dir(path), filepath.Base(path)
+	switch name {
+	case "settings.json", "model_settings.json", "stats.json",
+		"usage.sqlite3", "usage.sqlite3-wal", "usage.sqlite3-shm":
+		return dir, true
+	}
+	if filepath.Base(dir) == "logs" {
+		return filepath.Dir(dir), true
+	}
+	return "", false
 }
 
 // notesDiscoverSettingsFile reads oMLX's settings.json under base: server.port and auth.api_key. A missing or
@@ -469,13 +547,21 @@ func notesModelIDs(entries []json.RawMessage) []string {
 // to the word boundary, then exactly argc argv strings — never the environment that can follow, which the kernel
 // leaves in the blob with the original argc still recorded.
 func notesSplitProcArgs(raw []byte) (exe string, argv []string, err error) {
+	exe, argv, _, err = notesSplitProcArgsEnv(raw)
+	return exe, argv, err
+}
+
+// notesSplitProcArgsEnv is the same split with the environment: the KEY=VALUE chunks the kernel leaves in the
+// blob after the argv (possibly behind the original argc and its argv). Discovery reads only OMLX_BASE_PATH out
+// of it and never logs it; the argv never carries any of it.
+func notesSplitProcArgsEnv(raw []byte) (exe string, argv, env []string, err error) {
 	if len(raw) < 4 {
-		return "", nil, errors.New("short kern.procargs2 blob")
+		return "", nil, nil, errors.New("short kern.procargs2 blob")
 	}
 	argc := int(binary.LittleEndian.Uint32(raw[:4]))
 	chunks := strings.Split(string(raw[4:]), "\x00")
 	if chunks[0] == "" {
-		return "", nil, errors.New("kern.procargs2 blob carries no executable path")
+		return "", nil, nil, errors.New("kern.procargs2 blob carries no executable path")
 	}
 	exe = chunks[0]
 	i := 1
@@ -487,7 +573,12 @@ func notesSplitProcArgs(raw []byte) (exe string, argv []string, err error) {
 	for ; i < len(chunks) && len(argv) < argc; i++ {
 		argv = append(argv, chunks[i])
 	}
-	return exe, argv, nil
+	for ; i < len(chunks); i++ { // the padding NULs, the original argc's bytes and its argv, then the environment
+		if c := chunks[i]; c != "" && strings.Contains(c, "=") {
+			env = append(env, c)
+		}
+	}
+	return exe, argv, env, nil
 }
 
 // notesPinnedKey reads OX_SAY_NOTES_KEY_FILE per call: the token is the file's at call time, so a rotation needs
