@@ -282,6 +282,10 @@ func TestNotesDiscoverIgnoresTheOwnChild(t *testing.T) {
 	if !testLogSaw(t, "reason=own_child") {
 		t.Fatal("the skipped candidate's reason is missing from the log")
 	}
+	// own_child is the only routine skip: Debug, not Info (#773).
+	if !testLogSawLevel(t, "own_child", "DEBUG") {
+		t.Fatal("the own_child skip did not log at Debug")
+	}
 	// A second candidate under another pid is the one found.
 	notesDiscoverList = func() ([]notesDiscoverProc, error) {
 		return []notesDiscoverProc{{
@@ -325,6 +329,14 @@ func TestNotesDiscoverRejectsAMismatchedPort(t *testing.T) {
 	}
 	if gotBase != base {
 		t.Fatalf("the settings reader was asked for %q, want %q", gotBase, base)
+	}
+	// Actionable skips log at Info: production runs at Info, and a 401 from a server started with
+	// --api-key would otherwise be invisible (#773).
+	if !testLogSawLevel(t, "settings_port_mismatch", "INFO") {
+		t.Fatal("the mismatched-port skip did not log at Info")
+	}
+	if !testLogSawLevel(t, "settings_unreadable", "INFO") {
+		t.Fatal("the unreadable-settings skip did not log at Info")
 	}
 }
 
