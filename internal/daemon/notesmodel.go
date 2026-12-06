@@ -128,9 +128,20 @@ func (d *Daemon) notesResolve() config.NotesResolution {
 	return d.Cfg.ResolveNotes(readNotesChoice(d.Cfg.Home), notesInstalled)
 }
 
-// notesBlock is NotesBlock over the live resolution.
+// notesBlock is NotesBlock over the live resolution: the verdict for the daemon's own child, independent of any
+// server already running. The endpoint admits that child, so it uses this local verdict exactly as written.
 func (d *Daemon) notesBlock() (code, reason string) {
 	return d.Cfg.NotesBlock(d.notesResolve())
+}
+
+// notesReadyBlock is the meeting-side verdict: a model server already running needs none of the local artifacts
+// the block checks, so it satisfies readiness even when the daemon's own child is blocked. The caller chooses how
+// ext was found — a scan for a meeting gate, the memo alone for /status — so /status never starts the scan.
+func notesReadyBlock(ext *notesExternal, code, reason string) (string, string) {
+	if ext != nil {
+		return "", ""
+	}
+	return code, reason
 }
 
 // notesUnsupportedHostCode is whether a NotesBlock code names a host floor no

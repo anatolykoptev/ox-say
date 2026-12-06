@@ -332,6 +332,9 @@ func TestEnvKeysAllLoaded(t *testing.T) {
 		{"OX_SAY_NOTES_BIN", "/tmp/oxk-4917/ox-llm-x", "/tmp/oxk-4917/ox-llm-x", func(c *Config) string { return c.NotesBin }},
 		{"OX_SAY_NOTES_MODEL", "/tmp/oxk-4917/notes-x.gguf", "/tmp/oxk-4917/notes-x.gguf", func(c *Config) string { return c.NotesModel }},
 		{"OX_SAY_NOTES_PORT", "18098", "18098", func(c *Config) string { return strconv.Itoa(c.NotesPort) }},
+		{"OX_SAY_NOTES_URL", "http://127.0.0.1:18099", "http://127.0.0.1:18099", func(c *Config) string { return c.NotesURL }},
+		{"OX_SAY_NOTES_MODEL_ID", "notes-x", "notes-x", func(c *Config) string { return c.NotesModelID }},
+		{"OX_SAY_NOTES_KEY_FILE", "/tmp/oxk-4917/notes.key", "/tmp/oxk-4917/notes.key", func(c *Config) string { return c.NotesKeyFile }},
 		{"OX_SAY_MODELS_FROM", "/models/here", "/models/here", func(c *Config) string { return c.NotesModelsFrom }},
 		{"OX_SAY_NOTES_IDLE_STOP_SECS", "67", "1m7s", func(c *Config) string { return c.NotesIdleStop.String() }},
 		{"OX_SAY_DIAR_BIN", "/tmp/oxk-4917/ox-diar-x", "/tmp/oxk-4917/ox-diar-x", func(c *Config) string { return c.DiarBin }},
@@ -983,6 +986,51 @@ func TestNotesPortRejectsBadValues(t *testing.T) {
 		t.Setenv("OX_SAY_NOTES_PORT", v)
 		if _, err := Load(nil); err == nil || !strings.Contains(err.Error(), "OX_SAY_NOTES_PORT") {
 			t.Fatalf("OX_SAY_NOTES_PORT=%q: %v", v, err)
+		}
+	}
+}
+
+// OX_SAY_NOTES_URL pins the notes model server already running on the Mac:
+// a loopback http(s) URL with the model id it serves — required, the daemon
+// never asks a pinned server for a model of its own choosing — and an
+// optional key file. Unset, all three stay empty and the daemon discovers or
+// spawns. A non-loopback host is refused: the API carries the user's meeting
+// and never leaves the Mac.
+// Mutations: internal/config/config.go notesURL, drop the loopback switch ->
+// RED (a LAN URL loads); drop the model-id check -> RED (a URL without one
+// loads); drop the TrimSuffix -> RED (the trailing slash survives).
+func TestNotesURLPinsALoopbackServer(t *testing.T) {
+	t.Setenv("OX_SAY_HOME", t.TempDir())
+	c, err := Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.NotesURL != "" || c.NotesModelID != "" || c.NotesKeyFile != "" {
+		t.Fatalf("unset notes URL keys: %q %q %q", c.NotesURL, c.NotesModelID, c.NotesKeyFile)
+	}
+	for _, url := range []string{"http://127.0.0.1:18099", "http://[::1]:18099/", "http://localhost:18099"} {
+		t.Setenv("OX_SAY_NOTES_URL", url)
+		t.Setenv("OX_SAY_NOTES_MODEL_ID", "") // a previous row's id must not leak into the missing-id check
+		if _, err := Load(nil); err == nil || !strings.Contains(err.Error(), "OX_SAY_NOTES_MODEL_ID") {
+			t.Fatalf("OX_SAY_NOTES_URL=%q without a model id: %v", url, err)
+		}
+		t.Setenv("OX_SAY_NOTES_MODEL_ID", "qwen-x")
+		c, err := Load(nil)
+		if err != nil {
+			t.Fatalf("OX_SAY_NOTES_URL=%q: %v", url, err)
+		}
+		if c.NotesURL != strings.TrimSuffix(url, "/") || c.NotesModelID != "qwen-x" {
+			t.Fatalf("pinned server: %q %q", c.NotesURL, c.NotesModelID)
+		}
+	}
+	t.Setenv("OX_SAY_NOTES_KEY_FILE", "/tmp/oxk-4917/notes.key")
+	if c, err := Load(nil); err != nil || c.NotesKeyFile != "/tmp/oxk-4917/notes.key" {
+		t.Fatalf("key file: %q %v", c.NotesKeyFile, err)
+	}
+	for _, bad := range []string{"http://192.168.1.10:18099", "http://example.com:18099", "ftp://127.0.0.1:18099", "http://user@127.0.0.1:18099", "127.0.0.1:18099", "http://127.0.0.1:18099/v1", "http://127.0.0.1:18099/?model=x"} {
+		t.Setenv("OX_SAY_NOTES_URL", bad)
+		if _, err := Load(nil); err == nil || !strings.Contains(err.Error(), "OX_SAY_NOTES_URL") {
+			t.Fatalf("OX_SAY_NOTES_URL=%q accepted: %v", bad, err)
 		}
 	}
 }

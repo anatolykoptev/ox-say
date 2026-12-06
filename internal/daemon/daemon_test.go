@@ -72,18 +72,20 @@ var testLogs sync.Map // *testing.T → *testLogWriter
 // would then delete the new entry mid-test.
 func testLogger(t *testing.T) *slog.Logger {
 	t.Helper()
+	var w *testLogWriter
 	if v, ok := testLogs.Load(t); ok {
-		return slog.New(slog.NewTextHandler(v.(*testLogWriter), nil))
+		w = v.(*testLogWriter)
+	} else {
+		w = &testLogWriter{out: t.Output()}
+		testLogs.Store(t, w)
+		t.Cleanup(func() {
+			w.mu.Lock()
+			w.closed = true
+			w.mu.Unlock()
+			testLogs.Delete(t)
+		})
 	}
-	w := &testLogWriter{out: t.Output()}
-	testLogs.Store(t, w)
-	t.Cleanup(func() {
-		w.mu.Lock()
-		w.closed = true
-		w.mu.Unlock()
-		testLogs.Delete(t)
-	})
-	return slog.New(slog.NewTextHandler(w, nil))
+	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
 // testLogSaw reports whether a daemon log line containing sub reached the
@@ -229,6 +231,12 @@ func newTestDaemonSTT(t *testing.T, dir string, editCfg func(*config.Config), tu
 // newTestDaemonVox is newTestDaemonSTT plus tuneVox for the voxcpm2 child.
 func newTestDaemonVox(t *testing.T, dir string, editCfg func(*config.Config), tune, tuneSTT, tuneVox func(*engine.Config)) *Daemon {
 	t.Helper()
+	// A test never discovers a model server running on the test machine: the notes tests exercise the daemon's
+	// own child (or inject their own lister — notesdiscover_test.go). Registered first, so it is restored last,
+	// after the daemon's goroutines are gone.
+	oldList := notesDiscoverList
+	notesDiscoverList = func() ([]notesDiscoverProc, error) { return nil, nil }
+	t.Cleanup(func() { notesDiscoverList = oldList })
 	cfg := testCfg(t, dir)
 	if editCfg != nil {
 		editCfg(cfg)

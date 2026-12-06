@@ -132,6 +132,10 @@ type Daemon struct {
 	// notesEngineFallbacks counts the notes engine starts that ran a substitute engine (the notes_engine_fallback
 	// log line); /status notes reports it as engine_fallbacks.
 	notesEngineFallbacks atomic.Int64
+	// notesDisc is the 30 s memo of the discovery of a model server already running on this Mac
+	// (notesdiscover.go): a find — or a nothing-found — stands for notesDiscoverTTL, so the process scan runs at
+	// most once per window however many notes calls or /status polls ask. A failed call forgets it.
+	notesDisc notesDiscoverCache
 	// llmGate bounds the endpoint requests in the daemon at once — one
 	// running plus llmMaxWaiters queued — and is taken BEFORE a request
 	// body is read, so the bodies held in memory are bounded too.
@@ -396,8 +400,8 @@ func newDaemon(cfg *config.Config, logger *slog.Logger, tune, tuneSTT, tuneVox, 
 			return nil, err
 		}
 	}
-	// A Config literal (tests) names no notes binary: no supervisor, and the
-	// notes engine reports itself unavailable in /status.
+	// A Config literal (tests) names no notes binary: no supervisor. With no running model server reachable,
+	// the notes engine reports itself unavailable in /status.
 	if cfg.NotesBin != "" {
 		if d.LLMSup, err = newLLMSupervisor(d, tuneLLM); err != nil {
 			sup.Shutdown()
