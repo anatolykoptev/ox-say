@@ -941,3 +941,190 @@ func TestNotesStatusReportsTheRunningServer(t *testing.T) {
 		t.Fatalf("notes = %+v, want available external qwen-loaded", n)
 	}
 }
+
+// The same blob split with the environment: the KEY=VALUE chunks after the argv come back as env, and the argv
+// still never carries them.
+// Mutation: notesSplitProcArgsEnv, drop the post-argv scan -> RED on the env assertion.
+func TestNotesSplitProcArgsEnv(t *testing.T) {
+	blob := func(argc int32, exe string, argv ...string) []byte {
+		var b bytes.Buffer
+		_ = binary.Write(&b, binary.LittleEndian, argc)
+		b.WriteString(exe)
+		b.WriteByte(0)
+		for b.Len()%4 != 0 {
+			b.WriteByte(0)
+		}
+		for _, a := range argv {
+			b.WriteString(a)
+			b.WriteByte(0)
+		}
+		return b.Bytes()
+	}
+	raw := append(blob(1, "/Applications/oMLX.app/Contents/MacOS/oMLX", "omlx-server"),
+		[]byte("OMLX_BASE_PATH=/Volumes/data/omlx\x00HOME=/h\x00")...)
+	exe, argv, env, err := notesSplitProcArgsEnv(raw)
+	if err != nil || exe != "/Applications/oMLX.app/Contents/MacOS/oMLX" || strings.Join(argv, "|") != "omlx-server" {
+		t.Fatalf("notesSplitProcArgsEnv = %q, %v, %v; want the exe and the argv only", exe, argv, err)
+	}
+	if strings.Join(env, "|") != "OMLX_BASE_PATH=/Volumes/data/omlx|HOME=/h" {
+		t.Fatalf("notesSplitProcArgsEnv env = %v, want [OMLX_BASE_PATH=/Volumes/data/omlx HOME=/h]", env)
+	}
+}
+
+// OMLX_BASE_PATH in the environment the kernel left in the blob: oMLX reads that variable, and discovery takes
+// its value. Empty values and other variables never name a base.
+// Mutation: notesBaseFromEnv, always return "" -> RED on the first assertion.
+func TestNotesBaseFromEnv(t *testing.T) {
+	if got := notesBaseFromEnv([]string{"PATH=/bin", "OMLX_BASE_PATH=/Volumes/data/omlx", "HOME=/h"}); got != "/Volumes/data/omlx" {
+		t.Fatalf("notesBaseFromEnv = %q, want /Volumes/data/omlx", got)
+	}
+	for _, env := range [][]string{nil, {}, {"OMLX_BASE_PATH="}, {"OMLX_BASE_PATH=  "}, {"PATH=/bin"}} {
+		if got := notesBaseFromEnv(env); got != "" {
+			t.Errorf("notesBaseFromEnv(%v) = %q, want \"\"", env, got)
+		}
+	}
+}
+
+// The base the open files name: the first open path under a base in a known oMLX file (<base>/settings.json,
+// <base>/usage.sqlite3, <base>/logs/…) whose settings.json exists. The app bundle, the python runtime and a
+// stdout log in /tmp name no base; a base without settings.json is not readable and the scan moves on.
+// Mutation: notesBaseFromOpenFiles, always return "" -> RED on every non-empty row.
+func TestNotesBaseFromOpenFiles(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "omlx-home")
+	if err := os.MkdirAll(filepath.Join(base, "logs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "settings.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(dir, "other-home")
+	if err := os.MkdirAll(filepath.Join(other, "logs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		files []string
+		want  string
+	}{
+		{"logs name the base", []string{"/Applications/oMLX.app/x.metallib", base + "/logs/server.log"}, base},
+		{"settings.json names its directory", []string{base + "/settings.json"}, base},
+		{"usage.sqlite3 names its directory", []string{base + "/usage.sqlite3"}, base},
+		{"the first base with settings.json wins", []string{other + "/logs/crash.log", base + "/logs/server.log"}, base},
+		{"no known file, no base", []string{"/tmp/omlx-8098.log", "/Applications/oMLX.app/Contents/MacOS/oMLX"}, ""},
+		{"a base without settings.json names nothing", []string{other + "/logs/server.log"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := notesBaseFromOpenFiles(tc.files); got != tc.want {
+				t.Fatalf("notesBaseFromOpenFiles(%v) = %q, want %q", tc.files, got, tc.want)
+			}
+		})
+	}
+}
+
+// The fallback order, pinned: argv --base-path, then OMLX_BASE_PATH, then the open files, and only then
+// ~/.omlx. Every step outranks the ones after it; the home default is the last resort, never a middle guess.
+// Mutation: notesResolveBase, reorder or drop a step -> RED on that row.
+func TestNotesResolveBaseOrder(t *testing.T) {
+	dir := t.TempDir()
+	base := func(name string) string { return filepath.Join(dir, name) }
+	argvBase, envBase, openBase := base("argv"), base("env"), base("open")
+	if err := os.MkdirAll(filepath.Join(openBase, "logs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(openBase, "settings.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files := []string{openBase + "/logs/server.log"}
+	env := []string{"OMLX_BASE_PATH=" + envBase}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		proc notesDiscoverProc
+		want string
+	}{
+		{"argv outranks everything", notesDiscoverProc{
+			Argv: []string{"omlx-server", "--base-path", argvBase}, Env: env, OpenFiles: files}, argvBase},
+		{"env outranks the open files", notesDiscoverProc{Argv: []string{"omlx-server"}, Env: env, OpenFiles: files}, envBase},
+		{"the open files outrank the home default", notesDiscoverProc{Argv: []string{"omlx-server"}, OpenFiles: files}, openBase},
+		{"~/.omlx is the last resort", notesDiscoverProc{Argv: []string{"omlx-server"}}, filepath.Join(home, ".omlx")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := notesResolveBase(tc.proc); got != tc.want {
+				t.Fatalf("notesResolveBase = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The bug this fix is for: oMLX rewrites its process title to "omlx-server", so the candidate's argv carries no
+// --base-path. Discovery still finds the base — from OMLX_BASE_PATH in the start's environment, or from the
+// base's own open files — reads that base's settings.json, and discovers the server on its listening port.
+// The ~/.omlx fallback is the wrong server's (another port), so with neither lookup the candidate is skipped.
+// Mutation: notesResolveBase, drop the env step -> RED on the env row; drop the open-files step -> RED on the
+// open-files row.
+func TestNotesDiscoverFindsTheBaseWithoutArgv(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		proc  notesDiscoverProc
+		files []string // extra open files beyond the base's logs, for the negative rows
+		want  bool
+	}{
+		{"env names the base", notesDiscoverProc{Argv: []string{"omlx-server"}}, nil, true},
+		{"open files name the base", notesDiscoverProc{Argv: []string{"omlx-server"}}, nil, true},
+		{"nothing names the base", notesDiscoverProc{Argv: []string{"omlx-server"}}, []string{"/tmp/omlx-8098.log"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			srv := newNotesFakeServer(t, `{"loaded_models":["qwen-loaded"],"default_model":"qwen-default"}`, "")
+			base := filepath.Join(dir, "omlx-base")
+			writeNotesSettings(t, base, srv.port(t), "test-key")
+			proc := tc.proc
+			if tc.name == "env names the base" {
+				proc.Env = []string{"OMLX_BASE_PATH=" + base}
+			}
+			if tc.name == "open files name the base" {
+				if err := os.MkdirAll(filepath.Join(base, "logs"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				proc.OpenFiles = append([]string{base + "/logs/server.log", "/tmp/omlx-8098.log"}, tc.files...)
+			}
+			proc.PID, proc.Exe, proc.Ports = 4242, "/Applications/oMLX.app/Contents/MacOS/oMLX", []int{srv.port(t)}
+			d := newTestDaemonSTT(t, dir, nil, nil, nil)
+			notesDiscoverList = func() ([]notesDiscoverProc, error) {
+				return []notesDiscoverProc{proc}, nil
+			}
+			ext := d.notesExternalServer(context.Background())
+			if tc.want {
+				if ext == nil || ext.Model != "qwen-loaded" {
+					t.Fatalf("discovered = %+v, want qwen-loaded: the base is %s and the port matches", ext, base)
+				}
+			} else if ext != nil {
+				t.Fatalf("a candidate with no base in argv, env or open files was discovered: %+v", ext)
+			}
+		})
+	}
+}
+
+// The settings' port gate is unchanged without argv: a base whose settings.json names a port the process does
+// not listen on is still another server's file, and the candidate is skipped — never accepted on the strength of
+// the env or the open files alone.
+// Mutation: notesDiscover, accept a candidate without the port check -> RED.
+func TestNotesDiscoverPortGateWithoutArgv(t *testing.T) {
+	dir := t.TempDir()
+	srv := newNotesFakeServer(t, `{"loaded_models":["qwen-loaded"],"default_model":"qwen-default"}`, "")
+	base := filepath.Join(dir, "omlx-base")
+	writeNotesSettings(t, base, 1, "test-key") // port 1: nothing this process listens on
+	d := newTestDaemonSTT(t, dir, nil, nil, nil)
+	notesDiscoverList = func() ([]notesDiscoverProc, error) {
+		return []notesDiscoverProc{{PID: 4242, Exe: "/Applications/oMLX.app/Contents/MacOS/oMLX",
+			Argv: []string{"omlx-server"}, Env: []string{"OMLX_BASE_PATH=" + base},
+			OpenFiles: []string{base + "/logs/server.log"}, Ports: []int{srv.port(t)}}}, nil
+	}
+	if ext := d.notesExternalServer(context.Background()); ext != nil {
+		t.Fatalf("a mismatched settings port was discovered without argv: %+v", ext)
+	}
+}
