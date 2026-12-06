@@ -189,14 +189,14 @@ type Config struct {
 	// discrete.
 	GPUMemory string
 
-	VoxCPM2Bin    string        // OX_SAY_VOXCPM2_BIN: path to audiocpp_server
-	VoxCPM2Model  string        // OX_SAY_VOXCPM2_MODEL: VoxCPM2 GGUF
-	VoxCPM2Port   int           // OX_SAY_VOXCPM2_PORT: loopback port the child binds
-	TTSModel      string        // OX_SAY_TTS_MODEL: default model of a speech request
-	NotesBin      string        // OX_SAY_NOTES_BIN: path to ox-llm (llama-server)
-	NotesModel    string        // OX_SAY_NOTES_MODEL: the notes GGUF the operator pinned, or the built-in default
-	NotesModelEnv bool          // OX_SAY_NOTES_MODEL (or --notes-model) was given: it wins over a saved choice
-	NotesPort     int           // OX_SAY_NOTES_PORT: loopback port the child binds
+	VoxCPM2Bin    string // OX_SAY_VOXCPM2_BIN: path to audiocpp_server
+	VoxCPM2Model  string // OX_SAY_VOXCPM2_MODEL: VoxCPM2 GGUF
+	VoxCPM2Port   int    // OX_SAY_VOXCPM2_PORT: loopback port the child binds
+	TTSModel      string // OX_SAY_TTS_MODEL: default model of a speech request
+	NotesBin      string // OX_SAY_NOTES_BIN: path to ox-llm (llama-server)
+	NotesModel    string // OX_SAY_NOTES_MODEL: the notes GGUF the operator pinned, or the built-in default
+	NotesModelEnv bool   // OX_SAY_NOTES_MODEL (or --notes-model) was given: it wins over a saved choice
+	NotesPort     int    // OX_SAY_NOTES_PORT: loopback port the child binds
 	// NotesURL is OX_SAY_NOTES_URL: the base URL of a notes model server already running on this Mac (an oMLX, say).
 	// Set, notes calls go to that server and no child is spawned beside it; loopback hosts only. Empty leaves the
 	// daemon to spawn its own child (or find a running one — see notesdiscover.go).
@@ -206,7 +206,7 @@ type Config struct {
 	NotesModelID string
 	// NotesKeyFile is OX_SAY_NOTES_KEY_FILE: a file holding NotesURL's bearer, read per call. Optional: a server
 	// without auth needs none.
-	NotesKeyFile string
+	NotesKeyFile  string
 	NotesIdleStop time.Duration // OX_SAY_NOTES_IDLE_STOP_SECS
 	DiarBin       string        // OX_SAY_DIAR_BIN: path to ox-diar (speaker diarization)
 	CleanBin      string        // OX_SAY_CLEAN_BIN: path to ox-clean (voice cleanup)

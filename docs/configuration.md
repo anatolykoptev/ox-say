@@ -17,6 +17,9 @@ Environment variables (flags on `serve` override them):
 | `OX_SAY_NOTES_BIN` | `<engine dir>/ox-llm` | The meeting-notes engine (llama.cpp's llama-server); on the GPU with unified memory (Apple Silicon), on the CPU otherwise |
 | `OX_SAY_NOTES_MODEL` | unset (the catalog decides) | The operator's notes-model pin: an absolute path to a `.gguf`, written by the installer. It wins over the user's saved choice in every case. A file name the catalog knows (`Qwen3.5-9B-Q4_K_M.gguf`, `Qwen3.5-4B-Q4_K_M.gguf`, `Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf`), or an MLX model folder the catalog knows (`Inkling-2-Mini-oQ4e-mtp`, `Inkling-2-Mini-oQ3e-mtp`, `Inkling-2-Mini-oQ2.5e-mtp`, `Qwen3.5-9B-MLX-4bit`, `Qwen3.5-4B-MLX-4bit`), pins that model; any other path is the user's own file — reported as `custom`, never downloaded over and never deleted by ox-say. Unset, the model is the saved choice or the automatic pick (see [Meetings](meetings.md)) |
 | `OX_SAY_NOTES_PORT` | `8098` | Loopback port the notes engine binds. Set explicitly, it must differ from the other listeners or the daemon refuses to start; left at the default, a collision turns notes off (`port_blocked` in `/status`) and the rest of the daemon runs |
+| `OX_SAY_NOTES_URL` | unset | The base URL of a notes model server already running on this Mac — loopback only (`127.0.0.1`, `::1`, `localhost`), refused otherwise. Set, notes calls go to that server and no child is spawned beside it; it needs `OX_SAY_NOTES_MODEL_ID` |
+| `OX_SAY_NOTES_MODEL_ID` | unset | The model id `OX_SAY_NOTES_URL` serves. Required with the URL: the daemon never asks a pinned server for a model of its own choosing |
+| `OX_SAY_NOTES_KEY_FILE` | unset | A file holding `OX_SAY_NOTES_URL`'s bearer token, read per call. Optional: a server without auth needs none |
 | `OX_SAY_MODELS_FROM` | unset | One more directory the notes installer looks in for a model that is already on this Mac, as `<dir>/<model repo name>/` (beside the Hugging Face cache, LM Studio and the `notes_model_sources` setting). A file is used only with the catalog's exact size and sha256, cloned in on APFS instead of downloaded (never copied: from another drive a whole model is used in place) |
 | `OX_SAY_NOTES_IDLE_STOP_SECS` | `120` | Stop the notes engine after N s idle |
 | `OX_SAY_ASSUME_MEMORY_GB` | unset | Test and diagnostic knob. Makes the daemon decide as if the Mac had N GB for ONE thing: whether the large engines (fast voice, studio voice, notes model) take turns, which they do on Apple Silicon below 24 GB (`/status` `memory_mode` is `one_large_engine`, otherwise `shared`). It does not change the memory gates: the studio voice and the notes model still read the real memory. Use it to exercise the turn-taking on a bigger Mac |
@@ -53,6 +56,19 @@ defeats the co-versioning, and the installer carries such a variable over from
 the installed agent. `GET /status` shows the path each engine resolved to
 under `config` (`engine_bin`, `stt_bin`, `voxcpm2_bin`, `notes_bin`,
 `diar_bin`).
+
+Before OxSay spawns its own notes model, it looks for a model server that is
+already running on this Mac and uses it: an oMLX owned by the same user, whose
+executable path names oMLX and that listens on a loopback port, and whose
+`settings.json` port is one of its listening ports. The call names the first
+**loaded** model — asking the server for a model it has not loaded would evict
+the user's — or its `default_model` with nothing loaded; the find is cached for
+30 s and a failed call discovers again. `OX_SAY_NOTES_URL` pins one server
+explicitly instead (with `OX_SAY_NOTES_MODEL_ID` and the optional
+`OX_SAY_NOTES_KEY_FILE`). `/status` reports `notes.engine` as `external` with
+the model id while a notes call runs on such a server. With neither, the
+daemon spawns its own child as before — never beside a model that is already
+loaded.
 
 ## Floating panels
 

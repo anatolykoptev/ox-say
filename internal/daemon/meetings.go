@@ -407,6 +407,12 @@ type llmChat struct{ d *Daemon }
 func (llmChat) SelfTimed() {}
 
 func (c llmChat) Complete(ctx context.Context, r meeting.Request) (string, error) {
+	// A notes model server already running on this Mac takes the call — the pinned OX_SAY_NOTES_URL, or a
+	// discovered oMLX — and no child is spawned beside it: a second model would not fit the memory, and the
+	// child must not fail on a port the user's server holds (notesdiscover.go).
+	if ext := c.d.notesExternalServer(); ext != nil {
+		return c.completeExternal(ctx, r, ext)
+	}
 	if c.d.LLMSup == nil {
 		return "", errors.New("the notes engine is not configured")
 	}
@@ -1338,7 +1344,12 @@ func (d *Daemon) notesStatus() notesStatus {
 		return out
 	}
 	out.Available, out.State = true, engine.StateStopped
-	if d.LLMSup != nil {
+	if ext := d.notesExternalServer(); ext != nil {
+		// Notes run on a server that is already up (pinned or discovered): /status names that server's model and
+		// calls the engine external. The child's own state — a start failure, a taken port — says nothing about
+		// notes that need no child, so it is not reported beside it.
+		out.Engine, out.Model = notesEngineExternal, ext.Model
+	} else if d.LLMSup != nil {
 		st := d.LLMSup.Status()
 		out.State, out.LastErr = st.State, st.LastErr
 		if st.State == engine.StateFailed {

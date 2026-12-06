@@ -85,6 +85,10 @@ OxSay records a call, writes the transcript, tells the other people's voices apa
 The notes model is downloaded the first time you ask for notes. Until then a meeting shows its transcript only.
 Which model you get depends on memory ([Requirements](#requirements)). More: [docs/meetings.md](docs/meetings.md).
 
+A model server that is already running on your Mac serves the notes instead: OxSay finds a running oMLX
+automatically and uses the model it has loaded rather than spawning a second one, and `OX_SAY_NOTES_URL` pins one
+server explicitly (see [Configuration](docs/configuration.md)).
+
 ### Transcribe
 
 Drop an audio or video file on the **Transcribe** page, or pick one. WAV, MP3, M4A, AIFF, FLAC, MP4, MOV and

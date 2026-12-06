@@ -229,6 +229,12 @@ func newTestDaemonSTT(t *testing.T, dir string, editCfg func(*config.Config), tu
 // newTestDaemonVox is newTestDaemonSTT plus tuneVox for the voxcpm2 child.
 func newTestDaemonVox(t *testing.T, dir string, editCfg func(*config.Config), tune, tuneSTT, tuneVox func(*engine.Config)) *Daemon {
 	t.Helper()
+	// A test never discovers a model server running on the test machine: the notes tests exercise the daemon's
+	// own child (or inject their own lister — notesdiscover_test.go). Registered first, so it is restored last,
+	// after the daemon's goroutines are gone.
+	oldList := notesDiscoverList
+	notesDiscoverList = func() ([]notesDiscoverProc, error) { return nil, nil }
+	t.Cleanup(func() { notesDiscoverList = oldList })
 	cfg := testCfg(t, dir)
 	if editCfg != nil {
 		editCfg(cfg)
