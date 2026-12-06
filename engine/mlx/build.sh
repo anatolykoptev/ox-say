@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build the notes MLX pack: oMLX 0.8.4 plus engine/mlx/patches, in a python-build-standalone CPython, arm64-only, for one variant.
+# Build the notes MLX pack: oMLX 0.8.5 plus engine/mlx/patches (empty for now), in a
+# python-build-standalone CPython, arm64-only, for one variant.
 #   OX_MLX_WHEELS=<dir> engine/mlx/build.sh <work-dir> <out-dir> <macos15|macos26>
 #     -> <out-dir>/notes-mlx-<variant>.tar.gz
 #

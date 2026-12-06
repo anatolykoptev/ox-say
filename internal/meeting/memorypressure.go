@@ -36,10 +36,10 @@ func (e *MemoryPressureError) Error() string {
 func (e *MemoryPressureError) Is(target error) bool { return target == ErrMemoryPressure }
 func (e *MemoryPressureError) Unwrap() error        { return e.Status }
 
-// memoryMarkers are the wordings oMLX v0.8.4 puts in a memory refusal's error fields (matched case-insensitively
-// in memoryText): "memory guard" (omlx/server.py:1169 and :1171), "dynamic memory ceiling"
-// (omlx/exceptions.py:533-536), "memory pressure" (omlx/server.py:1752-1758) and the omlx_code
-// "prefill_memory_exceeded" / "prefill_memory_aborted" (omlx/server.py:1203-1207). llama.cpp sends none of them.
+// memoryMarkers are the wordings oMLX v0.8.5 puts in a memory refusal's error fields (matched case-insensitively
+// in memoryText): "memory guard" (omlx/server.py:1170 and :1172), "dynamic memory ceiling"
+// (omlx/exceptions.py:533-536), "memory pressure" (omlx/server.py:1769-1775) and the omlx_code
+// "prefill_memory_exceeded" / "prefill_memory_aborted" (omlx/server.py:1204-1208). llama.cpp sends none of them.
 // The one place the wording lives.
 var memoryMarkers = []string{"memory guard", "dynamic memory ceiling", "memory pressure", "prefill_memory"}
 
