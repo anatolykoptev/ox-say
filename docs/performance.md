@@ -188,7 +188,7 @@ The shipped default is parakeet-ultra q8_0. These rows were measured on v3 q8_0;
 
 ## Meeting notes
 
-Notes on Apple Silicon need macOS 15. The notes model is an MLX build served by oMLX 0.8.4 from an engine pack that
+Notes on Apple Silicon need macOS 15. The notes model is an MLX build served by oMLX 0.8.5 from an engine pack that
 downloads with the model, chosen by the Mac's memory:
 
 | Apple Silicon memory | Automatic notes model | Download |
