@@ -72,18 +72,20 @@ var testLogs sync.Map // *testing.T → *testLogWriter
 // would then delete the new entry mid-test.
 func testLogger(t *testing.T) *slog.Logger {
 	t.Helper()
+	var w *testLogWriter
 	if v, ok := testLogs.Load(t); ok {
-		return slog.New(slog.NewTextHandler(v.(*testLogWriter), nil))
+		w = v.(*testLogWriter)
+	} else {
+		w = &testLogWriter{out: t.Output()}
+		testLogs.Store(t, w)
+		t.Cleanup(func() {
+			w.mu.Lock()
+			w.closed = true
+			w.mu.Unlock()
+			testLogs.Delete(t)
+		})
 	}
-	w := &testLogWriter{out: t.Output()}
-	testLogs.Store(t, w)
-	t.Cleanup(func() {
-		w.mu.Lock()
-		w.closed = true
-		w.mu.Unlock()
-		testLogs.Delete(t)
-	})
-	return slog.New(slog.NewTextHandler(w, nil))
+	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
 // testLogSaw reports whether a daemon log line containing sub reached the

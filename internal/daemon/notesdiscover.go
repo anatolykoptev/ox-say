@@ -119,11 +119,11 @@ func (d *Daemon) notesPinnedExternal() *notesExternal {
 // OX_SAY_NOTES_URL, else a running oMLX discovered on this Mac, else nil — the daemon's own child. A memoised
 // discovery is re-read through /api/status here: the memo covers the process scan, never the model choice, so a
 // model the user evicted inside the window is not named again.
-func (d *Daemon) notesExternalServer() *notesExternal {
+func (d *Daemon) notesExternalServer(ctx context.Context) *notesExternal {
 	if ext := d.notesPinnedExternal(); ext != nil {
 		return ext
 	}
-	ext, justScanned := d.notesDiscoverCached()
+	ext, justScanned := d.notesDiscoverCached(ctx)
 	if ext == nil || justScanned {
 		return ext
 	}
@@ -145,18 +145,23 @@ func (d *Daemon) notesExternalKnown() *notesExternal {
 }
 
 // notesRefreshDiscovered re-reads a memoised server's /api/status and returns a copy naming the model the server
-// serves now. The memo is updated to the same answer. A server whose status no longer names a model is not used on
-// the stale id: its memo is dropped and the caller falls back to the ordinary resolution.
+// serves now. The memo is updated to the same answer. A transport failure or timeout keeps the memoised server —
+// spawning the local child beside a server that is merely busy or briefly unreachable is the worse outcome. The
+// memo is dropped only when the re-read proves the discovery unusable: the key is refused, or a good status names
+// no model at all.
 func (d *Daemon) notesRefreshDiscovered(ext *notesExternal) *notesExternal {
 	key, err := ext.Key()
 	if err != nil {
 		d.notesDiscoverInvalidate(ext)
 		return nil
 	}
-	model, ok := notesLoadedModel(ext.Port, key)
-	if !ok {
-		d.notesDiscoverInvalidate(ext)
-		return nil
+	model, statusErr := notesLoadedModel(ext.Port, key)
+	if statusErr != nil {
+		if notesStatusDropsDiscovery(statusErr) {
+			d.notesDiscoverInvalidate(ext)
+			return nil
+		}
+		return ext
 	}
 	refreshed := *ext
 	refreshed.Model = model
@@ -187,8 +192,9 @@ func (d *Daemon) notesDiscoverInvalidate(ext *notesExternal) {
 // notesDiscoverCached is notesDiscover behind the 30 s memo: the process scan runs at most once per window, a
 // "nothing found" included. The scan is singleflight, and its process-table, settings-file and HTTP I/O run outside
 // notesDisc.mu, so a forget or a status read never parks behind a slow candidate. The bool is true when the answer
-// came from a scan that finished during this call (its /api/status read is already current).
-func (d *Daemon) notesDiscoverCached() (*notesExternal, bool) {
+// came from a scan that finished during this call (its /api/status read is already current). A waiter whose context
+// ends does not take the scan's answer: the call it was for is already gone.
+func (d *Daemon) notesDiscoverCached(ctx context.Context) (*notesExternal, bool) {
 	d.notesDisc.mu.Lock()
 	startGeneration := d.notesDisc.generation
 	for {
@@ -201,27 +207,40 @@ func (d *Daemon) notesDiscoverCached() (*notesExternal, bool) {
 		if d.notesDisc.scanning {
 			done := d.notesDisc.scanDone
 			d.notesDisc.mu.Unlock()
-			<-done
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return nil, false
+			}
 			d.notesDisc.mu.Lock()
 			continue
 		}
-		d.notesDisc.scanning = true
-		done := make(chan struct{})
-		d.notesDisc.scanDone = done
-		d.notesDisc.mu.Unlock()
+		return d.notesDiscoverSingleflightLocked()
+	}
+}
 
-		found := d.notesDiscover()
+// notesDiscoverSingleflightLocked starts the scan with notesDisc.mu held. Its cleanup is a defer, so a panic in
+// the scan can still poison the process but cannot leave every later caller parked behind scanning=true.
+func (d *Daemon) notesDiscoverSingleflightLocked() (*notesExternal, bool) {
+	d.notesDisc.scanning = true
+	done := make(chan struct{})
+	d.notesDisc.scanDone = done
+	d.notesDisc.mu.Unlock()
 
+	defer func() {
 		d.notesDisc.mu.Lock()
-		d.notesDisc.at, d.notesDisc.found = time.Now(), found
-		d.notesDisc.generation++
-		justScanned := d.notesDisc.generation != startGeneration
 		d.notesDisc.scanning = false
 		d.notesDisc.scanDone = nil
 		close(done)
 		d.notesDisc.mu.Unlock()
-		return found, justScanned
-	}
+	}()
+	found := d.notesDiscover()
+
+	d.notesDisc.mu.Lock()
+	d.notesDisc.at, d.notesDisc.found = time.Now(), found
+	d.notesDisc.generation++
+	d.notesDisc.mu.Unlock()
+	return found, true
 }
 
 // notesDiscoverForget drops the memo so the next notes call scans again: a call that failed against a discovered
@@ -271,8 +290,8 @@ func (d *Daemon) notesDiscover() *notesExternal {
 			d.notesDiscoverSkip(p, "settings_port_mismatch")
 			continue
 		}
-		model, ok := notesLoadedModel(set.Port, set.APIKey)
-		if !ok {
+		model, statusErr := notesLoadedModel(set.Port, set.APIKey)
+		if statusErr != nil {
 			d.notesDiscoverSkip(p, "status_without_model")
 			continue
 		}
@@ -286,7 +305,7 @@ func (d *Daemon) notesDiscover() *notesExternal {
 // notesDiscoverSkip logs one line for one skipped candidate. The reason is a fixed token, never settings.json's
 // key or any value derived from it.
 func (d *Daemon) notesDiscoverSkip(p notesDiscoverProc, reason string) {
-	d.log.Info("notes: skipping a running model server candidate", slog.Int("pid", p.PID), slog.String("reason", reason))
+	d.log.Debug("notes: skipping a running model server candidate", slog.Int("pid", p.PID), slog.String("reason", reason))
 }
 
 // notesOwnChildPID is the pid of the daemon's own notes child, from the engine's pidfile ("<pid> <token>
@@ -350,45 +369,62 @@ func notesDiscoverSettingsFile(base string) (notesDiscoverSettings, error) {
 
 // notesLoadedModel asks the server's /api/status which model to use: default_model when it is already loaded —
 // the server's own preference costs no load — else the first LOADED one, because loading another would evict the
-// user's model; with nothing loaded, default_model. ok is false when the server cannot be read or names no model
-// at all: a server without a model cannot serve the notes.
-func notesLoadedModel(port int, apiKey string) (string, bool) {
+// user's model; with nothing loaded, default_model. The error classifies why no answer was usable: transport,
+// HTTP status, undecodable body or a status naming no model at all.
+func notesLoadedModel(port int, apiKey string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), notesDiscoverStatusTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/api/status", port), nil)
 	if err != nil {
-		return "", false
+		return "", err
 	}
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	resp, err := notesExternalHTTP.Do(req)
 	if err != nil {
-		return "", false
+		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return "", false
+		return "", &notesStatusHTTPError{code: resp.StatusCode}
 	}
 	var st struct {
 		Loaded  []json.RawMessage `json:"loaded_models"`
 		Default json.RawMessage   `json:"default_model"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&st); err != nil {
-		return "", false
+		return "", err
 	}
 	loaded := notesModelIDs(st.Loaded)
 	def := notesModelIDs([]json.RawMessage{st.Default})
 	if len(loaded) > 0 {
 		if len(def) > 0 && slices.Contains(loaded, def[0]) {
-			return def[0], true
+			return def[0], nil
 		}
-		return loaded[0], true
+		return loaded[0], nil
 	}
 	if len(def) > 0 {
-		return def[0], true
+		return def[0], nil
 	}
-	return "", false
+	return "", errNotesStatusNoModel
+}
+
+var errNotesStatusNoModel = errors.New("/api/status names no model")
+
+type notesStatusHTTPError struct{ code int }
+
+func (e *notesStatusHTTPError) Error() string { return fmt.Sprintf("/api/status answered %d", e.code) }
+
+// notesStatusDropsDiscovery is whether a re-read error proves the memoised server cannot serve notes: its key is
+// refused, or a good status names no model. Transport errors, timeouts and server errors say nothing about the
+// server's model, so they keep the memo.
+func notesStatusDropsDiscovery(err error) bool {
+	if errors.Is(err, errNotesStatusNoModel) {
+		return true
+	}
+	var statusErr *notesStatusHTTPError
+	return errors.As(err, &statusErr) && (statusErr.code == http.StatusUnauthorized || statusErr.code == http.StatusForbidden)
 }
 
 // notesModelIDs is the model ids in a /api/status list, in order: an entry is a string, or an object naming its id.

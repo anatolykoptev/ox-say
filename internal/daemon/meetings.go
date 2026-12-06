@@ -410,7 +410,7 @@ func (c llmChat) Complete(ctx context.Context, r meeting.Request) (string, error
 	// A notes model server already running on this Mac takes the call — the pinned OX_SAY_NOTES_URL, or a
 	// discovered oMLX — and no child is spawned beside it: a second model would not fit the memory, and the
 	// child must not fail on a port the user's server holds (notesdiscover.go).
-	if ext := c.d.notesExternalServer(); ext != nil {
+	if ext := c.d.notesExternalServer(ctx); ext != nil {
 		return c.completeExternal(ctx, r, ext)
 	}
 	if c.d.LLMSup == nil {
@@ -696,9 +696,13 @@ func (d *Daemon) initMeetings() {
 		Transcribe: func(ctx context.Context, wav string) (*stt.Result, error) {
 			return d.Transcribe(ctx, TranscribeInput{AudioPath: wav})
 		},
-		Chat:       llmChat{d: d},
-		NotesTurn:  d.notesJobTurn,
-		NotesReady: func() string { code, _ := d.notesBlock(); return code },
+		Chat:      llmChat{d: d},
+		NotesTurn: d.notesJobTurn,
+		NotesReady: func() string {
+			code, reason := d.notesBlock()
+			ready, _ := notesReadyBlock(d.notesExternalServer(context.Background()), code, reason)
+			return ready
+		},
 		TranscribeReady: func() string {
 			if _, err := os.Stat(d.Cfg.STTModel); err != nil {
 				return meeting.WaitSTTModel
@@ -1340,8 +1344,9 @@ func (d *Daemon) notesStatus() notesStatus {
 			}
 		}
 	}
-	if blockReason != "" && ext == nil {
-		out.State, out.Reason, out.ReasonCode = stateNotesUnavailable, blockReason, blockCode
+	readyCode, readyReason := notesReadyBlock(ext, blockCode, blockReason)
+	if readyReason != "" {
+		out.State, out.Reason, out.ReasonCode = stateNotesUnavailable, readyReason, readyCode
 		return out
 	}
 	out.Available, out.State = true, engine.StateStopped
