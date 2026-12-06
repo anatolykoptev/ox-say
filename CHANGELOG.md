@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.45](https://github.com/anatolykoptev/ox-say/compare/v0.1.44...v0.1.45) (2026-12-06)
+
+
+### Fixed
+
+* **daemon:** log actionable notes-discovery skips at Info ([#774](https://github.com/anatolykoptev/ox-say/issues/774)) ([89e4d77](https://github.com/anatolykoptev/ox-say/commit/89e4d77ac4038a16be0513882f15009ae2032ae1)), closes [#773](https://github.com/anatolykoptev/ox-say/issues/773)
+* **notes:** discover oMLX's base path without argv ([#776](https://github.com/anatolykoptev/ox-say/issues/776)) ([e45760e](https://github.com/anatolykoptev/ox-say/commit/e45760e6e340ec0698e747f8eb798b7b461dfa26))
+
 ## [0.1.44](https://github.com/anatolykoptev/ox-say/compare/v0.1.43...v0.1.44) (2026-12-06)
 
 
