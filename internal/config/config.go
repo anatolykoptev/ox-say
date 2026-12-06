@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -196,6 +197,16 @@ type Config struct {
 	NotesModel    string        // OX_SAY_NOTES_MODEL: the notes GGUF the operator pinned, or the built-in default
 	NotesModelEnv bool          // OX_SAY_NOTES_MODEL (or --notes-model) was given: it wins over a saved choice
 	NotesPort     int           // OX_SAY_NOTES_PORT: loopback port the child binds
+	// NotesURL is OX_SAY_NOTES_URL: the base URL of a notes model server already running on this Mac (an oMLX, say).
+	// Set, notes calls go to that server and no child is spawned beside it; loopback hosts only. Empty leaves the
+	// daemon to spawn its own child (or find a running one — see notesdiscover.go).
+	NotesURL string
+	// NotesModelID is OX_SAY_NOTES_MODEL_ID: the model id NotesURL serves. Required with NotesURL — the daemon never
+	// asks a pinned server for a model of its own choosing. ""
+	NotesModelID string
+	// NotesKeyFile is OX_SAY_NOTES_KEY_FILE: a file holding NotesURL's bearer, read per call. Optional: a server
+	// without auth needs none.
+	NotesKeyFile string
 	NotesIdleStop time.Duration // OX_SAY_NOTES_IDLE_STOP_SECS
 	DiarBin       string        // OX_SAY_DIAR_BIN: path to ox-diar (speaker diarization)
 	CleanBin      string        // OX_SAY_CLEAN_BIN: path to ox-clean (voice cleanup)
@@ -278,6 +289,9 @@ var flagNames = map[string]string{
 	"notes-bin":         "OX_SAY_NOTES_BIN",
 	"notes-model":       "OX_SAY_NOTES_MODEL",
 	"notes-port":        "OX_SAY_NOTES_PORT",
+	"notes-url":         "OX_SAY_NOTES_URL",
+	"notes-model-id":    "OX_SAY_NOTES_MODEL_ID",
+	"notes-key-file":    "OX_SAY_NOTES_KEY_FILE",
 	"models-from":       "OX_SAY_MODELS_FROM",
 	"notes-idle-stop":   "OX_SAY_NOTES_IDLE_STOP_SECS",
 	"diar-bin":          "OX_SAY_DIAR_BIN",
@@ -618,6 +632,11 @@ func loadNotes(c *Config, get func(string) string, engineDir string) error {
 		// must not lose the daemon to a feature behind a flag (#243).
 		c.NotesPortBlocked = true
 	}
+	if c.NotesURL = get("OX_SAY_NOTES_URL"); c.NotesURL != "" {
+		if err := notesURL(c, get); err != nil {
+			return err
+		}
+	}
 	idle, err := intVar(get("OX_SAY_NOTES_IDLE_STOP_SECS"), DefaultNotesIdleStop)
 	if err != nil {
 		return fmt.Errorf("config: OX_SAY_NOTES_IDLE_STOP_SECS: %w", err)
@@ -626,6 +645,28 @@ func loadNotes(c *Config, get func(string) string, engineDir string) error {
 		return fmt.Errorf("config: OX_SAY_NOTES_IDLE_STOP_SECS %d: want >= 1", idle)
 	}
 	c.NotesIdleStop = time.Duration(idle) * time.Second
+	return nil
+}
+
+// notesURL reads OX_SAY_NOTES_URL and the keys that come with it: a pinned notes server is a loopback base URL (the
+// API carries its bearer and never leaves the Mac), with the model id it serves — required, the daemon never asks a
+// pinned server for a model of its own choosing — and an optional key file. The URL is stored without its trailing
+// slash: callers append /v1 themselves.
+func notesURL(c *Config, get func(string) string) error {
+	u, err := url.Parse(c.NotesURL)
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return fmt.Errorf("config: OX_SAY_NOTES_URL %q: want an http(s) loopback URL like http://127.0.0.1:8098", c.NotesURL)
+	}
+	switch u.Hostname() {
+	case "127.0.0.1", "::1", "localhost":
+	default:
+		return fmt.Errorf("config: OX_SAY_NOTES_URL %q: only loopback hosts (127.0.0.1, ::1, localhost) are allowed", c.NotesURL)
+	}
+	if c.NotesModelID = get("OX_SAY_NOTES_MODEL_ID"); c.NotesModelID == "" {
+		return fmt.Errorf("config: OX_SAY_NOTES_URL needs OX_SAY_NOTES_MODEL_ID, the model the server serves")
+	}
+	c.NotesKeyFile = get("OX_SAY_NOTES_KEY_FILE")
+	c.NotesURL = strings.TrimSuffix(c.NotesURL, "/")
 	return nil
 }
 
