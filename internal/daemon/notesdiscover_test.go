@@ -1140,3 +1140,49 @@ func TestNotesDiscoverPortGateWithoutArgv(t *testing.T) {
 		t.Fatalf("a mismatched settings port was discovered without argv: %+v", ext)
 	}
 }
+
+// The open files name more than one base: a process can keep files open under several bases, and the first one
+// whose settings.json names a port this process does not listen on is another server's (or stale) file — the
+// scan must try EVERY candidate base and take the first whose port matches, not skip the candidate whole.
+// The ~/.omlx default can never leak in: HOME is a fresh temp dir.
+// Mutation: notesBaseCandidates, keep only its first element -> RED on the first row.
+func TestNotesDiscoverTriesEveryOpenFileBase(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv := newNotesFakeServer(t, `{"loaded_models":["qwen-loaded"],"default_model":"qwen-default"}`, "")
+	base := func(dir, name string) string { return filepath.Join(dir, name) }
+	for _, tc := range []struct {
+		name  string
+		portB int // the second base's settings port; srv.port(t) matches, 1 never does
+		want  bool
+	}{
+		{"the second base's port matches", srv.port(t), true},
+		{"no base's port matches", 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			baseA, baseB := base(dir, "base-a"), base(dir, "base-b")
+			writeNotesSettings(t, baseA, 1, "test-key") // port 1: nothing this process listens on
+			writeNotesSettings(t, baseB, tc.portB, "test-key")
+			for _, b := range []string{baseA, baseB} {
+				if err := os.MkdirAll(filepath.Join(b, "logs"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d := newTestDaemonSTT(t, dir, nil, nil, nil)
+			notesDiscoverList = func() ([]notesDiscoverProc, error) {
+				return []notesDiscoverProc{{PID: 4242, Exe: "/Applications/oMLX.app/Contents/MacOS/oMLX",
+					Argv:      []string{"omlx-server"},
+					OpenFiles: []string{baseA + "/logs/server.log", baseB + "/logs/server.log"},
+					Ports:     []int{srv.port(t)}}}, nil
+			}
+			ext := d.notesExternalServer(context.Background())
+			if tc.want {
+				if ext == nil || ext.Model != "qwen-loaded" {
+					t.Fatalf("discovered = %+v, want qwen-loaded: baseB (%s) names the matching port", ext, baseB)
+				}
+			} else if ext != nil {
+				t.Fatalf("a candidate whose every base mismatches was discovered: %+v", ext)
+			}
+		})
+	}
+}
