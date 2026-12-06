@@ -1,5 +1,50 @@
 # Changelog
 
+## [0.1.44](https://github.com/anatolykoptev/ox-say/compare/v0.1.43...v0.1.44) (2026-12-06)
+
+
+### Added
+
+* **meetings:** live_captions null clears the choice back to the Mac default ([#618](https://github.com/anatolykoptev/ox-say/issues/618) item 2) ([#752](https://github.com/anatolykoptev/ox-say/issues/752)) ([c51a9ce](https://github.com/anatolykoptev/ox-say/commit/c51a9ce697f20c79a9d0a8719d2b78c755345b76))
+* **notes:** use an already running oMLX instead of starting a second one ([#771](https://github.com/anatolykoptev/ox-say/issues/771)) ([34100a8](https://github.com/anatolykoptev/ox-say/commit/34100a892c01f8766855795718fc4d5d80e26087))
+
+
+### Fixed
+
+* **daemon:** a cut LLM stream ends with a stream_cut error, not a silent EOF ([#663](https://github.com/anatolykoptev/ox-say/issues/663)) ([#747](https://github.com/anatolykoptev/ox-say/issues/747)) ([7e1653f](https://github.com/anatolykoptev/ox-say/commit/7e1653fb8305a611e9ccab04974aa83507199543))
+* **daemon:** a cut SSE stream drops its partial event and its terminal write has a fresh deadline ([#750](https://github.com/anatolykoptev/ox-say/issues/750)) ([#762](https://github.com/anatolykoptev/ox-say/issues/762)) ([8bbca3d](https://github.com/anatolykoptev/ox-say/commit/8bbca3db2cadead31353e5ae373cbb384d898208))
+* **daemon:** a memory wait does not hide a failed notes engine in /status ([#683](https://github.com/anatolykoptev/ox-say/issues/683) item 3) ([#757](https://github.com/anatolykoptev/ox-say/issues/757)) ([1a1b19b](https://github.com/anatolykoptev/ox-say/commit/1a1b19b7d2f2f1cc0e0c6f090b5dee3f464e4714))
+* **daemon:** an oversize llm endpoint body answers 413, not 400 ([#663](https://github.com/anatolykoptev/ox-say/issues/663)) ([#755](https://github.com/anatolykoptev/ox-say/issues/755)) ([fbabb5c](https://github.com/anatolykoptev/ox-say/commit/fbabb5c2b38641c0067c9009d9f9598b6a3de85a))
+* **daemon:** meeting_live tells an unreadable meeting from a missing one ([#729](https://github.com/anatolykoptev/ox-say/issues/729)) ([f03588a](https://github.com/anatolykoptev/ox-say/commit/f03588aeba4985c48a9ff47451322ec7398c168d))
+* **daemon:** the boost rebuild loads the dictionary under vetMu too ([#749](https://github.com/anatolykoptev/ox-say/issues/749)) ([#759](https://github.com/anatolykoptev/ox-say/issues/759)) ([a10e320](https://github.com/anatolykoptev/ox-say/commit/a10e32046d1c21a70c36a607a448f00a9cf6c7ee))
+* **glossary:** "им" is a word, not an abbreviation, for sentence cuts ([#661](https://github.com/anatolykoptev/ox-say/issues/661)) ([#740](https://github.com/anatolykoptev/ox-say/issues/740)) ([a988e66](https://github.com/anatolykoptev/ox-say/commit/a988e66bd294c3f92d23bf8c717ec2cfa0cae7ec))
+* **glossary:** a NUL is not a character the boost wire format carries ([#598](https://github.com/anatolykoptev/ox-say/issues/598) item 2) ([#751](https://github.com/anatolykoptev/ox-say/issues/751)) ([e0b3253](https://github.com/anatolykoptev/ox-say/commit/e0b32537eb3fdb159b5e182d97dc9ea87fe18e15))
+* **glossary:** reject [@spoken-only](https://github.com/spoken-only) as a heard or meant form ([#726](https://github.com/anatolykoptev/ox-say/issues/726)) ([20f72e7](https://github.com/anatolykoptev/ox-say/commit/20f72e7c30dc5d290772bfc3ad45d7df539013f8))
+* **glossary:** validate a filing before vetting, and load the dictionary once ([#600](https://github.com/anatolykoptev/ox-say/issues/600)) ([#748](https://github.com/anatolykoptev/ox-say/issues/748)) ([a42947e](https://github.com/anatolykoptev/ox-say/commit/a42947e4cb082ab1ffc7f89a2131f45b65024853))
+* **mcp:** glossary_add texts admit that a vetted spelling can activate at once ([#638](https://github.com/anatolykoptev/ox-say/issues/638)) ([#744](https://github.com/anatolykoptev/ox-say/issues/744)) ([bd2f89c](https://github.com/anatolykoptev/ox-say/commit/bd2f89ce73031026e71b4363f4596045ad68dfb6))
+* **meeting:** a 507 that can never clear is not waited out ([#683](https://github.com/anatolykoptev/ox-say/issues/683) item 1) ([#758](https://github.com/anatolykoptev/ox-say/issues/758)) ([a54dc34](https://github.com/anatolykoptev/ox-say/commit/a54dc3460ccc3623263d5748efbe441debb937b4))
+* **meeting:** a cut-off glean answer is reported as cut_off, and the keep bound has one name ([#719](https://github.com/anatolykoptev/ox-say/issues/719) items 1-2) ([#765](https://github.com/anatolykoptev/ox-say/issues/765)) ([1614a4c](https://github.com/anatolykoptev/ox-say/commit/1614a4c9e16ffd25f412866a60815858ed9cc8a0))
+* **meeting:** a memory refusal that arrives under HTTP 200 is waited out ([#683](https://github.com/anatolykoptev/ox-say/issues/683) item 2) ([#756](https://github.com/anatolykoptev/ox-say/issues/756)) ([94e7b5f](https://github.com/anatolykoptev/ox-say/commit/94e7b5ffd5179d0efbc2f3a0bd3d5667a00ed353))
+* **meeting:** a stage run that does not use the echo canceller removes its stale published pair ([#633](https://github.com/anatolykoptev/ox-say/issues/633) item 1) ([#754](https://github.com/anatolykoptev/ox-say/issues/754)) ([426d16d](https://github.com/anatolykoptev/ox-say/commit/426d16de28547854554b9b4c6c86feb6ad75f1af))
+* **meetings:** a short backchannel reply next to an echo run is not a garbled echo ([#627](https://github.com/anatolykoptev/ox-say/issues/627)) ([#745](https://github.com/anatolykoptev/ox-say/issues/745)) ([b69879d](https://github.com/anatolykoptev/ox-say/commit/b69879d554934ba0f2d5f1de082cd26c52d094b7))
+* **notes:** a cancelled install does not publish a fresh pack ([#706](https://github.com/anatolykoptev/ox-say/issues/706) item 3) ([#739](https://github.com/anatolykoptev/ox-say/issues/739)) ([e232a25](https://github.com/anatolykoptev/ox-say/commit/e232a2574b6884304a96af2edb2a645df8f8fb5a))
+* **notes:** a dedup answer cut off after the key reports cut_off ([#719](https://github.com/anatolykoptev/ox-say/issues/719)) ([#733](https://github.com/anatolykoptev/ox-say/issues/733)) ([269da52](https://github.com/anatolykoptev/ox-say/commit/269da5233ebe8b24e5bd99fe2fd888f1ccf52732))
+* **notes:** a missing engine pack is repaired before the tier climb ([#735](https://github.com/anatolykoptev/ox-say/issues/735)) ([#737](https://github.com/anatolykoptev/ox-say/issues/737)) ([296b46a](https://github.com/anatolykoptev/ox-say/commit/296b46a2cda20ee273e4e66b7485fe6cedc65b44))
+* **notes:** an id-less automatic install climbs back to the preferred tier ([#722](https://github.com/anatolykoptev/ox-say/issues/722)) ([#734](https://github.com/anatolykoptev/ox-say/issues/734)) ([c8193d9](https://github.com/anatolykoptev/ox-say/commit/c8193d9ab42d5fd2d892a15b79373e95d3177773))
+* **notes:** classify a cut-off dedup object as cut_off; one keep-index minimum ([#728](https://github.com/anatolykoptev/ox-say/issues/728)) ([0ba46a8](https://github.com/anatolykoptev/ox-say/commit/0ba46a8b6581ffd8a08552c5f01a116ca85d017b))
+* **notes:** log a diarization that skipped the slot split or fell back to CPU ([#686](https://github.com/anatolykoptev/ox-say/issues/686) item 1) ([#763](https://github.com/anatolykoptev/ox-say/issues/763)) ([0da3d4d](https://github.com/anatolykoptev/ox-say/commit/0da3d4d41ce0773ad14f1d8b1143b78f0144cc70))
+
+
+### Performance
+
+* **glossary:** applySegments joins whitespace runs once, not by repeated concatenation ([#653](https://github.com/anatolykoptev/ox-say/issues/653)) ([#743](https://github.com/anatolykoptev/ox-say/issues/743)) ([1adc55f](https://github.com/anatolykoptev/ox-say/commit/1adc55fb7abd2b1372cae84ae42b9755ec3c734d))
+
+
+### Documentation
+
+* **http-api:** a word the dictionary does not know counts as vetted ([#731](https://github.com/anatolykoptev/ox-say/issues/731)) ([a33e312](https://github.com/anatolykoptev/ox-say/commit/a33e31210780c6dd08706822dde3e704d0b10475))
+* **http-api:** document JSON body requirement and per-tier default for notes-model install ([#725](https://github.com/anatolykoptev/ox-say/issues/725)) ([0be4395](https://github.com/anatolykoptev/ox-say/commit/0be43953e3acdf3829f455b2b9ac97b3057ab8c3))
+
 ## [0.1.43](https://github.com/anatolykoptev/ox-say/compare/v0.1.42...v0.1.43) (2026-12-02)
 
 
