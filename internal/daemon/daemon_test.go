@@ -107,6 +107,25 @@ func testLogSaw(t *testing.T, sub string) bool {
 	return false
 }
 
+// testLogSawLevel reports whether a captured daemon log line carrying reason=<reason> was logged at the given
+// level (the lines are slog.TextHandler output: "... level=INFO msg=... reason=...").
+func testLogSawLevel(t *testing.T, reason, level string) bool {
+	t.Helper()
+	v, ok := testLogs.Load(t)
+	if !ok {
+		t.Fatal("testLogSawLevel: this test built no daemon logger")
+	}
+	w := v.(*testLogWriter)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, l := range w.lines {
+		if strings.Contains(l, "reason="+reason) && strings.Contains(l, "level="+level) {
+			return true
+		}
+	}
+	return false
+}
+
 // boundFiles holds the loopback sockets bound by boundLoopback, keyed by
 // port and kept open for the test's whole run: the kernel cannot hand a
 // held port to a parallel test, which is the pick-then-bind window that

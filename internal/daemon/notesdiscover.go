@@ -306,9 +306,16 @@ func (d *Daemon) notesDiscover() *notesExternal {
 }
 
 // notesDiscoverSkip logs one line for one skipped candidate. The reason is a fixed token, never settings.json's
-// key or any value derived from it.
+// key or any value derived from it. Only own_child is routine (the daemon's own notes child, skipped by design):
+// it logs at Debug. Every other reason is actionable — a 401 from a server started with --api-key, a stale or
+// foreign settings.json — and production runs at Info, so those log at Info (#773).
 func (d *Daemon) notesDiscoverSkip(p notesDiscoverProc, reason string) {
-	d.log.Debug("notes: skipping a running model server candidate", slog.Int("pid", p.PID), slog.String("reason", reason))
+	level := slog.LevelInfo
+	if reason == "own_child" {
+		level = slog.LevelDebug
+	}
+	d.log.Log(context.Background(), level, "notes: skipping a running model server candidate",
+		slog.Int("pid", p.PID), slog.String("reason", reason))
 }
 
 // notesOwnChildPID is the pid of the daemon's own notes child, from the engine's pidfile ("<pid> <token>
