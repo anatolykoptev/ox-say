@@ -310,27 +310,27 @@ type NotesMLXPack struct {
 	MinMinor int
 }
 
-// NotesMLXPacks pins the notes-mlx-omlx-0.8.4-r2 release (oMLX 0.8.4 with
-// engine/mlx/patches). A bump is a new release tag and a new pin here; the
-// values are the release's SHA256SUMS and asset sizes.
+// NotesMLXPacks pins the notes-mlx-omlx-0.8.5-r1 release (oMLX 0.8.5; the patches directory is empty).
+// A bump is a new release tag and a new pin here; the values are the release's SHA256SUMS and asset
+// sizes.
 var NotesMLXPacks = []NotesMLXPack{
 	{
 		Variant:  "macos15",
-		URL:      "https://github.com/anatolykoptev/ox-say/releases/download/notes-mlx-omlx-0.8.4-r2/notes-mlx-macos15.tar.gz",
-		Bytes:    372546663,
-		SHA256:   "76ac980bb43550ec1629fab6ca933d698a197914a7ccbae354eb862fd54def87",
+		URL:      "https://github.com/anatolykoptev/ox-say/releases/download/notes-mlx-omlx-0.8.5-r1/notes-mlx-macos15.tar.gz",
+		Bytes:    377573283,
+		SHA256:   "15ad3315987f86c2fb73cfa9482050d86d7443e47df02fe4c99f7f1a1685d7ab",
 		MinMacOS: 15,
-		// 31697 tar entries; the regular files' sizes summed over the published asset (python tarfile, r2 release).
-		UnpackedBytes: 1176351152,
+		// 32218 tar entries; the regular files' sizes summed over the published asset (python tarfile, r1 release).
+		UnpackedBytes: 1192148206,
 	},
 	{
 		Variant:  "macos26",
-		URL:      "https://github.com/anatolykoptev/ox-say/releases/download/notes-mlx-omlx-0.8.4-r2/notes-mlx-macos26.tar.gz",
-		Bytes:    407072891,
-		SHA256:   "8464f3784e4216b1275bd86c1c815b98421c7acfdd6044061cc57b9bd14e4ecb",
+		URL:      "https://github.com/anatolykoptev/ox-say/releases/download/notes-mlx-omlx-0.8.5-r1/notes-mlx-macos26.tar.gz",
+		Bytes:    412106276,
+		SHA256:   "677acd94fea9f851bc8047b33acb7822a8c3bd8fcd083cdf49dbe464009e704c",
 		MinMacOS: 26,
-		// 31697 tar entries; the regular files' sizes summed over the published asset (python tarfile, r2 release).
-		UnpackedBytes: 1248066474,
+		// 32218 tar entries; the regular files' sizes summed over the published asset (python tarfile, r1 release).
+		UnpackedBytes: 1263863529,
 		MinMinor:      2, // the macosx_26_0 mlx wheels carry minos 26.2 (libmlx.dylib, mlx/core.so)
 	},
 }
