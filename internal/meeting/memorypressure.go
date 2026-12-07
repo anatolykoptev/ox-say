@@ -55,25 +55,31 @@ func neverClears(detail string) bool {
 	return m != nil && !strings.Contains(m[1], "dynamic")
 }
 
-// refusalMessage is the server's whole 507 message before any clipping: the error fields errorDetail builds its
-// Detail from, else the top-level "detail" of a non-API answer. The never-clears decision reads this, never the
-// capped Detail: a long model id can push the sentence past maxDetail (#761).
-func refusalMessage(data []byte) string {
+// serverMessage is the server's whole message from its error fields, before any clipping: trim(type) + " " +
+// fields(message) of {"error":{"type":..,"message":..}}; any other shape gives "". The one place the formula
+// lives: errorDetail clips it, refusalMessage adds the top-level detail fallback (#782).
+func serverMessage(data []byte) string {
 	var b struct {
 		Error struct {
 			Type    string `json:"type"`
 			Message string `json:"message"`
 		} `json:"error"`
-		Detail string `json:"detail"`
 	}
 	if json.Unmarshal(data, &b) != nil {
 		return ""
 	}
-	msg := strings.TrimSpace(strings.TrimSpace(b.Error.Type) + " " + strings.Join(strings.Fields(b.Error.Message), " "))
-	if msg != "" {
+	return strings.TrimSpace(strings.TrimSpace(b.Error.Type) + " " + strings.Join(strings.Fields(b.Error.Message), " "))
+}
+
+// refusalMessage is the server's whole 507 message before any clipping, whatever shape its error has: the error
+// fields serverMessage builds, else the top-level "detail" of a non-API answer (a string error, or no error at
+// all, must not hide the sentence, #782). The never-clears decision reads this, never the capped Detail: a long
+// model id can push the sentence past maxDetail (#761).
+func refusalMessage(data []byte) string {
+	if msg := serverMessage(data); msg != "" {
 		return msg
 	}
-	return strings.Join(strings.Fields(b.Detail), " ")
+	return detailField(data)
 }
 
 // classifyStatus turns a non-200 answer into the error Complete returns: a *MemoryPressureError for HTTP 507
