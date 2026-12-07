@@ -280,10 +280,11 @@ func (d *Daemon) notesDiscover() *notesExternal {
 		}
 		// Every candidate base the process attests, not just the first: a base whose settings name a port this
 		// process does not listen on is another server's (or stale) file, and a later open-file base may be the
-		// one this process serves. The skip reason logged when none wins is the FIRST candidate's, as before.
-		set, ok := notesBaseServingPort(p, notesBaseCandidates(p))
+		// one this process serves. The skip reason logged when none wins is the FIRST candidate's, read in the
+		// same pass that tried the bases (#778).
+		set, skip, ok := notesBaseServingPort(p, notesBaseCandidates(p))
 		if !ok {
-			d.notesDiscoverSkip(p, notesFirstSkipReason(notesBaseCandidates(p)))
+			d.notesDiscoverSkip(p, skip)
 			continue
 		}
 		model, statusErr := notesLoadedModel(set.Port, set.APIKey)
@@ -329,18 +330,6 @@ func (d *Daemon) notesOwnChildPID() int {
 	return pid
 }
 
-// notesResolveBase is the oMLX base path a candidate runs with, in order: the --base-path value in its argv;
-// else OMLX_BASE_PATH in the environment the kernel left in its KERN_PROCARGS2 blob (oMLX reads that variable);
-// else the base its open files name (oMLX keeps <base>/logs/… and its settings open); else ~/.omlx, oMLX's own
-// default. oMLX rewrites its process title to "omlx-server", so the argv and the environment are what the
-// kernel still holds of a start, and the open files are what the running process itself attests.
-func notesResolveBase(p notesDiscoverProc) string {
-	if bases := notesBaseCandidates(p); len(bases) > 0 {
-		return bases[0]
-	}
-	return ""
-}
-
 // notesBaseCandidates is every oMLX base path a candidate runs with, in order: the --base-path value in its
 // argv, then OMLX_BASE_PATH in the environment the kernel left in its KERN_PROCARGS2 blob (oMLX reads that
 // variable), then every base its open files name (oMLX keeps <base>/logs/… and its settings open), and only
@@ -364,41 +353,37 @@ func notesBaseCandidates(p notesDiscoverProc) []string {
 	return out
 }
 
-// notesBaseServingPort reads each candidate base's settings.json and returns the first whose port is >= 1 and
-// is one of the process's listening ports — the base the process serves. ok is false when no candidate wins;
-// the caller logs the first candidate's skip reason then (notesFirstSkipReason).
-func notesBaseServingPort(p notesDiscoverProc, bases []string) (set notesDiscoverSettings, ok bool) {
-	for _, base := range bases {
-		set, err := notesDiscoverReadSettings(base)
-		if err != nil || set.Port < 1 || !slices.Contains(p.Ports, set.Port) {
-			continue
-		}
-		return set, true
-	}
-	return notesDiscoverSettings{}, false
-}
-
-// notesFirstSkipReason is why the FIRST candidate base was skipped, the reason notesDiscover logs when no
-// candidate serves: settings_unreadable, settings_port_missing or settings_port_mismatch, exactly as the
-// single-base lookup logged it. With no candidates at all, the empty base made the settings read fail today.
-func notesFirstSkipReason(bases []string) string {
+// notesBaseServingPort reads each candidate base's settings.json once per base and returns the first whose port
+// is >= 1 and is one of the process's listening ports — the base the process serves. ok is false when no
+// candidate wins, and skip is then why the FIRST candidate's read failed — settings_unreadable, or
+// settings_port_missing when its port is < 1, or settings_port_mismatch otherwise — or settings_unreadable
+// when there are no candidates, so the logged reason is always about the same pass that decided the outcome.
+func notesBaseServingPort(p notesDiscoverProc, bases []string) (set notesDiscoverSettings, skip string, ok bool) {
 	if len(bases) == 0 {
-		return "settings_unreadable"
+		return notesDiscoverSettings{}, "settings_unreadable", false
 	}
-	set, err := notesDiscoverReadSettings(bases[0])
-	switch {
-	case err != nil:
-		return "settings_unreadable"
-	case set.Port < 1:
-		return "settings_port_missing"
-	default:
-		return "settings_port_mismatch"
+	for i, base := range bases {
+		set, err := notesDiscoverReadSettings(base)
+		if i == 0 {
+			switch {
+			case err != nil:
+				skip = "settings_unreadable"
+			case set.Port < 1:
+				skip = "settings_port_missing"
+			default:
+				skip = "settings_port_mismatch"
+			}
+		}
+		if err == nil && set.Port >= 1 && slices.Contains(p.Ports, set.Port) {
+			return set, "", true
+		}
 	}
+	return notesDiscoverSettings{}, skip, false
 }
 
 // notesBaseFromArgv is the oMLX base path a process runs with: the value after --base-path in its argv, else
 // ~/.omlx, oMLX's own default. oMLX rewrites its process title to "omlx-server", and the kernel keeps no argv
-// for a rewritten title — notesResolveBase is what asks the environment and the open files in between.
+// for a rewritten title — notesBaseCandidates is what asks the environment and the open files in between.
 func notesBaseFromArgv(argv []string) string {
 	if base := notesBaseFromArgvFlag(argv); base != "" {
 		return base
@@ -458,15 +443,6 @@ func notesBasesFromOpenFiles(paths []string) []string {
 		}
 	}
 	return out
-}
-
-// notesBaseFromOpenFiles is the first base the process's open files name, or "" when none does (see
-// notesBasesFromOpenFiles).
-func notesBaseFromOpenFiles(paths []string) string {
-	if bases := notesBasesFromOpenFiles(paths); len(bases) > 0 {
-		return bases[0]
-	}
-	return ""
 }
 
 // notesBaseOfOpenFile maps one open file path to the oMLX base it sits in: the files oMLX keeps directly under

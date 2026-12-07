@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -997,10 +998,11 @@ func TestNotesBaseFromEnv(t *testing.T) {
 	}
 }
 
-// The base the open files name: the first open path under a base in a known oMLX file (<base>/settings.json,
-// <base>/usage.sqlite3, <base>/logs/…) whose settings.json exists. The app bundle, the python runtime and a
-// stdout log in /tmp name no base; a base without settings.json is not readable and the scan moves on.
-// Mutation: notesBaseFromOpenFiles, always return "" -> RED on every non-empty row.
+// The bases the open files name: every open path under a base in a known oMLX file (<base>/settings.json,
+// <base>/usage.sqlite3, <base>/logs/…) whose settings.json exists, in order and deduplicated. The app bundle,
+// the python runtime and a stdout log in /tmp name no base; a base without settings.json is not readable and
+// the scan moves on.
+// Mutation: notesBasesFromOpenFiles, always return nil -> RED on every non-empty row.
 func TestNotesBaseFromOpenFiles(t *testing.T) {
 	dir := t.TempDir()
 	base := filepath.Join(dir, "omlx-home")
@@ -1017,27 +1019,27 @@ func TestNotesBaseFromOpenFiles(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		files []string
-		want  string
+		want  []string
 	}{
-		{"logs name the base", []string{"/Applications/oMLX.app/x.metallib", base + "/logs/server.log"}, base},
-		{"settings.json names its directory", []string{base + "/settings.json"}, base},
-		{"usage.sqlite3 names its directory", []string{base + "/usage.sqlite3"}, base},
-		{"the first base with settings.json wins", []string{other + "/logs/crash.log", base + "/logs/server.log"}, base},
-		{"no known file, no base", []string{"/tmp/omlx-8098.log", "/Applications/oMLX.app/Contents/MacOS/oMLX"}, ""},
-		{"a base without settings.json names nothing", []string{other + "/logs/server.log"}, ""},
+		{"logs name the base", []string{"/Applications/oMLX.app/x.metallib", base + "/logs/server.log"}, []string{base}},
+		{"settings.json names its directory", []string{base + "/settings.json"}, []string{base}},
+		{"usage.sqlite3 names its directory", []string{base + "/usage.sqlite3"}, []string{base}},
+		{"the first base with settings.json wins", []string{other + "/logs/crash.log", base + "/logs/server.log"}, []string{base}},
+		{"no known file, no base", []string{"/tmp/omlx-8098.log", "/Applications/oMLX.app/Contents/MacOS/oMLX"}, nil},
+		{"a base without settings.json names nothing", []string{other + "/logs/server.log"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := notesBaseFromOpenFiles(tc.files); got != tc.want {
-				t.Fatalf("notesBaseFromOpenFiles(%v) = %q, want %q", tc.files, got, tc.want)
+			if got := notesBasesFromOpenFiles(tc.files); !slices.Equal(got, tc.want) {
+				t.Fatalf("notesBasesFromOpenFiles(%v) = %q, want %q", tc.files, got, tc.want)
 			}
 		})
 	}
 }
 
-// The fallback order, pinned: argv --base-path, then OMLX_BASE_PATH, then the open files, and only then
+// The candidate order, pinned: argv --base-path, then OMLX_BASE_PATH, then the open files, and only then
 // ~/.omlx. Every step outranks the ones after it; the home default is the last resort, never a middle guess.
-// Mutation: notesResolveBase, reorder or drop a step -> RED on that row.
-func TestNotesResolveBaseOrder(t *testing.T) {
+// Mutation: notesBaseCandidates, reorder or drop a step -> RED on that row.
+func TestNotesBaseCandidatesOrder(t *testing.T) {
 	dir := t.TempDir()
 	base := func(name string) string { return filepath.Join(dir, name) }
 	argvBase, envBase, openBase := base("argv"), base("env"), base("open")
@@ -1056,17 +1058,80 @@ func TestNotesResolveBaseOrder(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		proc notesDiscoverProc
-		want string
+		want []string
 	}{
 		{"argv outranks everything", notesDiscoverProc{
-			Argv: []string{"omlx-server", "--base-path", argvBase}, Env: env, OpenFiles: files}, argvBase},
-		{"env outranks the open files", notesDiscoverProc{Argv: []string{"omlx-server"}, Env: env, OpenFiles: files}, envBase},
-		{"the open files outrank the home default", notesDiscoverProc{Argv: []string{"omlx-server"}, OpenFiles: files}, openBase},
-		{"~/.omlx is the last resort", notesDiscoverProc{Argv: []string{"omlx-server"}}, filepath.Join(home, ".omlx")},
+			Argv: []string{"omlx-server", "--base-path", argvBase}, Env: env, OpenFiles: files}, []string{argvBase, envBase, openBase}},
+		{"env outranks the open files", notesDiscoverProc{Argv: []string{"omlx-server"}, Env: env, OpenFiles: files}, []string{envBase, openBase}},
+		{"the open files outrank the home default", notesDiscoverProc{Argv: []string{"omlx-server"}, OpenFiles: files}, []string{openBase}},
+		{"~/.omlx is the last resort", notesDiscoverProc{Argv: []string{"omlx-server"}}, []string{filepath.Join(home, ".omlx")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := notesResolveBase(tc.proc); got != tc.want {
-				t.Fatalf("notesResolveBase = %q, want %q", got, tc.want)
+			if got := notesBaseCandidates(tc.proc); !slices.Equal(got, tc.want) {
+				t.Fatalf("notesBaseCandidates = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The skip reason notesBaseServingPort returns with ok=false is the FIRST candidate's read reason — the reason
+// notesDiscover logs — decided in the same pass that tried the bases (#778), so a settings.json that changes
+// between two reads can never make the logged reason disagree with what was tried. With no candidates at all,
+// the reason is settings_unreadable, as the empty base's failed read was before.
+// Mutation: notesBaseServingPort, return a constant "settings_unreadable" -> RED on the port_missing and
+// port_mismatch rows. Call site: notesDiscover, pass a constant instead of skip to notesDiscoverSkip ->
+// TestNotesDiscoverRejectsAMismatchedPort (both reasons log at Info) goes RED.
+func TestNotesBaseServingPortSkipReason(t *testing.T) {
+	dir := t.TempDir()
+	baseA := filepath.Join(dir, "base-a")
+	baseB := filepath.Join(dir, "base-b")
+	for _, b := range []string{baseA, baseB} {
+		if err := os.MkdirAll(b, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	proc := notesDiscoverProc{PID: 4242, Exe: "/Applications/oMLX.app/Contents/MacOS/oMLX", Ports: []int{7000}}
+	for _, tc := range []struct {
+		name  string
+		bases []string
+		setup func()
+		skip  string
+		want  bool // a candidate wins
+		port  int  // the winning base's settings port
+	}{
+		{"no candidates", nil, nil, "settings_unreadable", false, 0},
+		{"the first base has no settings.json", []string{baseA, baseB}, func() {
+			writeNotesSettings(t, baseB, 1, "k") // both fail: baseA unreadable, baseB mismatches
+		}, "settings_unreadable", false, 0},
+		{"the first base's port is missing", []string{baseA, baseB}, func() {
+			writeNotesSettings(t, baseA, 0, "k")
+			writeNotesSettings(t, baseB, 1, "k")
+		}, "settings_port_missing", false, 0},
+		{"the first base's port mismatches", []string{baseA, baseB}, func() {
+			writeNotesSettings(t, baseA, 5000, "k")
+			writeNotesSettings(t, baseB, 1, "k")
+		}, "settings_port_mismatch", false, 0},
+		{"the second base matches", []string{baseA, baseB}, func() {
+			writeNotesSettings(t, baseA, 5000, "k")
+			writeNotesSettings(t, baseB, 7000, "k")
+		}, "", true, 7000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.setup != nil {
+				tc.setup()
+			}
+			set, skip, ok := notesBaseServingPort(proc, tc.bases)
+			if ok != tc.want {
+				t.Fatalf("ok = %v, want %v (skip %q)", ok, tc.want, skip)
+			}
+			if !ok {
+				if skip != tc.skip {
+					t.Fatalf("skip = %q, want %q", skip, tc.skip)
+				}
+				return
+			}
+			if set.Port != tc.port {
+				t.Fatalf("set.Port = %d, want %d: the second base's settings must win", set.Port, tc.port)
 			}
 		})
 	}
@@ -1076,7 +1141,7 @@ func TestNotesResolveBaseOrder(t *testing.T) {
 // --base-path. Discovery still finds the base — from OMLX_BASE_PATH in the start's environment, or from the
 // base's own open files — reads that base's settings.json, and discovers the server on its listening port.
 // The ~/.omlx fallback is the wrong server's (another port), so with neither lookup the candidate is skipped.
-// Mutation: notesResolveBase, drop the env step -> RED on the env row; drop the open-files step -> RED on the
+// Mutation: notesBaseCandidates, drop the env step -> RED on the env row; drop the open-files step -> RED on the
 // open-files row.
 func TestNotesDiscoverFindsTheBaseWithoutArgv(t *testing.T) {
 	for _, tc := range []struct {
