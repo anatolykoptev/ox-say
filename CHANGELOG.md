@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.1.46](https://github.com/anatolykoptev/ox-say/compare/v0.1.45...v0.1.46) (2026-12-07)
+
+
+### Added
+
+* **daemon:** open-files base lookup tries every candidate base ([#777](https://github.com/anatolykoptev/ox-say/issues/777)) ([6a325bc](https://github.com/anatolykoptev/ox-say/commit/6a325bcf2f3c8d65e9fceab3078c62aa46900a90)), closes [#773](https://github.com/anatolykoptev/ox-say/issues/773)
+
+
+### Fixed
+
+* **meeting:** a refusal that can never clear is decided on the full message and not resubmitted ([#761](https://github.com/anatolykoptev/ox-say/issues/761)) ([#781](https://github.com/anatolykoptev/ox-say/issues/781)) ([111c016](https://github.com/anatolykoptev/ox-say/commit/111c01630b991c77de695212a7bf4a4f5d6fcb51))
+
+
+### Changed
+
+* **daemon:** drop the unused notes base wrappers and read the skip reason in one pass ([#778](https://github.com/anatolykoptev/ox-say/issues/778)) ([#780](https://github.com/anatolykoptev/ox-say/issues/780)) ([8280c8a](https://github.com/anatolykoptev/ox-say/commit/8280c8a2c18d2553eb53a3476b9e5585032efe5d))
+
 ## [0.1.45](https://github.com/anatolykoptev/ox-say/compare/v0.1.44...v0.1.45) (2026-12-06)
 
 
