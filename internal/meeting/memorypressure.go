@@ -55,6 +55,27 @@ func neverClears(detail string) bool {
 	return m != nil && !strings.Contains(m[1], "dynamic")
 }
 
+// refusalMessage is the server's whole 507 message before any clipping: the error fields errorDetail builds its
+// Detail from, else the top-level "detail" of a non-API answer. The never-clears decision reads this, never the
+// capped Detail: a long model id can push the sentence past maxDetail (#761).
+func refusalMessage(data []byte) string {
+	var b struct {
+		Error struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+		Detail string `json:"detail"`
+	}
+	if json.Unmarshal(data, &b) != nil {
+		return ""
+	}
+	msg := strings.TrimSpace(strings.TrimSpace(b.Error.Type) + " " + strings.Join(strings.Fields(b.Error.Message), " "))
+	if msg != "" {
+		return msg
+	}
+	return strings.Join(strings.Fields(b.Detail), " ")
+}
+
 // classifyStatus turns a non-200 answer into the error Complete returns: a *MemoryPressureError for HTTP 507
 // (whose binding is dynamic, its only transient use in oMLX is the memory ceiling) and for 400 or 503 whose
 // error fields carry a memory marker; the plain *StatusError for everything else.
@@ -65,7 +86,9 @@ func classifyStatus(code int, data []byte) error {
 		if se.Detail == "" {
 			se.Detail = clip(detailField(data))
 		}
-		if neverClears(se.Detail) {
+		// The decision is on the server's whole message, before the clip: a long model id can push the sentence
+		// past maxDetail, and the capped Detail alone would miss it (#761). The Detail kept in se stays capped.
+		if neverClears(refusalMessage(data)) {
 			return se
 		}
 	case http.StatusBadRequest, http.StatusServiceUnavailable:
