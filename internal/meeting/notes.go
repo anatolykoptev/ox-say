@@ -985,6 +985,12 @@ func (c Composer) chunk(ctx context.Context, l Labels, lang string, i, total int
 			// instant second ask. summarise classifies the piece instead.
 			return ChunkNotes{}, err
 		}
+		var se *StatusError
+		if errors.As(err, &se) && se.Code == http.StatusInsufficientStorage && !errors.Is(err, ErrMemoryPressure) {
+			// A refusal that can never clear (a plain 507, #761): the same request is refused again, so the
+			// chunk's attempts end here — one request, the piece lost, no wait and no second ask.
+			return ChunkNotes{}, err
+		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			// The call used its whole deadline; a second one would too. The
 			// AnswerTimeout mark unwraps to the same error.
