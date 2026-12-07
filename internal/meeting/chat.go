@@ -61,20 +61,10 @@ func (e *StatusError) Error() string {
 // maxDetail caps the error message kept from the server, in characters.
 const maxDetail = 200
 
-// errorDetail reads llama-server's {"error":{"type":..,"message":..}}; any
-// other body gives "".
+// errorDetail reads llama-server's {"error":{"type":..,"message":..}} and clips the whole message; any
+// other body gives "". The formula itself lives once, in serverMessage (#782).
 func errorDetail(data []byte) string {
-	var e struct {
-		Error struct {
-			Type    string `json:"type"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if json.Unmarshal(data, &e) != nil {
-		return ""
-	}
-	d := strings.TrimSpace(strings.TrimSpace(e.Error.Type) + " " + strings.Join(strings.Fields(e.Error.Message), " "))
-	return clip(d)
+	return clip(serverMessage(data))
 }
 
 // clip caps a server's message at maxDetail characters.
