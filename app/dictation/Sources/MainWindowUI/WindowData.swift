@@ -171,6 +171,7 @@ public struct MainWindowData: Equatable {
     public var cueCardKeyTitle: String?
     /// «Фон шпаргалки»: how strongly the card's material is drawn, 0.4–1.
     public var cueCardBackground: Double
+    public var cueCardMode: CueCardMode
 
     public init(meetings: [MeetingInfo], meetingsLoad: MeetingsLoad = .loaded, details: [String: MeetingDetail],
                 detailLoading: Set<String> = [], detailError: [String: String] = [:], recordingElapsed: TimeInterval? = nil,
@@ -179,7 +180,8 @@ public struct MainWindowData: Equatable {
                 dictation: DictationValues, voices: VoicesValues, about: AboutValues, speak: SpeakValues = SpeakValues(),
                 transcribe: TranscribeValues = TranscribeValues(), clean: CleanValues = CleanValues(),
                 live: [String: LiveFeed] = [:], codePacks: Set<CodePack> = [], hideOverlaysFromShare: Bool = true,
-                cueCardText: String = "", cueCardKeyTitle: String? = nil, cueCardBackground: Double = 1) {
+                cueCardText: String = "", cueCardKeyTitle: String? = nil, cueCardBackground: Double = 1,
+                cueCardMode: CueCardMode = .notes) {
         self.meetings = meetings
         self.meetingsLoad = meetingsLoad
         self.details = details
@@ -203,6 +205,7 @@ public struct MainWindowData: Equatable {
         self.cueCardText = cueCardText
         self.cueCardKeyTitle = cueCardKeyTitle
         self.cueCardBackground = cueCardBackground
+        self.cueCardMode = cueCardMode
     }
 }
 
@@ -262,6 +265,8 @@ public struct MainWindowActions {
     public var showCueCard: () -> Void = {}
     /// «Фон шпаргалки» moved: the app stores it and the card on screen redraws its material.
     public var setCueCardBackground: (Double) -> Void = { _ in }
+    /// What the card shows: its notes or the live transcript.
+    public var setCueCardMode: (CueCardMode) -> Void = { _ in }
     /// A code vocabulary switch: the pack and whether it is now on (the app tells the daemon).
     public var setCodePack: (CodePack, Bool) -> Void = { _, _ in }
     public var dismissNotice: () -> Void = {}

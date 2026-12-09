@@ -22,33 +22,55 @@ final class MeetingLiveWiringTests: XCTestCase {
         return String(rest[..<end])
     }
 
-    /// A refresh pass and a route change reach the poll, and it asks `LivePolling` before it runs.
-    /// Mutation: MainWindowSource.schedulePolling, delete `syncLive()` -> RED; syncLive, drop `LivePolling.needed(...)`
-    /// from the guard -> RED (a finished meeting is polled, or none is).
+    /// A refresh pass and a route change reach the shared source, which asks `LiveTargeting` before it polls.
+    /// Mutation: MainWindowSource.schedulePolling, delete `syncLive()` -> RED; syncLive, drop the `.meetings` guard or
+    /// the `setWindow` call -> RED; LiveCaptionsSource.windowTarget, drop `targeting.target(` -> RED (a finished meeting is
+    /// polled, or none is).
     func testThePollIsStartedFromTheWindowsPollingAndAsksLivePolling() throws {
         let text = try source("OxSayDictation/MainWindowSource.swift")
         let schedule = try body(text, of: "private func schedulePolling() {")
         XCTAssertTrue(schedule.contains("syncLive()"))
         let sync = try body(text, of: "private func syncLive() {")
-        XCTAssertTrue(sync.contains("model.section == .meetings,"))
-        XCTAssertTrue(sync.contains("liveTargeting.target(visible: visible, selected: selected, meetings: model.data.meetings,"))
+        XCTAssertTrue(sync.contains("guard model.section == .meetings else {"))
+        XCTAssertTrue(sync.contains("host.liveCaptions.setWindow(.init(visible: visible, selected: selected, meetings: model.data.meetings,"))
+        XCTAssertTrue(sync.contains("recordingID: host.meetings()?.recordingID"))
         XCTAssertTrue(sync.contains("stopLive()"))
+        let hub = try source("DictationCore/LiveCaptionsSource.swift")
+        XCTAssertTrue(hub.contains("targeting.target(visible: $0.visible, selected: $0.selected, meetings: $0.meetings, recordingID: $0.recordingID)"))
         let stop = try body(text, of: "private func stopClocks() {")
         XCTAssertTrue(stop.contains("stopLive()"), "a hidden or closed window polls nothing")
     }
 
     /// One poll asks from the cursor the feed holds, applies the answer to the feed and stores it where the view reads.
-    /// Mutation: MainWindowSource.readLive, `after: feed.cursor` -> `after: 0` -> RED (every poll repeats the whole call);
-    /// delete `model.data.live[id] = feed` -> RED (the view never changes).
+    /// Mutation: LiveCaptionsSource.poll, `let cursor = feeds[id]?.cursor ?? 0` -> `0` -> RED (every poll repeats the whole call;
+    /// CueCardCaptionsTests runs it for real); the app reads through the one `StudioClient.liveCaptions`; the window shows
+    /// what the source holds: delete `model.data.live[id] = feed` in `liveEvent` -> RED (the view never changes).
     func testAPollAsksFromTheCursorAndStoresTheFeed() throws {
-        let read = try body(try source("OxSayDictation/MainWindowSource.swift"), of: "private func readLive(_ id: String) async -> Bool {")
-        XCTAssertTrue(read.contains("host.client.liveCaptions(id: id, after: feed.cursor)"))
+        let hub = try source("DictationCore/LiveCaptionsSource.swift")
+        let read = try body(hub, of: "private func poll(_ id: String) async -> Bool {")
+        XCTAssertTrue(read.contains("let cursor = feeds[id]?.cursor ?? 0"))
+        XCTAssertTrue(read.contains("try await read(id, cursor)"))
         XCTAssertTrue(read.contains("feed.apply(answer)"))
-        XCTAssertTrue(read.contains("model.data.live[id] = feed"))
+        XCTAssertTrue(read.contains("store(feed, for: id)"))
         XCTAssertTrue(read.contains("if LivePolling.ends(answer, cursorBefore: cursorBefore) {"), "the loop ends once a stopped recording is drained")
         XCTAssertTrue(read.contains("feed.pollFailed()"), "a failed poll is counted, not swallowed")
-        let sync = try body(try source("OxSayDictation/MainWindowSource.swift"), of: "private func syncLive() {")
-        XCTAssertTrue(sync.contains("LivePolling.delay(failures:"), "the poll slows down after repeated failures")
+        XCTAssertTrue(hub.contains("LivePolling.delay(failures:"), "the poll slows down after repeated failures")
+        let app = try source("OxSayDictation/AppDelegate.swift")
+        XCTAssertTrue(app.contains("try await self.studioClient.liveCaptions(id: id, after: after)"), "the source reads the daemon's /live")
+        let window = try body(try source("OxSayDictation/MainWindowSource.swift"), of: "private func liveEvent(_ event: LiveCaptionsSource.Event) {")
+        XCTAssertTrue(window.contains("model.data.live[id] = feed"))
+        XCTAssertTrue(window.contains("case .ended:"))
+        XCTAssertTrue(window.contains("refresh()"), "a recording that ended moves its row on")
+    }
+
+    /// The window and the card are two readers of ONE source: both are handed the same instance.
+    /// Mutation: AppDelegate, give the card its own `LiveCaptionsSource(` -> RED (two polls per meeting).
+    func testTheWindowAndTheCardShareOneSource() throws {
+        let app = try source("OxSayDictation/AppDelegate.swift")
+        XCTAssertEqual(app.components(separatedBy: "LiveCaptionsSource(").count - 1, 1, "one source in the app")
+        XCTAssertTrue(app.contains("CueCard(captions: liveCaptions,"))
+        XCTAssertTrue(app.contains("liveCaptions: liveCaptions,"))
+        XCTAssertTrue(app.contains("self.cueCard.recordingChanged()"), "the card learns when a recording starts and ends")
     }
 
     /// A recording meeting shows the captions in place of the tabs, fed from the window's own data.
@@ -71,6 +93,7 @@ final class MeetingLiveWiringTests: XCTestCase {
     /// only `.recording` rows -> RED (the preview is gone before it can be shown).
     func testTheListReadKeepsTheCaptionsOfAMeetingWaitingForItsTranscript() throws {
         let text = try source("OxSayDictation/MainWindowSource.swift")
-        XCTAssertTrue(text.contains("model.data.live = LiveFeeds.retained(model.data.live, meetings: list, selected: model.selectedMeeting,"))
+        XCTAssertTrue(text.contains("model.data.live = LiveFeeds.retained(host.liveCaptions.feeds, meetings: list, selected: model.selectedMeeting,"))
+        XCTAssertTrue(text.contains("host.liveCaptions.windowRetains(Set(model.data.live.keys))"), "the source keeps what the window keeps")
     }
 }

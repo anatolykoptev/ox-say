@@ -32,23 +32,40 @@ public final class CueCardPanel: NSPanel {
 final class CueCardView: NSView {
     let material = NSVisualEffectView()
     let title = NSTextField(labelWithString: L10nKey.cueCardSection.text)
+    /// Notes / Transcript: two symbol segments, named by tooltip and VoiceOver; the title names the one shown.
+    private(set) var modeControl: NSSegmentedControl!
     private(set) var smaller: NSButton!
     private(set) var larger: NSButton!
     private(set) var collapse: NSButton!
     private(set) var close: NSButton!
     private(set) var emptyButton: NSButton!
+    /// The transcript's one quiet line (nothing recording, captions off, waiting) and the button that opens Settings.
+    private(set) var settingsButton: NSButton!
     let scroll = NSScrollView()
     let text = CueCardTextView(frame: .zero)
     let empty = NSStackView()
+    let quiet = NSStackView()
+    private let quietLabel = NSTextField(wrappingLabelWithString: "")
+    /// The sentences under the transcript: the feed's notice and the preview footer.
+    private let footer = NSTextField(wrappingLabelWithString: "")
+    private var scrollBottomToCard: NSLayoutConstraint!
+    private var scrollBottomToFooter: NSLayoutConstraint!
 
     var onSmaller: (() -> Void)?
     var onLarger: (() -> Void)?
     var onCollapse: (() -> Void)?
     var onClose: (() -> Void)?
     var onOpenEditor: (() -> Void)?
+    var onOpenSettings: (() -> Void)?
+    var onMode: ((CueCardMode) -> Void)?
 
     /// What the body shows now, so an unchanged text is not laid out again.
     private var shown: (text: String, size: CGFloat)?
+    /// The transcript on screen: which captions, at which size and under which names, so a new caption is appended.
+    private var shownTranscript: (first: Int, count: Int, last: Int, size: CGFloat, me: String, them: String)?
+
+    private enum Body { case notes, notesEmpty, transcript, quiet }
+    private var body = Body.notesEmpty
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -74,7 +91,10 @@ final class CueCardView: NSView {
         empty.setViews([emptyLabel, emptyButton], in: .center)
         empty.translatesAutoresizingMaskIntoConstraints = false
         addSubview(empty)
+        configureQuietAndFooter()
 
+        scrollBottomToCard = scroll.bottomAnchor.constraint(equalTo: bottomAnchor)
+        scrollBottomToFooter = scroll.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -4)
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: topAnchor),
             header.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -83,9 +103,16 @@ final class CueCardView: NSView {
             scroll.topAnchor.constraint(equalTo: header.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+            scrollBottomToCard,
             empty.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
             empty.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
+            quiet.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+            quiet.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
+            quiet.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 20),
+            quiet.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -20),
+            footer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            footer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            footer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
         ])
     }
 
@@ -107,7 +134,10 @@ final class CueCardView: NSView {
         larger = PlateControls.iconButton("textformat.size.larger", L10nKey.cueCardLarger.text) { [weak self] in self?.onLarger?() }
         collapse = PlateControls.iconButton("chevron.up", L10nKey.cueCardCollapse.text) { [weak self] in self?.onCollapse?() }
         close = PlateControls.iconButton("xmark", L10nKey.cueCardClose.text) { [weak self] in self?.onClose?() }
-        let header = NSStackView(views: [title, smaller, larger, collapse, close])
+        modeControl = PlateControls.segmented(CueCardMode.allCases.map { ($0.symbol, $0.title.text) }, selected: 0) { [weak self] index in
+            self?.onMode?(CueCardMode.allCases[index])
+        }
+        let header = NSStackView(views: [title, modeControl, smaller, larger, collapse, close])
         header.orientation = .horizontal
         header.distribution = .fill
         header.spacing = 4
@@ -120,6 +150,24 @@ final class CueCardView: NSView {
         header.translatesAutoresizingMaskIntoConstraints = false
         addSubview(header)
         return header
+    }
+
+    private func configureQuietAndFooter() {
+        quietLabel.textColor = .secondaryLabelColor
+        quietLabel.alignment = .center
+        settingsButton = PlateControls.button(L10nKey.cueCardTranscriptOffOpen.text) { [weak self] in self?.onOpenSettings?() }
+        quiet.orientation = .vertical
+        quiet.spacing = 10
+        quiet.setViews([quietLabel, settingsButton], in: .center)
+        quiet.translatesAutoresizingMaskIntoConstraints = false
+        quiet.isHidden = true
+        addSubview(quiet)
+        footer.font = .systemFont(ofSize: 11)
+        footer.textColor = .secondaryLabelColor
+        footer.isSelectable = false
+        footer.translatesAutoresizingMaskIntoConstraints = false
+        footer.isHidden = true
+        addSubview(footer)
     }
 
     /// A read-only text view in a scroll view with overlay scrollers. Not selectable: the whole body is a drag area.
@@ -149,14 +197,88 @@ final class CueCardView: NSView {
     /// The notes in place, or the empty state; the smaller and larger buttons go grey at the ends of the range.
     func show(text value: String, size: CGFloat, canShrink: Bool, canGrow: Bool) {
         let isEmpty = value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        empty.isHidden = !isEmpty || isCollapsed
-        scroll.isHidden = isEmpty || isCollapsed
+        body = isEmpty ? .notesEmpty : .notes
         smaller.isEnabled = canShrink
         larger.isEnabled = canGrow
+        setFooter([])
+        applyVisibility()
+        // A transcript left in the text view is replaced even by an unchanged note.
+        if shownTranscript != nil { shown = nil; shownTranscript = nil }
         if shown?.text != value || shown?.size != size {
             shown = (value, size)
             text.textStorage?.setAttributedString(CueCardText.render(value, size: size))
         }
+    }
+
+    /// The live transcript in place of the notes. A caption that arrives is appended to the text on screen; the view
+    /// follows the newest line unless the reader has scrolled up, and follows again once they scroll back to the end.
+    func showTranscript(_ transcript: CueCardTranscript, size: CGFloat, me: String, them: String, canShrink: Bool, canGrow: Bool) {
+        smaller.isEnabled = canShrink
+        larger.isEnabled = canGrow
+        setFooter(transcript.footer.map(\.text))
+        switch transcript.kind {
+        case .lines:
+            body = .transcript
+            applyVisibility()
+            drawTranscript(transcript.captions, size: size, me: me, them: them)
+        case .idle, .off, .waiting:
+            body = .quiet
+            let line: L10nKey = transcript.kind == .idle ? .cueCardTranscriptIdle : transcript.kind == .off ? .meetingLiveOff : .meetingLiveWaiting
+            quietLabel.stringValue = line.text
+            settingsButton.isHidden = transcript.kind != .off
+            applyVisibility()
+        }
+    }
+
+    private func drawTranscript(_ captions: [LiveCaption], size: CGFloat, me: String, them: String) {
+        guard let first = captions.first, let last = captions.last else { return }
+        if shown != nil { shown = nil }
+        let storage = text.textStorage
+        if let held = shownTranscript, held.first == first.seq, held.size == size, held.me == me, held.them == them,
+           held.count <= captions.count, captions[held.count - 1].seq == held.last {
+            guard captions.count > held.count else { return }
+            let following = isAtBottom
+            storage?.append(CueCardTranscriptText.render(captions[held.count...], previous: captions[held.count - 1].channel,
+                                                         startsText: false, size: size, me: me, them: them))
+            shownTranscript = (first.seq, captions.count, last.seq, size, me, them)
+            if following { scrollToBottom() }
+        } else {
+            storage?.setAttributedString(CueCardTranscriptText.render(captions[...], previous: nil, startsText: true,
+                                                                      size: size, me: me, them: them))
+            shownTranscript = (first.seq, captions.count, last.seq, size, me, them)
+            scrollToBottom()
+        }
+    }
+
+    /// The footer's lines; none hides it and gives the body the room.
+    private func setFooter(_ lines: [String]) {
+        footer.stringValue = lines.joined(separator: "\n")
+        let has = !lines.isEmpty
+        footer.isHidden = !has || isCollapsed
+        scrollBottomToCard.isActive = !has
+        scrollBottomToFooter.isActive = has
+    }
+
+    /// Whether the end of the text is on screen (a little slack for the rounding of the layout).
+    var isAtBottom: Bool { scroll.contentView.bounds.maxY >= text.frame.maxY - 12 }
+
+    func scrollToBottom() {
+        text.layoutManager?.ensureLayout(for: text.textContainer!)
+        text.scrollToEndOfDocument(nil)
+    }
+
+    /// The mode's title and the selected segment.
+    func setMode(_ mode: CueCardMode) {
+        title.stringValue = mode.title.text
+        modeControl.selectedSegment = CueCardMode.allCases.firstIndex(of: mode) ?? 0
+    }
+
+    private func applyVisibility() {
+        let hasText = body == .notes || body == .transcript
+        scroll.isHidden = isCollapsed || !hasText
+        empty.isHidden = isCollapsed || body != .notesEmpty
+        quiet.isHidden = isCollapsed || body != .quiet
+        footer.isHidden = isCollapsed || footer.stringValue.isEmpty
     }
 
     func setMaterialAlpha(_ alpha: Double) { material.alphaValue = CGFloat(alpha) }
@@ -170,14 +292,17 @@ final class CueCardView: NSView {
         collapse.image = NSImage(systemSymbolName: collapsed ? "chevron.down" : "chevron.up", accessibilityDescription: label)
         collapse.toolTip = label
         collapse.setAccessibilityLabel(label)
-        let isEmpty = (shown?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        scroll.isHidden = collapsed || isEmpty
-        empty.isHidden = collapsed || !isEmpty
+        applyVisibility()
     }
 
-    func scrollToTop() {
-        scroll.contentView.scroll(to: .zero)
-        scroll.reflectScrolledClipView(scroll.contentView)
+    /// A card that opens starts at the top of its notes, or at the newest line of its transcript.
+    func scrollToStart() {
+        if body == .transcript {
+            scrollToBottom()
+        } else {
+            scroll.contentView.scroll(to: .zero)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
     }
 }
 

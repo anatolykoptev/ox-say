@@ -328,6 +328,12 @@ public enum L10nKey: String, CaseIterable {
     case cueCardExpand = "cuecard.expand"
     case cueCardClose = "cuecard.close"
     case cueCardBackground = "cuecard.background"
+    // The card's two modes (notes, live transcript), the picker that names them and the transcript's quiet lines.
+    case cueCardMode = "cuecard.mode"
+    case cueCardModeNotes = "cuecard.mode.notes"
+    case cueCardModeTranscript = "cuecard.mode.transcript"
+    case cueCardTranscriptIdle = "cuecard.transcript.idle"
+    case cueCardTranscriptOffOpen = "cuecard.transcript.off_open"
     case menuCueCard = "menu.cuecard"
     case cueCardKeyUnavailable = "notice.cuecard.key_unavailable"
     case settingsCheckUpdates = "settings.check_updates"

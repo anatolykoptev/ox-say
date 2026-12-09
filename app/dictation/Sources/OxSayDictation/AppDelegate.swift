@@ -167,7 +167,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var speakHotKey: HotKey?
     /// The cue card («Шпаргалка»): panel, store and toggle live in DictationCore; the
     /// app side holds the menu row, the global key and the empty card's way into the window.
-    private let cueCard = CueCard()
+    private lazy var cueCard = CueCard(captions: liveCaptions, recordingID: { [unowned self] in self.meetings?.recordingID })
+    /// The one reader of live captions: the main window and the cue card both state what they want of it.
+    private lazy var liveCaptions = LiveCaptionsSource(read: { [unowned self] id, after in
+        try await self.studioClient.liveCaptions(id: id, after: after)
+    })
     private var cueCardKey: HotKey?
     /// The status menu's «Шпаргалка» row: shows and hides the card.
     private let cueCardItem = NSMenuItem(title: L10nKey.menuCueCard.text,
@@ -363,6 +367,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         buildMenu()
         cueCard.onOpenEditor = { [weak self] in self?.mainWindow.show(MainRoute(section: .settings)) }
+        cueCard.onOpenSettings = { [weak self] in self?.mainWindow.show(MainRoute(section: .settings)) }
         registerShortcut(shortcutPlan())
         registerSpeakShortcut(speakShortcutPlan())
         registerCueCardKey()
@@ -875,6 +880,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.applyStatusIcon()
                 self.handshakeWorkEnded()
                 self.mainWindow.source?.recordingChanged()
+                self.cueCard.recordingChanged()
             },
             daemonStatus: { [unowned self] in self.serviceStatus },
             updateInstalling: { [unowned self] in self.updateInstalling },
@@ -921,6 +927,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             cueCardKeyTitle: { [unowned self] in self.cueCardKey != nil ? CueCardShortcut.title : nil },
             showCueCard: { [unowned self] in self.cueCard.show() },
             cueCardChanged: { [unowned self] in self.cueCard.refresh() },
+            setCueCardMode: { [unowned self] mode in self.cueCard.setMode(mode) },
+            liveCaptions: liveCaptions,
             pickVoice: { [unowned self] slot, voice in
                 self.applyVoicePick(key: slot == .russian ? self.speakVoiceRUKey : self.speakVoiceENKey, voice: voice)
             },

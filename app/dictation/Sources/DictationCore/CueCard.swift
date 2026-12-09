@@ -144,7 +144,14 @@ public enum CueCardPlacement {
 public final class CueCard: NSObject {
     /// What the empty card's button runs; the app points it at the Settings section.
     public var onOpenEditor: (() -> Void)?
+    /// What the transcript's «captions are off» button runs; the app points it at the Settings section.
+    public var onOpenSettings: (() -> Void)?
     private let defaults: UserDefaults
+    /// The shared live-captions source and the app's own recording: what the card reads in Transcript mode.
+    private let captions: LiveCaptionsSource?
+    private let recordingID: () -> String?
+    private var follow = CueCardFollow()
+    private var captionsObserver: UUID?
     /// How the panel goes on and off the screen. The app orders the real window; a test records the calls instead, so
     /// nothing is drawn on the screen of the person running it.
     private let present: (NSPanel) -> Void
@@ -161,17 +168,23 @@ public final class CueCard: NSObject {
     /// Whether the card is on screen.
     public private(set) var isShown = false
 
-    public convenience init(defaults: UserDefaults = .standard) {
-        self.init(defaults: defaults, present: { $0.orderFrontRegardless() }, dismiss: { $0.orderOut(nil) })
+    public convenience init(defaults: UserDefaults = .standard, captions: LiveCaptionsSource? = nil,
+                            recordingID: @escaping () -> String? = { nil }) {
+        self.init(defaults: defaults, present: { $0.orderFrontRegardless() }, dismiss: { $0.orderOut(nil) },
+                  captions: captions, recordingID: recordingID)
     }
 
     init(defaults: UserDefaults, present: @escaping (NSPanel) -> Void, dismiss: @escaping (NSPanel) -> Void,
-         displayKey: @escaping (NSPanel) -> String? = { ($0.screen ?? NSScreen.main).flatMap(PlateDisplay.key) }) {
+         displayKey: @escaping (NSPanel) -> String? = { ($0.screen ?? NSScreen.main).flatMap(PlateDisplay.key) },
+         captions: LiveCaptionsSource? = nil, recordingID: @escaping () -> String? = { nil }) {
         self.defaults = defaults
         self.present = present
         self.dismiss = dismiss
         self.displayKey = displayKey
+        self.captions = captions
+        self.recordingID = recordingID
         super.init()
+        captionsObserver = captions?.addObserver { [weak self] _ in self?.captionsChanged() }
     }
 
     deinit {
@@ -190,6 +203,7 @@ public final class CueCard: NSObject {
         // Already up (Settings' «Показать шпаргалку» while it shows): the newest text and to the front; the place,
         // the fold and the scroll position the user has stay as they are.
         if isShown, let panel {
+            syncFollow()
             refresh()
             PlateWindowSpec.apply(to: panel)
             present(panel)
@@ -199,19 +213,59 @@ public final class CueCard: NSObject {
         self.panel = panel
         // A fold lasts until the card is hidden: every show opens the whole card, at the top of the notes.
         if unfoldedSize != nil { setCollapsed(false) }
+        isShown = true
+        syncFollow()
         refresh()
         place(panel)
-        panel.card.scrollToTop()
+        panel.card.scrollToStart()
         // Re-applying the spec at every show picks up a hide-from-share flip made while hidden.
         PlateWindowSpec.apply(to: panel)
         present(panel)
-        isShown = true
     }
 
-    /// The close button and the key both land here: the text, the frame and the text size stay.
+    /// The close button and the key both land here: the text, the frame and the text size stay. The transcript the card
+    /// followed is let go: the next show starts from the recording that runs then.
     public func hide() {
         if let panel { dismiss(panel) }
         isShown = false
+        follow.reset()
+        syncFollow()
+    }
+
+    /// The app's recording started or ended: a card that follows the transcript picks it up (or keeps the captions of the
+    /// call that just ended).
+    public func recordingChanged() {
+        guard isShown else { return }
+        syncFollow()
+        refresh()
+    }
+
+    /// The mode the card shows: the header's segmented control and the Settings picker both land here.
+    public func setMode(_ mode: CueCardMode) {
+        CueCardStore.setMode(mode, defaults)
+        syncFollow()
+        refresh()
+        panel?.card.scrollToStart()
+    }
+
+    /// Tells the shared source what the card wants: the followed meeting, read only while the card is up in Transcript
+    /// mode. A hidden card wants nothing.
+    private func syncFollow() {
+        guard let captions else { return }
+        guard isShown else {
+            captions.setCard(nil)
+            return
+        }
+        let current = recordingID()
+        follow.observe(recordingID: current)
+        captions.setCard(follow.meeting.map {
+            .init(meeting: $0, polling: CueCardStore.mode(defaults) == .transcript, recording: $0 == current)
+        })
+    }
+
+    private func captionsChanged() {
+        guard isShown, CueCardStore.mode(defaults) == .transcript else { return }
+        refresh()
     }
 
     /// The notes, the text size or the background changed: the card on screen shows them in place. The views are the
@@ -219,11 +273,34 @@ public final class CueCard: NSObject {
     public func refresh() {
         guard let panel else { return }
         let step = CueCardStore.textStep(defaults)
-        panel.card.show(text: CueCardStore.text(defaults), size: CueCardStore.textSizes[step],
-                        canShrink: step > 0, canGrow: step < CueCardStore.textSizes.count - 1)
+        let mode = CueCardStore.mode(defaults)
+        panel.card.setMode(mode)
+        switch mode {
+        case .notes:
+            panel.card.show(text: CueCardStore.text(defaults), size: CueCardStore.textSizes[step],
+                            canShrink: step > 0, canGrow: step < CueCardStore.textSizes.count - 1)
+        case .transcript:
+            panel.card.showTranscript(transcript(), size: CueCardStore.textSizes[step], me: ownerName,
+                                      them: L10nKey.meetingLiveThem.text,
+                                      canShrink: step > 0, canGrow: step < CueCardStore.textSizes.count - 1)
+        }
         panel.card.setMaterialAlpha(CueCardStore.materialAlpha(
             stored: CueCardStore.background(defaults),
             reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency))
+    }
+
+    /// The transcript model of the followed meeting, from the shared source.
+    func transcript() -> CueCardTranscript {
+        let id = follow.meeting
+        let current = recordingID()
+        return CueCardTranscript.make(feed: id.flatMap { captions?.feeds[$0] }, followed: id != nil,
+                                      recording: id != nil && id == current, captionsCopy: MeetingSettings.liveCaptionsCopy(defaults))
+    }
+
+    /// The name the transcript gives the microphone: the user's own, "You" when none is set.
+    private var ownerName: String {
+        let name = (defaults.string(forKey: MeetingSettings.nameKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? L10nKey.meetingSpeakerYou.text : name
     }
 
     /// The header's smaller and larger buttons.
@@ -268,6 +345,8 @@ public final class CueCard: NSObject {
         }
         card.onClose = { [weak self] in self?.hide() }
         card.onOpenEditor = { [weak self] in self?.openEditor() }
+        card.onOpenSettings = { [weak self] in self?.openSettings() }
+        card.onMode = { [weak self] in self?.setMode($0) }
         let centre = NotificationCenter.default
         for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
             observers.append(centre.addObserver(forName: name, object: panel, queue: .main) { [weak self] _ in
@@ -300,6 +379,10 @@ public final class CueCard: NSObject {
         let frame = unfoldedSize.map { CueCardPlacement.expanded(strip: panel.frame, size: $0) } ?? panel.frame
         CueCardFrames.save(frame, for: key, defaults)
     }
+
+    /// The transcript's «captions are off» button: opens the main window on Settings; the card stays, so the switch can be
+    /// flipped and the captions seen at once.
+    private func openSettings() { onOpenSettings?() }
 
     /// The empty card's button: hides the card and opens the main window on Settings.
     private func openEditor() {

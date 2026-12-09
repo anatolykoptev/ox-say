@@ -80,7 +80,8 @@ dictation pill, and the cue card (see [Meetings](meetings.md)). All three float 
 the typing focus, and follow **Hide OxSay overlays from screen sharing and recordings** (Settings, General; app
 default `hideOverlaysFromShare`, on): best effort, since macOS 15.4 and later may still capture them. The cue card
 keeps its state in the app's defaults: `cuecard.text` (the notes), `cuecard.textStep` (0–3: 13, 15, 17 or 20 pt),
-`cuecard.backgroundAlpha` (0.4–1, the material behind the text) and `cuecard.frames` (its frame per display).
+`cuecard.backgroundAlpha` (0.4–1, the material behind the text), `cuecard.mode` (`notes` or `transcript`: what the card
+shows; absent means `notes`) and `cuecard.frames` (its frame per display).
 
 ## Meeting settings file
 
