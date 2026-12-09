@@ -257,3 +257,69 @@ func TestStreamWithoutDoneOrContentIsUnreadable(t *testing.T) {
 		t.Fatalf("err = %v, want ErrUnreadableAnswer", err)
 	}
 }
+
+// Codex gate review of #796 at 84f714c, MAJOR chat.go:314: one SSE frame is bounded.
+func TestStreamFrameOverTheBoundFails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: "+strings.Repeat("x", streamFrameMax+1024))
+	}))
+	defer srv.Close()
+
+	err := (HTTPChat{BaseURL: srv.URL}).Stream(context.Background(), Request{}, func(string) {
+		t.Error("onDelta called for an oversized frame")
+	})
+	if !errors.Is(err, ErrStreamTooLarge) {
+		t.Fatalf("err = %v, want ErrStreamTooLarge", err)
+	}
+}
+
+// Codex gate review of #796 at 84f714c, MAJOR chat.go:314: the answer's cumulative content is bounded.
+func TestStreamContentOverTheBoundFails(t *testing.T) {
+	delta := strings.Repeat("c", 8<<10)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		frame := "data: {\"choices\":[{\"delta\":{\"content\":\"" + delta + "\"}}]}\n\n"
+		for i := 0; i < streamContentMax/len(delta)+4; i++ {
+			if _, err := io.WriteString(w, frame); err != nil {
+				return
+			}
+		}
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	total := 0
+	err := (HTTPChat{BaseURL: srv.URL}).Stream(context.Background(), Request{}, func(d string) { total += len(d) })
+	if !errors.Is(err, ErrStreamTooLarge) {
+		t.Fatalf("err = %v, want ErrStreamTooLarge", err)
+	}
+	if total > streamContentMax {
+		t.Fatalf("onDelta got %d bytes, want at most %d", total, streamContentMax)
+	}
+}
+
+// Codex gate review of #796 at 84f714c, MINOR chat.go:287: an error envelope fails the call even after content,
+// and its error never carries the raw frame.
+func TestStreamErrorEnvelopeFailsWithoutTheRawFrame(t *testing.T) {
+	const marker = "synthetic-echoed-prompt"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeSSE(t, w,
+			`{"choices":[{"delta":{"content":"partial"}}]}`,
+			`{"error":{"type":"server_error","message":"synthetic failure"},"echo":"`+marker+`"}`,
+			`[DONE]`,
+		)
+	}))
+	defer srv.Close()
+
+	err := (HTTPChat{BaseURL: srv.URL}).Stream(context.Background(), Request{}, func(string) {})
+	if !errors.Is(err, ErrStreamServerError) {
+		t.Fatalf("err = %v, want ErrStreamServerError", err)
+	}
+	if strings.Contains(err.Error(), marker) {
+		t.Fatalf("the raw frame reached the error: %v", err)
+	}
+	if !strings.Contains(err.Error(), "synthetic failure") {
+		t.Fatalf("err = %v, want the server's own message", err)
+	}
+}

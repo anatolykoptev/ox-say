@@ -1,7 +1,9 @@
 package meeting
 
 import (
+	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -53,7 +55,6 @@ func TestAQuestionRunsAfter300msButNotInsideTheGap(t *testing.T) {
 
 	second := runAt.Add(3 * time.Second)
 	tr.OnCaption(hintTestSegment(LiveThem, "When is the next synthetic checkpoint?"), second)
-	requireNextAt(t, tr, second.Add(hintQuestionWait))
 	if tr.Due(second.Add(hintQuestionWait)) {
 		t.Fatal("a question 3 s after a run became due inside the 6 s gap")
 	}
@@ -188,10 +189,10 @@ func TestHeldRetriesAfter5sFailedAfter60s(t *testing.T) {
 
 func TestSkipSplitAcrossDeltas(t *testing.T) {
 	var gate HintGate
-	if lines := gate.Feed("[sk"); len(lines) != 0 {
+	if lines, _ := gate.Feed("[sk"); len(lines) != 0 {
 		t.Fatalf("Feed([sk) released %v", lines)
 	}
-	if lines := gate.Feed("ip]\n"); len(lines) != 0 {
+	if lines, _ := gate.Feed("ip]\n"); len(lines) != 0 {
 		t.Fatalf("Feed(ip]\\n) released %v", lines)
 	}
 	lines, skipped := gate.Close()
@@ -200,7 +201,7 @@ func TestSkipSplitAcrossDeltas(t *testing.T) {
 	}
 
 	gate = HintGate{}
-	_ = gate.Feed("[skip] extra")
+	_, _ = gate.Feed("[skip] extra")
 	lines, skipped = gate.Close()
 	if skipped {
 		t.Fatalf("[skip] extra was treated as a skip; lines %v", lines)
@@ -212,10 +213,10 @@ func TestSkipAfterAReleasedLineIsNotASkip(t *testing.T) {
 		t.Run(fmt.Sprintf("tail %q", tail), func(t *testing.T) {
 			var gate HintGate
 			first := `{"memory":"synthetic memory"}`
-			if lines := gate.Feed(first + "\n"); len(lines) != 1 || lines[0] != first {
+			if lines, _ := gate.Feed(first + "\n"); len(lines) != 1 || lines[0] != first {
 				t.Fatalf("the first JSON line released %v", lines)
 			}
-			lines := gate.Feed(tail)
+			lines, _ := gate.Feed(tail)
 			tailLines, skipped := gate.Close()
 			lines = append(lines, tailLines...)
 			if skipped {
@@ -238,7 +239,10 @@ func TestLinesAreReleasedAsTheyClose(t *testing.T) {
 	}
 	var released []string
 	for i, delta := range feeds {
-		lines := gate.Feed(delta)
+		lines, err := gate.Feed(delta)
+		if err != nil {
+			t.Fatal(err)
+		}
 		released = append(released, lines...)
 		switch i {
 		case 0:
@@ -274,7 +278,7 @@ func TestLinesAreReleasedAsTheyClose(t *testing.T) {
 
 func TestProseIsIgnored(t *testing.T) {
 	var gate HintGate
-	lines := gate.Feed("Sure! Here are hints\n")
+	lines, _ := gate.Feed("Sure! Here are hints\n")
 	tail, skipped := gate.Close()
 	lines = append(lines, tail...)
 	if skipped {
@@ -299,8 +303,8 @@ func TestParseHintLineReturnsRawFieldsWithoutRendering(t *testing.T) {
 	if !ok {
 		t.Fatal("a factual hint line inside prose did not parse")
 	}
-	if line.T != "answer" || line.Src != "notes" || line.ID != "N3" || line.Text != "model junk" {
-		t.Fatalf("hint = %#v, want the raw type, source, id and ignored prose preserved for the gate", line)
+	if line.T != "answer" || line.Src != "notes" || line.ID != "N3" || line.Text != "" {
+		t.Fatalf("hint = %#v, want the raw type, source and id, and no prose read for a factual kind", line)
 	}
 	if _, ok := ParseHintLine(`{"t":"answer","src":"notes"}`); ok {
 		t.Fatal("a factual hint without an id parsed")
@@ -310,14 +314,21 @@ func TestParseHintLineReturnsRawFieldsWithoutRendering(t *testing.T) {
 	}
 }
 
-func hintTestUnits() Units {
-	return HintUnits(
+// hintTestEvidence is the PromptEvidence of a prompt built from notes and captions, the only way to get one.
+func hintTestEvidence(notes, language string, captions []LiveSegment) PromptEvidence {
+	_, _, evidence := BuildHintPrompt(HintContext{Notes: notes, Language: language}, "", nil, nil, captions)
+	return evidence
+}
+
+func hintTestUnits() PromptEvidence {
+	return hintTestEvidence(
 		"No evidence that Acme signed the deal.\nBudget is 150 units",
+		"en",
 		[]LiveSegment{
 			{Seq: 41, Channel: LiveThem, Text: "Have you used Kubernetes?"},
 			{Seq: 42, Channel: LiveMe, Text: "I can answer on Friday"},
 		},
-	).withLanguage("en")
+	)
 }
 
 func TestNotesUnitDisplaysTheWholeLineByteForByte(t *testing.T) {
@@ -354,11 +365,11 @@ func TestModelJunkOnAFactualHintIsIgnored(t *testing.T) {
 func TestWrongUnknownAndIneligibleUnitIDsAreDropped(t *testing.T) {
 	units := hintTestUnits()
 	long := strings.Repeat("long ", hintUnitRunes/5+1) + "end"
-	longUnits := HintUnits(long, nil)
+	longUnits := hintTestEvidence(long, "en", nil)
 	for _, tc := range []struct {
 		name  string
 		line  HintLine
-		units Units
+		units PromptEvidence
 	}{
 		{"wrong source for a transcript id", HintLine{T: "answer", Src: "notes", ID: "T41"}, units},
 		{"wrong source for a notes id", HintLine{T: "note", Src: "transcript", ID: "N1"}, units},
@@ -436,13 +447,14 @@ func TestAskWithADigitIsDroppedAndAskWithoutDigitsIsShown(t *testing.T) {
 }
 
 func TestRussianUILabels(t *testing.T) {
-	units := HintUnits(
+	units := hintTestEvidence(
 		"Нет доказательств подписания сделки.",
+		"ru-RU",
 		[]LiveSegment{
 			{Seq: 41, Channel: LiveThem, Text: "Когда сможете ответить?"},
 			{Seq: 42, Channel: LiveMe, Text: "Я отвечу в пятницу"},
 		},
-	).withLanguage("ru-RU")
+	)
 
 	notes, ok := GroundHint(HintLine{T: "answer", Src: "notes", ID: "N1"}, units)
 	if !ok || notes.LabelText != "из заметок" {
@@ -477,7 +489,7 @@ func TestGeneralMayNotSpeakInTheFirstPerson(t *testing.T) {
 }
 
 func TestCaptionWithoutSeqUsesItsPosition(t *testing.T) {
-	units := HintUnits("", []LiveSegment{{Channel: LiveThem, Text: "caption without a seq"}})
+	units := hintTestEvidence("", "en", []LiveSegment{{Channel: LiveThem, Text: "caption without a seq"}})
 	h, ok := GroundHint(HintLine{T: "missing", ID: "T1"}, units)
 	if !ok || h.Text != "caption without a seq" {
 		t.Fatalf("caption fallback id grounded as %#v, %v; want T1 with the whole caption", h, ok)
@@ -522,8 +534,8 @@ func TestPromptListsOnlyEligibleUnitsWithIDs(t *testing.T) {
 		fresh,
 	)
 	combined := append(append([]LiveSegment{}, earlier...), fresh...)
-	if !units.SameSnapshot(HintUnits(notes, combined)) {
-		t.Fatal("BuildHintPrompt did not return the snapshot it was built from")
+	if !units.SameSnapshot(HintUnits(notes, combined)) || units.Version != HintUnits(notes, combined).Version {
+		t.Fatal("BuildHintPrompt did not return the evidence of the snapshot it was built from")
 	}
 	for _, want := range []string{
 		"N1: first synthetic fact",
@@ -618,4 +630,96 @@ func TestBuildHintPromptCarriesTheUILanguageToLabels(t *testing.T) {
 	if !ok || m.LabelText != "нет в заметках" {
 		t.Fatalf("missing hint from a ru prompt = %#v, %v; want the RU label нет в заметках", m, ok)
 	}
+}
+
+// Codex gate review of #796 at 84f714c, MAJOR hints.go:761: raw Units shared a Version with the prompt's evidence,
+// so a caller could ground against a caption the prompt cut. GroundHint must accept only PromptEvidence.
+func TestGroundHintTakesOnlyPromptEvidence(t *testing.T) {
+	in := reflect.TypeOf(GroundHint).In(1)
+	if in != reflect.TypeOf(PromptEvidence{}) {
+		t.Fatalf("GroundHint grounds against %v; want PromptEvidence, which only BuildHintPrompt fills", in)
+	}
+	if h, ok := GroundHint(HintLine{T: "answer", Src: "notes", ID: "N1"}, PromptEvidence{}); ok {
+		t.Fatalf("the zero PromptEvidence grounded %#v; want nothing", h)
+	}
+}
+
+// Codex gate review of #796 at 84f714c, MINOR hints.go:738: the digit rule must read the whole ask, not the clip.
+func TestAskWithADigitPastTheClipIsDropped(t *testing.T) {
+	text := "Can we " + strings.Repeat("a", 140) + " confirm 7?"
+	if h, ok := GroundHint(HintLine{T: "ask", Text: text}, hintTestUnits()); ok {
+		t.Fatalf("an ask with a digit past the 140-rune clip passed as %#v", h)
+	}
+}
+
+// Codex gate review of #796 at 84f714c, MINOR hints.go:602: a non-string text on a factual line must not reject it.
+func TestFactualLineWithNonStringTextStillGrounds(t *testing.T) {
+	for _, raw := range []string{
+		`{"t":"answer","src":"notes","id":"N1","text":{"x":1}}`,
+		`{"t":"answer","src":"notes","id":"N1","text":42}`,
+	} {
+		line, ok := ParseHintLine(raw)
+		if !ok {
+			t.Fatalf("factual line %s was rejected before grounding", raw)
+		}
+		h, ok := GroundHint(line, hintTestUnits())
+		if !ok || h.Text != "No evidence that Acme signed the deal." {
+			t.Fatalf("factual line %s grounded as %#v, %v; want unit N1", raw, h, ok)
+		}
+	}
+	if _, ok := ParseHintLine(`{"t":"ask","text":{"x":1}}`); ok {
+		t.Fatal("an ask with a non-string text parsed")
+	}
+}
+
+// Codex gate review of #796 at 84f714c, MAJOR chat.go:314 (gate part): the gate's unterminated tail is bounded.
+func TestHintGateBoundsALineWithoutANewline(t *testing.T) {
+	var gate HintGate
+	chunk := `{"t":"ask","text":"` + strings.Repeat("a", 1024)
+	var err error
+	for i := 0; i < hintLineMax/1024+2 && err == nil; i++ {
+		_, err = gate.Feed(chunk)
+	}
+	if !errors.Is(err, ErrHintLineTooLong) {
+		t.Fatalf("Feed after more than %d bytes without a newline = %v, want ErrHintLineTooLong", hintLineMax, err)
+	}
+	if len(gate.buf) > hintLineMax {
+		t.Fatalf("the gate still holds %d bytes", len(gate.buf))
+	}
+}
+
+// Codex gate review of #796 at 84f714c, MINOR hints.go:118: ordinary captions must not push a pending question.
+func TestOrdinaryCaptionsDoNotDelayAPendingQuestion(t *testing.T) {
+	start := hintTestTime()
+	t.Run("before the first run", func(t *testing.T) {
+		tr := &HintTrigger{}
+		tr.OnCaption(hintTestSegment(LiveThem, "What is the synthetic deadline?"), start)
+		tr.OnCaption(hintTestSegment(LiveThem, "and some ordinary synthetic speech"), start.Add(100*time.Millisecond))
+		requireNextAt(t, tr, start.Add(hintQuestionWait))
+		if !tr.Due(start.Add(hintQuestionWait)) {
+			t.Fatal("an ordinary caption after the question delayed it past its 300 ms coalesce")
+		}
+	})
+	t.Run("inside the gap", func(t *testing.T) {
+		tr := &HintTrigger{}
+		tr.OnCaption(hintTestSegment(LiveThem, "What is the synthetic first question?"), start)
+		runAt := start.Add(hintQuestionWait)
+		if !tr.Due(runAt) {
+			t.Fatal("the first question was not due")
+		}
+		tr.Started(runAt)
+		tr.Finished(runAt, HintRan)
+		tr.OnCaption(hintTestSegment(LiveThem, "When is the synthetic checkpoint?"), runAt.Add(time.Second))
+		for i := 2; i <= 5; i++ {
+			at := runAt.Add(time.Duration(i) * time.Second)
+			tr.OnCaption(hintTestSegment(LiveThem, "ordinary synthetic speech"), at)
+			if tr.Due(at) {
+				t.Fatalf("the question ran inside its 6 s gap at +%ds", i)
+			}
+		}
+		requireNextAt(t, tr, runAt.Add(hintQuestionGap))
+		if !tr.Due(runAt.Add(hintQuestionGap)) {
+			t.Fatal("ordinary captions pushed the pending question past its 6 s gap end")
+		}
+	})
 }

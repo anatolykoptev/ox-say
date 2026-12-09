@@ -249,7 +249,26 @@ func withStream(raw []byte) ([]byte, error) {
 	return json.Marshal(body)
 }
 
+// Bounds of one streamed answer, all in bytes. A server or model that outgrows one ends the call with a typed error
+// instead of growing a buffer without limit.
+const (
+	streamFrameMax   = 64 << 10  // one SSE line, newline included
+	streamContentMax = 256 << 10 // all content deltas of one answer together
+	hintLineMax      = 16 << 10  // the unterminated tail HintGate holds while a hint line has no newline yet
+)
+
+// ErrStreamTooLarge: one SSE frame or the answer's content outgrew its bound (streamFrameMax, streamContentMax).
+var ErrStreamTooLarge = errors.New("meeting: the streamed answer is too large")
+
+// ErrHintLineTooLong: a hint reply line outgrew hintLineMax without a newline.
+var ErrHintLineTooLong = errors.New("meeting: a hint reply line is too long")
+
+// ErrStreamServerError: the server sent an error object inside the stream. The error carries the server's own type
+// and message (clipped, as StatusError.Detail), never the raw frame: a frame can echo the prompt.
+var ErrStreamServerError = errors.New("meeting: the model reported an error mid-stream")
+
 type streamChunk struct {
+	Error   json.RawMessage `json:"error"`
 	Choices []struct {
 		Delta struct {
 			Content string `json:"content"`
@@ -261,6 +280,7 @@ type streamChunk struct {
 type streamState struct {
 	content   bool
 	truncated bool
+	bytes     int
 }
 
 // streamLine handles one SSE line. done means the terminal [DONE] arrived. Malformed JSON in a data line makes the
@@ -284,6 +304,14 @@ func streamLine(ctx context.Context, line string, onDelta func(string), state *s
 	if json.Unmarshal([]byte(data), &chunk) != nil {
 		return false, ErrUnreadableAnswer
 	}
+	// An error envelope has no choices; it is checked first so it is never skipped as an empty chunk, and it fails the
+	// call even after content was forwarded.
+	if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
+		if detail := errorDetail([]byte(data)); detail != "" {
+			return false, fmt.Errorf("%w: %s", ErrStreamServerError, detail)
+		}
+		return false, ErrStreamServerError
+	}
 	if len(chunk.Choices) == 0 {
 		return false, nil
 	}
@@ -291,6 +319,10 @@ func streamLine(ctx context.Context, line string, onDelta func(string), state *s
 	if choice.Delta.Content != "" {
 		if err := ctx.Err(); err != nil {
 			return false, err
+		}
+		state.bytes += len(choice.Delta.Content)
+		if state.bytes > streamContentMax {
+			return false, fmt.Errorf("%w: content over %d bytes", ErrStreamTooLarge, streamContentMax)
 		}
 		state.content = true
 		onDelta(choice.Delta.Content)
@@ -305,13 +337,19 @@ func streamLine(ctx context.Context, line string, onDelta func(string), state *s
 }
 
 func readChatStream(ctx context.Context, body io.Reader, onDelta func(string)) error {
-	reader := bufio.NewReader(body)
+	// The reader's buffer is the frame bound: ReadSlice never grows it, so a frame without a newline fails with
+	// bufio.ErrBufferFull once it fills streamFrameMax.
+	reader := bufio.NewReaderSize(body, streamFrameMax)
 	state := &streamState{}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		line, readErr := reader.ReadString('\n')
+		slice, readErr := reader.ReadSlice('\n')
+		if errors.Is(readErr, bufio.ErrBufferFull) {
+			return fmt.Errorf("%w: an SSE frame over %d bytes", ErrStreamTooLarge, streamFrameMax)
+		}
+		line := string(slice)
 		if len(line) > 0 {
 			done, err := streamLine(ctx, line, onDelta, state)
 			if err != nil {

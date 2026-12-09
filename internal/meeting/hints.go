@@ -66,12 +66,16 @@ const (
 )
 
 // HintTrigger is the pure timing state machine of one hint session. It has no clock of its own: every method takes
-// the time the caller observes, so tests and the worker pin time exactly.
+// the time the caller observes, so tests and the worker pin time exactly. Each lane keeps its own deadline: a pending
+// question is due at questionAt (and its gap end), the volume lane at volumeAt (and its gap end); the timer is armed
+// for the earliest of them, so ordinary captions never push a pending question later.
 type HintTrigger struct {
 	newChars     int
 	lastThem     time.Time
 	lastQuestion bool
 	question     bool
+	questionAt   time.Time
+	volumeAt     time.Time
 
 	inFlight      bool
 	again         bool
@@ -106,30 +110,55 @@ func (t *HintTrigger) OnCaption(seg LiveSegment, now time.Time) {
 	t.lastQuestion = LooksLikeQuestion(text)
 	if t.lastQuestion {
 		t.question = true
+		t.questionAt = now.Add(hintQuestionWait)
 	}
+	t.volumeAt = now.Add(hintDebounce)
 	if t.inFlight {
 		t.again = true
 		return
 	}
-	wait := hintDebounce
-	if t.lastQuestion {
-		wait = hintQuestionWait
-	}
-	t.arm(now.Add(wait))
+	t.rearm()
 }
 
-func (t *HintTrigger) arm(at time.Time) {
-	t.armed = true
-	t.at = at
+func laterOf(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// laneTimes returns when each pending lane becomes runnable; ok is false for a lane with nothing pending.
+func (t *HintTrigger) laneTimes() (question time.Time, questionOK bool, volume time.Time, volumeOK bool) {
+	if t.question {
+		question, questionOK = laterOf(t.questionAt, t.gapEnd(hintQuestionGap)), true
+	}
+	if t.newChars >= hintVolumeChars {
+		volume, volumeOK = laterOf(t.volumeAt, t.gapEnd(hintVolumeGap)), true
+	}
+	return
+}
+
+// rearm arms the timer for the earliest runnable lane, no sooner than a pending retry; nothing pending disarms it.
+func (t *HintTrigger) rearm() {
+	question, questionOK, volume, volumeOK := t.laneTimes()
+	t.armed = false
+	for _, c := range []struct {
+		at time.Time
+		ok bool
+	}{{question, questionOK}, {volume, volumeOK}} {
+		if !c.ok {
+			continue
+		}
+		at := laterOf(c.at, t.retryAfter)
+		if !t.armed || at.Before(t.at) {
+			t.armed, t.at = true, at
+		}
+	}
 }
 
 // Next is the armed timer, ok=false when no timer is armed.
 func (t *HintTrigger) Next() (at time.Time, ok bool) {
 	return t.at, t.armed
-}
-
-func (t *HintTrigger) gapReady(now time.Time, gap time.Duration) bool {
-	return t.lastRun.IsZero() || !now.Before(t.lastRun.Add(gap))
 }
 
 func (t *HintTrigger) gapEnd(gap time.Duration) time.Time {
@@ -139,41 +168,23 @@ func (t *HintTrigger) gapEnd(gap time.Duration) time.Time {
 	return t.lastRun.Add(gap)
 }
 
-// Due evaluates an armed timer. When input is present but its lane's gap has not ended, the timer is re-armed for
-// the earliest gap end; when there is nothing worth running for, it is dropped.
+// Due evaluates an armed timer. A lane runs once its own deadline and its gap have passed; otherwise the timer is
+// re-armed for the earliest lane, or dropped when nothing is pending.
 func (t *HintTrigger) Due(now time.Time) bool {
 	if !t.armed || t.inFlight || now.Before(t.at) {
 		return false
 	}
 	t.armed = false
 	if !t.retryAfter.IsZero() && now.Before(t.retryAfter) {
-		t.arm(t.retryAfter)
+		t.rearm()
 		return false
 	}
-	if !t.retryAfter.IsZero() {
-		t.retryAfter = time.Time{}
-	}
-	question := t.question
-	volume := t.newChars >= hintVolumeChars
-	if question && t.gapReady(now, hintQuestionGap) {
+	t.retryAfter = time.Time{}
+	question, questionOK, volume, volumeOK := t.laneTimes()
+	if (questionOK && !now.Before(question)) || (volumeOK && !now.Before(volume)) {
 		return true
 	}
-	if volume && t.gapReady(now, hintVolumeGap) {
-		return true
-	}
-	var rearm time.Time
-	if question {
-		rearm = t.gapEnd(hintQuestionGap)
-	}
-	if volume {
-		at := t.gapEnd(hintVolumeGap)
-		if rearm.IsZero() || (!at.IsZero() && at.Before(rearm)) {
-			rearm = at
-		}
-	}
-	if !rearm.IsZero() && rearm.After(now) {
-		t.arm(rearm)
-	}
+	t.rearm()
 	return false
 }
 
@@ -202,12 +213,8 @@ func (t *HintTrigger) Finished(now time.Time, outcome HintOutcome) {
 	switch outcome {
 	case HintRan:
 		t.lastRun = t.started
-		if t.again && !t.lastThem.IsZero() {
-			wait := hintDebounce
-			if t.lastQuestion {
-				wait = hintQuestionWait
-			}
-			t.arm(t.lastThem.Add(wait))
+		if t.again {
+			t.rearm()
 		}
 	case HintHeld, HintFailed:
 		t.newChars += t.startChars
@@ -220,7 +227,7 @@ func (t *HintTrigger) Finished(now time.Time, outcome HintOutcome) {
 			wait = hintFailBackoff
 		}
 		t.retryAfter = now.Add(wait)
-		t.arm(t.retryAfter)
+		t.rearm()
 	}
 	t.again = false
 	t.started = time.Time{}
@@ -305,16 +312,14 @@ type hintUnit struct {
 	eligible     bool
 }
 
-// Units is one immutable evidence snapshot: the notes text and captions exactly as one prompt saw them. A reply must
-// be grounded against the same Units value that prompt was built from. Version is a hash of the notes text and the
-// last caption sequence; a worker compares it with the current snapshot and drops a reply whose version no longer
-// matches after a notes edit or a new caption.
+// Units is one raw evidence snapshot: the notes text and captions exactly as one prompt saw them, split into units.
+// It identifies a snapshot (Version, SameSnapshot) and cannot ground a reply: only the PromptEvidence a prompt was
+// built from can. Version is a hash of the notes text and the last caption sequence; a worker compares it with the
+// current snapshot and drops a reply whose version no longer matches after a notes edit or a new caption.
 type Units struct {
 	Version    string
-	language   string
 	notes      []hintUnit
 	transcript []hintUnit
-	byID       map[string]hintUnit
 }
 
 func hintCaptionSeq(index int, caption LiveSegment) int {
@@ -335,38 +340,31 @@ func hintUnitsVersion(notes string, captions []LiveSegment) string {
 
 // HintUnits builds the evidence units of one snapshot. Every non-empty notes line keeps only trailing whitespace
 // trimmed; every transcript caption keeps its seq (or its one-based position when the input has none), its speaker and
-// its exact text. Units longer than hintUnitRunes are retained only so references to them can be dropped: they are
-// never numbered in the prompt, never truncated and never eligible for grounding.
+// its exact text. Units longer than hintUnitRunes are never numbered in the prompt, never truncated and never
+// eligible for grounding.
 func HintUnits(notes string, captions []LiveSegment) Units {
-	u := Units{
-		Version: hintUnitsVersion(notes, captions),
-		byID:    map[string]hintUnit{},
-	}
+	u := Units{Version: hintUnitsVersion(notes, captions)}
 	for i, line := range strings.Split(notes, "\n") {
 		text := strings.TrimRightFunc(line, unicode.IsSpace)
 		if text == "" {
 			continue
 		}
-		unit := hintUnit{
+		u.notes = append(u.notes, hintUnit{
 			id:       fmt.Sprintf("N%d", i+1),
 			src:      "notes",
 			text:     text,
 			eligible: utf8.RuneCountInString(text) <= hintUnitRunes,
-		}
-		u.notes = append(u.notes, unit)
-		u.byID[unit.id] = unit
+		})
 	}
 	for i, caption := range captions {
-		unit := hintUnit{
+		u.transcript = append(u.transcript, hintUnit{
 			id:           fmt.Sprintf("T%d", hintCaptionSeq(i, caption)),
 			src:          "transcript",
 			text:         caption.Text,
 			speaker:      caption.Channel,
 			captionIndex: i,
 			eligible:     strings.TrimSpace(caption.Text) != "" && utf8.RuneCountInString(caption.Text) <= hintUnitRunes,
-		}
-		u.transcript = append(u.transcript, unit)
-		u.byID[unit.id] = unit
+		})
 	}
 	return u
 }
@@ -376,9 +374,26 @@ func (u Units) SameSnapshot(other Units) bool {
 	return u.Version == other.Version
 }
 
-func (u Units) withLanguage(language string) Units {
-	u.language = hintLanguage(language)
-	return u
+// PromptEvidence is the evidence one hint prompt numbered: exactly the units BuildHintPrompt printed, recorded as it
+// printed them, plus the UI language the labels are written in. It is the only input GroundHint accepts, and only
+// BuildHintPrompt fills it; the zero value grounds nothing. Version is the Units.Version of the snapshot the prompt
+// was built from.
+type PromptEvidence struct {
+	Version  string
+	language string
+	byID     map[string]hintUnit
+}
+
+// SameSnapshot reports whether the prompt was built from the snapshot u.
+func (e PromptEvidence) SameSnapshot(u Units) bool {
+	return e.Version == u.Version
+}
+
+func (e *PromptEvidence) add(unit hintUnit) {
+	if e.byID == nil {
+		e.byID = map[string]hintUnit{}
+	}
+	e.byID[unit.id] = unit
 }
 
 func hintLanguage(language string) string {
@@ -389,11 +404,13 @@ func hintLanguage(language string) string {
 	return "en"
 }
 
-func renderHintNoteUnits(units Units) string {
+// renderHintNoteUnits renders every eligible notes unit and records each one it printed in evidence.
+func renderHintNoteUnits(units Units, evidence *PromptEvidence) string {
 	var lines []string
 	for _, unit := range units.notes {
 		if unit.eligible {
 			lines = append(lines, unit.id+": "+unit.text)
+			evidence.add(unit)
 		}
 	}
 	return strings.Join(lines, "\n")
@@ -427,54 +444,39 @@ func newestWholeHintLines(lines []string, limit int) int {
 	return kept
 }
 
-// renderHintTranscriptUnits renders the eligible captions in [from, to) that fit the window, newest kept, and marks
-// each one it printed in shown.
-func renderHintTranscriptUnits(units Units, from, to, limit int, shown map[string]bool) string {
-	var lines, ids []string
+// renderHintTranscriptUnits renders the eligible captions in [from, to) that fit the window, newest kept, and records
+// each one it printed in evidence. A caption cut from the window was never numbered for the model, so a reference to
+// it is a guess and finds nothing.
+func renderHintTranscriptUnits(units Units, from, to, limit int, evidence *PromptEvidence) string {
+	var lines []string
+	var candidates []hintUnit
 	for _, unit := range units.transcript {
 		if unit.captionIndex < from || unit.captionIndex >= to || !unit.eligible {
 			continue
 		}
 		lines = append(lines, unit.id+": "+hintPromptSpeaker(unit.speaker)+": "+unit.text)
-		ids = append(ids, unit.id)
+		candidates = append(candidates, unit)
 	}
 	kept := newestWholeHintLines(lines, limit)
-	for _, id := range ids[len(ids)-kept:] {
-		shown[id] = true
+	for _, unit := range candidates[len(candidates)-kept:] {
+		evidence.add(unit)
 	}
 	return strings.Join(lines[len(lines)-kept:], "\n")
 }
 
-// onlyShownCaptions returns u with every caption the prompt did not print made ineligible: a caption cut from the
-// window was never numbered for the model, so a reference to it is a guess and is dropped.
-func (u Units) onlyShownCaptions(shown map[string]bool) Units {
-	transcript := make([]hintUnit, len(u.transcript))
-	byID := make(map[string]hintUnit, len(u.byID))
-	for id, unit := range u.byID {
-		byID[id] = unit
-	}
-	for i, unit := range u.transcript {
-		unit.eligible = unit.eligible && shown[unit.id]
-		transcript[i] = unit
-		byID[unit.id] = unit
-	}
-	u.transcript = transcript
-	u.byID = byID
-	return u
-}
-
-// BuildHintPrompt builds the stable system prompt and the per-call user prompt, and returns the evidence snapshot
-// those prompts were built from. In the returned Units only the units the prompt numbered are eligible (a caption cut
-// from the transcript window is not). Grounding a reply against anything but that returned Units value is a caller bug.
-func BuildHintPrompt(c HintContext, memory string, shown []Hint, earlier, fresh []LiveSegment) (system, user string, units Units) {
+// BuildHintPrompt builds the stable system prompt and the per-call user prompt, and returns the evidence those prompts
+// numbered. GroundHint takes only that PromptEvidence, so a reply cannot be grounded against a unit the model was not
+// shown (an over-cap unit, or a caption cut from the transcript window).
+func BuildHintPrompt(c HintContext, memory string, shown []Hint, earlier, fresh []LiveSegment) (system, user string, evidence PromptEvidence) {
 	language := strings.TrimSpace(c.Language)
 	if language == "" {
 		language = "the language Them is speaking"
 	}
 	captions := append([]LiveSegment{}, earlier...)
 	captions = append(captions, fresh...)
-	units = HintUnits(c.Notes, captions).withLanguage(language)
-	notes := renderHintNoteUnits(units)
+	units := HintUnits(c.Notes, captions)
+	evidence = PromptEvidence{Version: units.Version, language: hintLanguage(language), byID: map[string]hintUnit{}}
+	notes := renderHintNoteUnits(units, &evidence)
 	if notes == "" {
 		notes = "(none)"
 	}
@@ -500,21 +502,19 @@ func BuildHintPrompt(c HintContext, memory string, shown []Hint, earlier, fresh 
 			b.WriteByte('\n')
 		}
 	}
-	shownCaptions := map[string]bool{}
-	earlierText := renderHintTranscriptUnits(units, 0, len(earlier), hintEarlierChars, shownCaptions)
+	earlierText := renderHintTranscriptUnits(units, 0, len(earlier), hintEarlierChars, &evidence)
 	if earlierText == "" {
 		earlierText = "(none)"
 	}
-	freshText := renderHintTranscriptUnits(units, len(earlier), len(captions), hintNewChars, shownCaptions)
+	freshText := renderHintTranscriptUnits(units, len(earlier), len(captions), hintNewChars, &evidence)
 	if freshText == "" {
 		freshText = "(none)"
 	}
-	units = units.onlyShownCaptions(shownCaptions)
 	b.WriteString("Transcript, earlier part:\n")
 	b.WriteString(earlierText)
 	b.WriteString("\nTranscript, NEW:\n")
 	b.WriteString(freshText)
-	return system, b.String(), units
+	return system, b.String(), evidence
 }
 
 const hintSkip = "[skip]"
@@ -553,12 +553,19 @@ func (g *HintGate) takeLines() []string {
 }
 
 // Feed appends one content delta and returns every complete line the reply is known not to hold back for [skip].
-func (g *HintGate) Feed(delta string) []string {
+// ErrHintLineTooLong means the unterminated tail outgrew hintLineMax: the buffered tail is discarded and the caller
+// ends the reply as failed.
+func (g *HintGate) Feed(delta string) ([]string, error) {
 	g.buf += delta
 	if g.skipPending() {
-		return nil
+		return nil, nil
 	}
-	return g.takeLines()
+	lines := g.takeLines()
+	if len(g.buf) > hintLineMax {
+		g.buf = ""
+		return lines, ErrHintLineTooLong
+	}
+	return lines, nil
 }
 
 // Close ends the reply. skipped is true only when the whole reply, whitespace aside, was exactly [skip].
@@ -578,8 +585,9 @@ func (g *HintGate) Close() (lines []string, skipped bool) {
 }
 
 // HintLine is one parsed JSON line: either a memory update (Memory set, T empty) or one hint. T is the model's
-// type field. Text, Src and ID are raw model fields; GroundHint is the only place that validates them and renders
-// display text. Model quote and label fields are not represented: factual evidence is selected by ID only.
+// type field. Src and ID are raw model fields; Text is read only for the prose kinds (ask, general), so whatever a
+// factual line carries there cannot reject it. GroundHint is the only place that validates them and renders display
+// text. Model quote and label fields are not represented: factual evidence is selected by ID only.
 type HintLine struct {
 	Memory string
 	T      string
@@ -597,11 +605,11 @@ func ParseHintLine(line string) (HintLine, bool) {
 		return HintLine{}, false
 	}
 	var raw struct {
-		Memory *string `json:"memory"`
-		T      string  `json:"t"`
-		Text   string  `json:"text"`
-		Src    string  `json:"src"`
-		ID     string  `json:"id"`
+		Memory *string         `json:"memory"`
+		T      string          `json:"t"`
+		Text   json.RawMessage `json:"text"`
+		Src    string          `json:"src"`
+		ID     string          `json:"id"`
 	}
 	if err := json.Unmarshal([]byte(line[start:end+1]), &raw); err != nil {
 		return HintLine{}, false
@@ -610,7 +618,13 @@ func ParseHintLine(line string) (HintLine, bool) {
 		return HintLine{Memory: cutRunes(*raw.Memory, hintMemoryChars)}, true
 	}
 	kind := strings.TrimSpace(raw.T)
-	text := strings.TrimSpace(raw.Text)
+	var text string
+	if kind == "ask" || kind == "general" {
+		if len(raw.Text) > 0 && json.Unmarshal(raw.Text, &text) != nil {
+			return HintLine{}, false
+		}
+		text = strings.TrimSpace(text)
+	}
 	src := strings.TrimSpace(raw.Src)
 	id := strings.TrimSpace(raw.ID)
 	if kind == "" || (text == "" && id == "") {
@@ -723,19 +737,22 @@ func generalFirstPerson(text string) bool {
 	return false
 }
 
-// GroundHint applies the live-hint grounding contract and returns a wire-ready Hint. A factual answer/note selects
-// one eligible unit by source and ID; its display text is that whole unit byte-for-byte and its label is computed in
+// GroundHint applies the live-hint grounding contract and returns a wire-ready Hint. It grounds only against the
+// PromptEvidence of the prompt the reply answers, never a raw Units. A factual answer/note selects one unit that
+// prompt numbered, by source and ID; its display text is that whole unit byte-for-byte and its label is computed in
 // code. A missing hint names the Them caption whose question is not answered in the notes. An ask remains model
 // prose because it asserts nothing, but any digit drops it; general remains unverified model knowledge and may not
 // speak in the first person.
-func GroundHint(l HintLine, units Units) (Hint, bool) {
+func GroundHint(l HintLine, evidence PromptEvidence) (Hint, bool) {
 	kind := strings.TrimSpace(l.T)
-	text := cutRunes(strings.TrimSpace(l.Text), 140)
+	full := strings.TrimSpace(l.Text)
+	text := cutRunes(full, 140)
 	src := strings.TrimSpace(l.Src)
 	id := strings.TrimSpace(l.ID)
 	switch kind {
 	case "ask":
-		if text == "" || src != "" || id != "" || hintHasDigit(text) {
+		// The digit rule reads the whole ask, before the clip: a digit past the cap is still a claimed number.
+		if text == "" || src != "" || id != "" || hintHasDigit(full) {
 			return Hint{}, false
 		}
 		return Hint{Kind: kind, Text: text}, true
@@ -748,16 +765,16 @@ func GroundHint(l HintLine, units Units) (Hint, bool) {
 		if id == "" || hintUnitIDSrc(id) != "transcript" || (src != "" && src != "transcript") {
 			return Hint{}, false
 		}
-		unit, ok := units.byID[id]
+		unit, ok := evidence.byID[id]
 		if !ok || !unit.eligible || unit.speaker != LiveThem {
 			return Hint{}, false
 		}
-		return groundedHint(kind, unit, HintLabelNotInNotes, units.language), true
+		return groundedHint(kind, unit, HintLabelNotInNotes, evidence.language), true
 	case "answer", "note":
 		if (src != "notes" && src != "transcript") || hintUnitIDSrc(id) != src {
 			return Hint{}, false
 		}
-		unit, ok := units.byID[id]
+		unit, ok := evidence.byID[id]
 		if !ok || !unit.eligible {
 			return Hint{}, false
 		}
@@ -765,7 +782,7 @@ func GroundHint(l HintLine, units Units) (Hint, bool) {
 		if !ok {
 			return Hint{}, false
 		}
-		return groundedHint(kind, unit, label, units.language), true
+		return groundedHint(kind, unit, label, evidence.language), true
 	default:
 		return Hint{}, false
 	}
