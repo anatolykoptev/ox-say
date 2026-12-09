@@ -1,6 +1,7 @@
 package meeting
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -218,4 +219,148 @@ func (h HTTPChat) Complete(ctx context.Context, r Request) (string, error) {
 		return out.Choices[0].Message.Content, ErrTruncated
 	}
 	return out.Choices[0].Message.Content, nil
+}
+
+// withStream is Body plus the one field streaming adds. It is the last merge, so an engine extra cannot switch the
+// stream back off.
+func withStream(raw []byte) ([]byte, error) {
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return nil, err
+	}
+	body["stream"] = json.RawMessage("true")
+	return json.Marshal(body)
+}
+
+type streamChunk struct {
+	Choices []struct {
+		Delta struct {
+			Content string `json:"content"`
+		} `json:"delta"`
+		FinishReason string `json:"finish_reason"`
+	} `json:"choices"`
+}
+
+type streamState struct {
+	content   bool
+	truncated bool
+}
+
+// streamLine handles one SSE line. done means the terminal [DONE] arrived. Malformed JSON in a data line makes the
+// whole answer unreadable; event names, comments and blank lines are not content.
+func streamLine(line string, onDelta func(string), state *streamState) (done bool, err error) {
+	line = strings.TrimRight(line, "\r\n")
+	if !strings.HasPrefix(line, "data:") {
+		return false, nil
+	}
+	data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+	if data == "" {
+		return false, nil
+	}
+	if data == "[DONE]" {
+		return true, nil
+	}
+	var chunk streamChunk
+	if json.Unmarshal([]byte(data), &chunk) != nil {
+		return false, ErrUnreadableAnswer
+	}
+	if len(chunk.Choices) == 0 {
+		return false, nil
+	}
+	choice := chunk.Choices[0]
+	if choice.Delta.Content != "" {
+		state.content = true
+		onDelta(choice.Delta.Content)
+	}
+	if choice.FinishReason == "length" {
+		state.truncated = true
+	}
+	return false, nil
+}
+
+func readChatStream(body io.Reader, onDelta func(string)) error {
+	reader := bufio.NewReader(body)
+	state := &streamState{}
+	for {
+		line, readErr := reader.ReadString('\n')
+		if len(line) > 0 {
+			done, err := streamLine(line, onDelta, state)
+			if err != nil {
+				return err
+			}
+			if done {
+				if state.truncated {
+					return ErrTruncated
+				}
+				return nil
+			}
+		}
+		if readErr == nil {
+			continue
+		}
+		if errors.Is(readErr, io.EOF) {
+			if state.truncated {
+				return ErrTruncated
+			}
+			if !state.content {
+				return ErrUnreadableAnswer
+			}
+			return nil
+		}
+		return readErr
+	}
+}
+
+// Stream sends the same chat completion as Complete with stream:true and forwards only content deltas. Reasoning
+// deltas are part of the server's JSON objects but are never passed to onDelta.
+func (h HTTPChat) Stream(ctx context.Context, r Request, onDelta func(string)) error {
+	raw, err := h.Body(r)
+	if err != nil {
+		return err
+	}
+	raw, err = withStream(raw)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.BaseURL+"/v1/chat/completions", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if h.Key != nil {
+		key, err := h.Key()
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(key))
+	}
+	client := h.Client
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if r.Schema != nil && resp.StatusCode == http.StatusOK && len(resp.Header.Values("Warning")) > 0 {
+		return ErrUnenforcedSchema
+	}
+	if resp.StatusCode != http.StatusOK {
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		if err != nil {
+			return err
+		}
+		return classifyStatus(resp.StatusCode, data)
+	}
+	if err := readChatStream(resp.Body, onDelta); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+	return nil
 }
