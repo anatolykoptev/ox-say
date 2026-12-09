@@ -61,7 +61,10 @@ const (
 	// the transcript keeps the voices (Turn.Voice), and nothing but WorkDir may ever hold an embedding.
 	DiarizationJSON = "diarization.json"
 	// SpeakersJSON is what the user decided about the voices (SpeakerState).
-	SpeakersJSON     = "speakers.json"
+	SpeakersJSON = "speakers.json"
+	// RosterJSON is what the call window told us about the participants; it is
+	// observations and evidence, never a user edit.
+	RosterJSON       = "roster.json"
 	NotesJSON        = "notes.json"
 	NotesMD          = "notes.md"
 	WorkDir          = "work"

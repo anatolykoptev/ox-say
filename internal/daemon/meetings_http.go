@@ -39,6 +39,7 @@ func (d *Daemon) meetingRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /v1/meetings/{id}", d.handleMeetingRename)
 	mux.HandleFunc("GET /v1/meetings/{id}/audio", d.handleMeetingAudio)
 	mux.HandleFunc("GET /v1/meetings/{id}/live", d.handleMeetingLive)
+	mux.HandleFunc("POST /v1/meetings/{id}/roster", d.handleMeetingRoster)
 	mux.HandleFunc("POST /v1/meetings/{id}/finish", d.handleMeetingFinish)
 	mux.HandleFunc("POST /v1/meetings/{id}/notes", d.handleMeetingNotes)
 	mux.HandleFunc("DELETE /v1/meetings/{id}", d.handleMeetingDelete)
@@ -303,9 +304,10 @@ func (d *Daemon) handleMeetingList(w http.ResponseWriter, _ *http.Request) {
 // meetingDetail is one meeting with the texts the caller asked for.
 type meetingDetail struct {
 	meeting.Manifest
-	VoicesRetryable *bool  `json:"voices_retryable,omitempty"` // see meetingSummary
-	NotesMD         string `json:"notes_md,omitempty"`
-	TranscriptMD    string `json:"transcript_md,omitempty"`
+	VoicesRetryable *bool             `json:"voices_retryable,omitempty"` // see meetingSummary
+	NotesMD         string            `json:"notes_md,omitempty"`
+	TranscriptMD    string            `json:"transcript_md,omitempty"`
+	AutoNames       map[string]string `json:"auto_names,omitempty"`
 }
 
 func (d *Daemon) handleMeetingGet(w http.ResponseWriter, r *http.Request) {
@@ -315,6 +317,9 @@ func (d *Daemon) handleMeetingGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := meetingDetail{Manifest: d.publicManifest(*m), VoicesRetryable: voicesField(*m, d.Meet.VoicesRetryable(*m))}
+	if dir, derr := d.Meet.Store.Dir(m.ID); derr == nil {
+		out.AutoNames = autoNamesForMeeting(dir, m.Labels.Me)
+	}
 	include := includeSet(r.URL.Query().Get("include"))
 	if include["notes"] {
 		if out.NotesMD, err = d.Meet.Store.Text(m.ID, meeting.NotesMD); err != nil {

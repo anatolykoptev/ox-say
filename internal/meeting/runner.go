@@ -879,6 +879,9 @@ func (r *Runner) transcribe(ctx context.Context, id string, sl *stageLog) error 
 	if err != nil {
 		return err
 	}
+	// The final observation can land after transcription has started; re-decide
+	// the roster here, immediately before transcript.md is written.
+	st.Auto = DecideAuto(LoadRoster(dir), shown.Labels.Me)
 	shown, display := Present(shown, st, turns)
 	if err := vproject.WriteAtomic(filepath.Join(dir, TranscriptMD), []byte(TranscriptMarkdown(shown, display)), 0o600); err != nil {
 		return err
