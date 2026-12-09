@@ -227,8 +227,8 @@ func TestSkipAfterAReleasedLineIsNotASkip(t *testing.T) {
 
 func TestLinesAreReleasedAsTheyClose(t *testing.T) {
 	first := `{"memory":"synthetic memory"}`
-	second := `{"k":"answer","text":"synthetic answer","src":"general","quote":""}`
-	third := `{"k":"note","text":"synthetic note","src":"general","quote":""}`
+	second := `{"t":"answer","text":"synthetic answer","src":"general","quote":""}`
+	third := `{"t":"note","text":"synthetic note","src":"general","quote":""}`
 	var gate HintGate
 	feeds := []string{
 		first[:10],
@@ -287,7 +287,7 @@ func TestProseIsIgnored(t *testing.T) {
 	}
 }
 
-func TestParseHintLineReadsMemoryAndCutsHintText(t *testing.T) {
+func TestParseHintLineReadsMemoryAndHintFields(t *testing.T) {
 	memory, ok := ParseHintLine(`{"memory":"` + strings.Repeat("m", hintMemoryChars+20) + `"}`)
 	if !ok {
 		t.Fatal("a memory line did not parse")
@@ -295,96 +295,157 @@ func TestParseHintLineReadsMemoryAndCutsHintText(t *testing.T) {
 	if utf8.RuneCountInString(memory.Memory) != hintMemoryChars {
 		t.Fatalf("memory length = %d, want %d", utf8.RuneCountInString(memory.Memory), hintMemoryChars)
 	}
-	line, ok := ParseHintLine(`prefix {"k":"answer","text":"` + strings.Repeat("x", 150) + `","src":"general","quote":""} suffix`)
+	line, ok := ParseHintLine(`prefix {"t":"answer","text":"` + strings.Repeat("x", 150) + `","src":"general","quote":""} suffix`)
 	if !ok {
 		t.Fatal("a hint line inside prose did not parse")
 	}
-	if line.K != "answer" || line.Src != "general" || utf8.RuneCountInString(line.Text) != 140 {
+	if line.T != "answer" || line.Src != "general" || utf8.RuneCountInString(line.Text) != 140 {
 		t.Fatalf("hint = %#v, want answer/general with text cut to 140 chars", line)
 	}
-	if _, ok := ParseHintLine(`{"k":"answer","text":"","src":"general"}`); ok {
-		t.Fatal("a hint with empty text parsed")
+	quoteOnly, ok := ParseHintLine(`{"t":"note","src":"transcript","quote":"Have you used Kubernetes?","label":"not in your notes"}`)
+	if !ok {
+		t.Fatal("a quote-only factual hint did not parse")
+	}
+	wantRendered := "not in your notes: Have you used Kubernetes?"
+	if quoteOnly.T != "note" || quoteOnly.Src != "transcript" || quoteOnly.Quote != "Have you used Kubernetes?" || quoteOnly.Label != "not in your notes" || quoteOnly.Text != wantRendered {
+		t.Fatalf("quote-only hint = %#v, want its type, source, quote, label and rendered text %q", quoteOnly, wantRendered)
+	}
+	if _, ok := ParseHintLine(`{"t":"answer","text":"","src":"general"}`); ok {
+		t.Fatal("a hint with neither text nor quote parsed")
 	}
 }
 
 func TestAQuoteThatIsNotInItsSourceIsDropped(t *testing.T) {
-	line := HintLine{K: "answer", Text: "A synthetic answer", Src: "notes", Quote: "absent synthetic words"}
-	if _, _, _, ok := GroundHint(line, "completely different synthetic notes", "synthetic transcript"); ok {
+	line := HintLine{T: "answer", Src: "notes", Quote: "absent synthetic words"}
+	if _, ok := GroundHint(line, "completely different synthetic notes", "synthetic transcript"); ok {
 		t.Fatal("a quote absent from its notes source passed grounding")
 	}
-	line.Text = "thetic words"
 	line.Quote = "thetic words"
-	if _, _, _, ok := GroundHint(line, "synthetic words", "synthetic transcript"); ok {
+	if _, ok := GroundHint(line, "synthetic words", "synthetic transcript"); ok {
 		t.Fatal("a partial-word quote passed grounding")
 	}
 }
 
 func TestQuoteMatchingIgnoresCasePunctuationAndYo(t *testing.T) {
-	line := HintLine{K: "answer", Text: "Ещё тариф 150 в час", Src: "notes", Quote: "Ещё, тариф 150 $/час"}
-	kind, text, src, ok := GroundHint(line, "Синтетическая заметка: еще тариф 150 $ / час.", "synthetic transcript")
-	if !ok || kind != "answer" || text != line.Text || src != "notes" {
-		t.Fatalf("GroundHint = %q %q %q %v, want the notes-grounded answer", kind, text, src, ok)
+	line := HintLine{T: "answer", Src: "notes", Quote: "Ещё, тариф 150 $/час"}
+	h, ok := GroundHint(line, "Синтетическая заметка: еще тариф 150 $ / час.", "synthetic transcript")
+	if !ok || h.Kind != "answer" || h.Text != line.Quote || h.Src != "notes" || h.Quote != line.Quote {
+		t.Fatalf("GroundHint = %#v, %v; want the verbatim notes quote", h, ok)
 	}
 }
 
-func TestAnInventedNumberNeverPasses(t *testing.T) {
-	notes := "Budget synthetic note: 150 units."
-	base := HintLine{K: "answer", Src: "notes", Quote: "Budget synthetic note: 150 units"}
-	base.Text = "The synthetic budget is 200 units"
-	if _, _, _, ok := GroundHint(base, notes, "synthetic transcript"); ok {
-		t.Fatal("an invented 200 passed grounding")
+func TestFactualHintsDisplayOnlyAVerbatimQuote(t *testing.T) {
+	notes := "Acme did not sign the deal"
+	line := HintLine{T: "note", Text: "Acme signed the deal", Src: "notes", Quote: "Acme signed the deal"}
+	if _, ok := GroundHint(line, notes, "synthetic transcript"); ok {
+		t.Fatal("a quote with the opposite polarity passed grounding")
 	}
-	base.Text = "The synthetic budget is 150 units"
-	if _, _, _, ok := GroundHint(base, notes, "synthetic transcript"); !ok {
-		t.Fatal("the grounded 150 was dropped")
+	line.Quote = "Acme did not sign the deal"
+	h, ok := GroundHint(line, notes, "synthetic transcript")
+	if !ok {
+		t.Fatal("the verbatim negative quote was dropped")
 	}
-}
-
-func TestARealQuoteCannotCarryAnInventedClaim(t *testing.T) {
-	line := HintLine{K: "note", Text: "Acme signed the deal", Src: "notes", Quote: "Project is in discovery"}
-	if _, _, _, ok := GroundHint(line, "Project is in discovery", "synthetic transcript"); ok {
-		t.Fatal("a real quote carried the invented claim")
+	if h.Text != "Acme did not sign the deal" || !strings.Contains(h.Text, "not") {
+		t.Fatalf("rendered hint = %q, want the verbatim quote containing not", h.Text)
 	}
-}
-
-func TestAHintNumberMustOccurInsideTheQuote(t *testing.T) {
-	line := HintLine{K: "note", Text: "Budget: 200 units", Src: "notes", Quote: "Budget: 150 units"}
-	if _, _, _, ok := GroundHint(line, "Budget: 150 units", "200 attendees"); ok {
-		t.Fatal("200 came from the transcript outside the quote and passed grounding")
+	if h.Quote != line.Quote || h.Src != "notes" || h.Label != "" {
+		t.Fatalf("wire fields = quote %q label %q src %q, want the verified quote and notes source", h.Quote, h.Label, h.Src)
 	}
 }
 
-func TestGroundedClaimsPassInEnglishAndRussian(t *testing.T) {
-	en := HintLine{K: "note", Text: "Acme signed the deal for 200 units", Src: "notes", Quote: "Acme signed the deal for 200 units"}
-	if _, _, _, ok := GroundHint(en, "Acme signed the deal for 200 units in March.", "synthetic transcript"); !ok {
-		t.Fatal("the grounded English claim was dropped")
+func TestFactualQuoteCannotBindAValueToTheWrongSubject(t *testing.T) {
+	notes := "Budget: 150 units; attendance: 200"
+	line := HintLine{T: "note", Src: "notes", Quote: "Budget: 200 units"}
+	if _, ok := GroundHint(line, notes, "synthetic transcript"); ok {
+		t.Fatal("a 200 bound to the wrong subject passed as a budget quote")
 	}
-	ru := HintLine{K: "note", Text: "Акме подпишет сделку на 200 единиц", Src: "notes", Quote: "Акме подписала сделку на 200 единиц"}
-	if _, _, _, ok := GroundHint(ru, "Акме подписала сделку на 200 единиц в марте.", "synthetic transcript"); !ok {
-		t.Fatal("the grounded Russian claim was dropped")
+}
+
+func TestLabelsAreAllowlistedAndCapped(t *testing.T) {
+	base := HintLine{T: "note", Src: "notes", Quote: "Acme did not sign the deal"}
+	notes := "Acme did not sign the deal"
+	for _, label := range []string{"Acme signed", "answer 2", "answer from notes they said"} {
+		line := base
+		line.Label = label
+		h, ok := GroundHint(line, notes, "synthetic transcript")
+		if !ok {
+			t.Fatalf("label %q dropped the whole hint", label)
+		}
+		if h.Label != "" || h.Text != base.Quote || h.Quote != base.Quote {
+			t.Fatalf("label %q survived as %q with text %q; want it removed and the quote kept", label, h.Label, h.Text)
+		}
+	}
+	line := base
+	line.Label = "from notes"
+	h, ok := GroundHint(line, notes, "synthetic transcript")
+	want := "from notes: " + base.Quote
+	if !ok || h.Label != "from notes" || h.Text != want {
+		t.Fatalf("valid label rendered as %#v, %v; want label from notes and text %q", h, ok, want)
+	}
+}
+
+func TestNotInNotesUsesTheTranscriptQuestionVerbatim(t *testing.T) {
+	line := HintLine{T: "note", Src: "transcript", Quote: "Have you used Kubernetes?", Label: "not in your notes"}
+	h, ok := GroundHint(line, "", "Them: Have you used Kubernetes?")
+	want := "not in your notes: Have you used Kubernetes?"
+	if !ok || h.Text != want || h.Quote != line.Quote || h.Label != "not in your notes" || h.Src != "transcript" {
+		t.Fatalf("not-in-notes hint = %#v, %v; want rendered text %q", h, ok, want)
+	}
+}
+
+func TestRussianVerbatimQuoteAndLabelPass(t *testing.T) {
+	notes := "Заплатить теперь надо в пятницу"
+	line := HintLine{T: "answer", Src: "notes", Quote: "Заплатить теперь надо в пятницу", Label: "из заметок"}
+	h, ok := GroundHint(line, notes, "synthetic transcript")
+	want := "из заметок: Заплатить теперь надо в пятницу"
+	if !ok || h.Text != want || h.Label != "из заметок" || h.Quote != line.Quote {
+		t.Fatalf("Russian hint = %#v, %v; want rendered text %q", h, ok, want)
+	}
+}
+
+func TestAQuoteOverFourteenWordsIsDropped(t *testing.T) {
+	words := []string{"alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima", "mike", "november", "oscar"}
+	notes := strings.Join(words, " ")
+	line := HintLine{T: "note", Src: "notes", Quote: strings.Join(words[:14], " ")}
+	if _, ok := GroundHint(line, notes, ""); !ok {
+		t.Fatal("a 14-word quote was dropped")
+	}
+	line.Quote = notes
+	if _, ok := GroundHint(line, notes, ""); ok {
+		t.Fatal("a 15-word quote passed grounding")
 	}
 }
 
 func TestSourceFreeAskCannotUseItsQuoteAsEvidence(t *testing.T) {
-	line := HintLine{K: "ask", Text: "Can we confirm the $999 deposit?", Quote: "999 deposit"}
-	if _, _, _, ok := GroundHint(line, "", ""); ok {
+	line := HintLine{T: "ask", Text: "Can we confirm the $999 deposit?", Quote: "999 deposit"}
+	if _, ok := GroundHint(line, "", ""); ok {
 		t.Fatal("a source-free ask used its own quote as digit evidence")
 	}
-	if _, _, _, ok := GroundHint(line, "", "The deposit is $999."); !ok {
+	withSrc := line
+	withSrc.Src = "transcript"
+	if _, ok := GroundHint(withSrc, "", "The deposit is $999."); ok {
+		t.Fatal("an ask carrying a source passed instead of keeping the source-free ask shape")
+	}
+	h, ok := GroundHint(line, "", "The deposit is $999.")
+	if !ok {
 		t.Fatal("a source-free ask grounded in the transcript was dropped")
+	}
+	if h.Text != line.Text || h.Quote != "" || h.Label != "" || h.Src != "" {
+		t.Fatalf("ask = %#v, want only the model question with no trusted quote, label or source", h)
 	}
 }
 
 func TestGeneralMayNotSpeakInTheFirstPerson(t *testing.T) {
 	for _, text := range []string{"I have 8 years of Go", "у меня 8 лет"} {
-		line := HintLine{K: "answer", Text: text, Src: "general"}
-		if _, _, _, ok := GroundHint(line, "", ""); ok {
+		line := HintLine{T: "answer", Text: text, Src: "general"}
+		if _, ok := GroundHint(line, "", ""); ok {
 			t.Fatalf("general first-person text %q passed grounding", text)
 		}
 	}
-	line := HintLine{K: "answer", Text: "Kubernetes: container orchestration", Src: "general"}
-	if _, _, _, ok := GroundHint(line, "", ""); !ok {
-		t.Fatal("a neutral general answer was dropped")
+	line := HintLine{T: "answer", Text: "Kubernetes: container orchestration", Src: "general"}
+	h, ok := GroundHint(line, "", "")
+	if !ok || h.Text != line.Text || h.Src != "general" || h.Quote != "" || h.Label != "" {
+		t.Fatalf("neutral general answer = %#v, %v; want the unverified general prose", h, ok)
 	}
 }
 
@@ -426,6 +487,12 @@ func TestPromptKeepsNotesInTheSystemMessageAndCapsTheWindows(t *testing.T) {
 	}
 	if !strings.Contains(system, "Write hints in: en.") {
 		t.Fatal("the system message does not pin the language")
+	}
+	if !strings.Contains(system, `{"t":"answer|note","src":"notes|transcript","quote":"exact words","label":"from notes"}`) {
+		t.Fatal("the system message does not use the quote-first t/quote/label shape")
+	}
+	if strings.Contains(system, `{"k"`) {
+		t.Fatal("the system message still uses the old k shape")
 	}
 	merged := "You: You first synthetic part you second synthetic part\nThem: Them synthetic question"
 	if !strings.Contains(user, merged) {
