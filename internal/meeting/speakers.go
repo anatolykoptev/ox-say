@@ -69,13 +69,34 @@ func LoadSpeakers(dir string) (SpeakerState, error) {
 	return st, nil
 }
 
-// effectiveName is the display name of id: the user's choice when there is
-// one, else the derived automatic name. Writes never move the second into the first.
-func (st SpeakerState) effectiveName(id string) string {
+// resolveName is the one precedence rule for a display name: the user's
+// choice when there is one, else the derived automatic name. The boolean
+// reports that the user's choice won. Writes never move the second into the first.
+func (st SpeakerState) resolveName(id string) (name string, userSet bool) {
 	if n := strings.TrimSpace(st.Names[id]); n != "" {
-		return n
+		return n, true
 	}
-	return strings.TrimSpace(st.Auto[id].Name)
+	return strings.TrimSpace(st.Auto[id].Name), false
+}
+
+// effectiveName is the display name of id.
+func (st SpeakerState) effectiveName(id string) string {
+	name, _ := st.resolveName(id)
+	return name
+}
+
+// AutoNames is the wire shape of the automatic layer: speaker id to display
+// name, with every id the user named omitted. It goes through resolveName so
+// the user-over-auto precedence exists in exactly one place.
+func AutoNames(st SpeakerState) map[string]string {
+	out := make(map[string]string, len(st.Auto))
+	for id := range st.Auto {
+		name, userSet := st.resolveName(id)
+		if !userSet && name != "" {
+			out[id] = name
+		}
+	}
+	return out
 }
 
 // SaveSpeakers writes speakers.json atomically; an empty state removes the file.

@@ -7,11 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/anatolykoptev/ox-say/internal/meeting"
 )
+
+var rosterCaptureSeq atomic.Int64
 
 func createRosterMeeting(t *testing.T, mux http.Handler) (id, dir string) {
 	t.Helper()
@@ -26,9 +29,13 @@ func createRosterMeeting(t *testing.T, mux http.Handler) (id, dir string) {
 	return created.ID, created.Dir
 }
 
-func rosterBody(t *testing.T, at float64, tiles []meeting.RosterTile) string {
+func rosterBody(t *testing.T, at float64, tiles []meeting.RosterTile, captureID ...string) string {
 	t.Helper()
-	raw, err := json.Marshal(meeting.Observation{AtS: at, Source: "meet", PageHost: "meet.google.com", Tiles: tiles})
+	id := fmt.Sprintf("capture-%d", rosterCaptureSeq.Add(1))
+	if len(captureID) != 0 {
+		id = captureID[0]
+	}
+	raw, err := json.Marshal(meeting.Observation{AtS: at, CaptureID: id, Source: "meet", PageHost: "meet.google.com", Tiles: tiles})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +57,7 @@ func postRoster(t *testing.T, mux http.Handler, id, body string) int {
 // stored privately, decided once in Go, and exposed both on the roster answer
 // and the additive meeting GET field.
 // Mutations: internal/daemon/meetings_http.go meetingRoutes, delete the roster route -> RED (404);
-// meetings_roster.go, remove the DecideAuto call -> RED (auto_names is empty);
+// meetings_roster.go, remove the DecideAuto call -> RED (roster.json has no decision);
 // meetings_http.go handleMeetingGet, remove AutoNames -> RED (GET lacks the field).
 func TestMeetingRosterPostAndGetAutoNames(t *testing.T) {
 	d, mux := meetingFixture(t, nil)
@@ -102,34 +109,108 @@ func TestMeetingRosterPostAndGetAutoNames(t *testing.T) {
 	}
 }
 
-// The endpoint accepts only a live recording or the minute after finish; an
-// old finished meeting is a conflict, and the refusal changes no meeting state.
+// The endpoint accepts only a live recording: once the meeting is finished the
+// roster is frozen, and the refusal changes no meeting state.
+// Mutation: meetings_roster.go handleMeetingRoster, restore any post-finish grace -> RED (the first post is 200).
 func TestMeetingRosterWindow(t *testing.T) {
 	d, mux := meetingFixture(t, nil)
-	id, _ := createRosterMeeting(t, mux)
+	id, dir := createRosterMeeting(t, mux)
 	ended := time.Now().Add(-30 * time.Second)
 	if _, err := d.Meet.Store.Update(id, func(m *meeting.Manifest) {
 		m.Status, m.Ended = meeting.StatusDone, &ended
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if code := postRoster(t, mux, id, rosterBody(t, 3, rosterTiles())); code != http.StatusOK {
-		t.Errorf("finished 30 s ago = %d, want 200", code)
+	if code := postRoster(t, mux, id, rosterBody(t, 3, rosterTiles())); code != http.StatusConflict {
+		t.Errorf("finished 30 s ago = %d, want 409", code)
 	}
-	oldEnd := time.Now().Add(-2 * time.Minute)
-	if _, err := d.Meet.Store.Update(id, func(m *meeting.Manifest) {
-		m.Ended = &oldEnd
-	}); err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(filepath.Join(dir, meeting.RosterJSON)); !os.IsNotExist(err) {
+		t.Errorf("a refused post wrote roster.json: %v", err)
 	}
-	if code := postRoster(t, mux, id, rosterBody(t, 40, rosterTiles())); code != http.StatusConflict {
-		t.Errorf("finished 2 min ago = %d, want 409", code)
-	}
-	if got, _ := d.Meet.Store.Load(id); got.Status != meeting.StatusDone || !got.Ended.Equal(oldEnd) {
+	if got, _ := d.Meet.Store.Load(id); got.Status != meeting.StatusDone || !got.Ended.Equal(ended) {
 		t.Errorf("the refusal changed the meeting: %+v", got)
 	}
 	if code := postRoster(t, mux, "20260101-000000-aaaaaa", rosterBody(t, 3, rosterTiles())); code != http.StatusNotFound {
 		t.Errorf("unknown meeting = %d, want 404", code)
+	}
+}
+
+// A replayed POST is accepted as a no-op: Seen stays one and the automatic
+// name never reaches the evidence floor.
+// Mutation: roster.go Merge, remove the CaptureIDs replay check -> RED (Seen is 2 and auto_names is populated).
+func TestMeetingRosterReplayDoesNotCountAsSecondSighting(t *testing.T) {
+	_, mux := meetingFixture(t, nil)
+	id, dir := createRosterMeeting(t, mux)
+	body := rosterBody(t, 3, rosterTiles(), "capture-replay")
+	for i := 0; i < 2; i++ {
+		rec := call(t, mux, "POST", "/v1/meetings/"+id+"/roster", body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("replay post %d = %d %s", i+1, rec.Code, rec.Body)
+		}
+		var answer struct {
+			AutoNames map[string]string `json:"auto_names"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
+			t.Fatal(err)
+		}
+		if len(answer.AutoNames) != 0 {
+			t.Fatalf("replay produced auto_names: %v", answer.AutoNames)
+		}
+	}
+	roster := meeting.LoadRoster(dir)
+	var anna meeting.RosterPerson
+	for _, p := range roster.People {
+		if p.Name == "Anna Test" {
+			anna = p
+		}
+	}
+	if anna.Seen != 1 {
+		t.Fatalf("anna = %+v, want one sighting", anna)
+	}
+	if len(roster.CaptureIDs) != 1 || roster.CaptureIDs[0] != "capture-replay" {
+		t.Fatalf("capture ids = %v", roster.CaptureIDs)
+	}
+}
+
+// auto_names is the automatic layer after user precedence, not the raw roster
+// decision: once the user names the far side, neither the POST response nor GET
+// carries an automatic name for that id.
+// Mutation: speakers.go AutoNames, ignore st.Names -> RED (them is present in both answers).
+func TestMeetingRosterAutoNamesYieldToUserName(t *testing.T) {
+	_, mux := meetingFixture(t, nil)
+	id, dir := createRosterMeeting(t, mux)
+	if code := postRoster(t, mux, id, rosterBody(t, 3, rosterTiles())); code != http.StatusOK {
+		t.Fatalf("first post = %d", code)
+	}
+	if err := meeting.SaveSpeakers(dir, meeting.SpeakerState{Names: map[string]string{meeting.SpeakerThem: "Boris Test"}}); err != nil {
+		t.Fatal(err)
+	}
+	rec := call(t, mux, "POST", "/v1/meetings/"+id+"/roster", rosterBody(t, 20, rosterTiles()))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second post = %d %s", rec.Code, rec.Body)
+	}
+	var answer struct {
+		AutoNames map[string]string `json:"auto_names"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := answer.AutoNames[meeting.SpeakerThem]; ok {
+		t.Fatalf("POST auto_names overrode the user name: %v", answer.AutoNames)
+	}
+
+	rec = call(t, mux, "GET", "/v1/meetings/"+id, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get = %d %s", rec.Code, rec.Body)
+	}
+	var detail map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if auto, ok := detail["auto_names"].(map[string]any); ok {
+		if _, named := auto[meeting.SpeakerThem]; named {
+			t.Fatalf("GET auto_names overrode the user name: %v", auto)
+		}
 	}
 }
 

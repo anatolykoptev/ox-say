@@ -97,6 +97,9 @@ type Deps struct {
 	// NotesMemoryWait is told true when a notes chunk starts waiting for the notes server's memory (another app
 	// holds the Mac's RAM) and false when that wait ends; the daemon shows the wait in /status. Nil: nobody told.
 	NotesMemoryWait func(waiting bool)
+	// RosterMu serializes the recording-end status write with roster observation writes; the daemon shares its
+	// roster mutex here so no observation can commit after the recording ended. Nil: the runner uses its own.
+	RosterMu *sync.Mutex
 }
 
 // Runner takes finished meetings through transcription and notes, one at a
@@ -142,6 +145,9 @@ func NewRunner(d Deps) *Runner {
 	}
 	if d.Log == nil {
 		d.Log = slog.Default()
+	}
+	if d.RosterMu == nil {
+		d.RosterMu = &sync.Mutex{}
 	}
 	return &Runner{Deps: d, pending: map[string]bool{}, dirty: map[string]bool{}, queuedAt: map[string]time.Time{}, wake: make(chan struct{}, 1)}
 }
@@ -280,6 +286,7 @@ func (r *Runner) Finish(id string, ended time.Time) (*Manifest, error) {
 	if err != nil {
 		return nil, err
 	}
+	r.RosterMu.Lock()
 	m, err := r.Store.Update(id, func(m *Manifest) {
 		switch {
 		case m.Status == StatusRecording:
@@ -288,6 +295,7 @@ func (r *Runner) Finish(id string, ended time.Time) (*Manifest, error) {
 			m.Ended, m.Status, m.Error, m.NotesPending, m.FailReason = &ended, StatusQueued, "", "", ""
 		}
 	})
+	r.RosterMu.Unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -879,9 +887,6 @@ func (r *Runner) transcribe(ctx context.Context, id string, sl *stageLog) error 
 	if err != nil {
 		return err
 	}
-	// The final observation can land after transcription has started; re-decide
-	// the roster here, immediately before transcript.md is written.
-	st.Auto = DecideAuto(LoadRoster(dir), shown.Labels.Me)
 	shown, display := Present(shown, st, turns)
 	if err := vproject.WriteAtomic(filepath.Join(dir, TranscriptMD), []byte(TranscriptMarkdown(shown, display)), 0o600); err != nil {
 		return err

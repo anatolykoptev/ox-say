@@ -318,7 +318,7 @@ func (d *Daemon) handleMeetingGet(w http.ResponseWriter, r *http.Request) {
 	}
 	out := meetingDetail{Manifest: d.publicManifest(*m), VoicesRetryable: voicesField(*m, d.Meet.VoicesRetryable(*m))}
 	if dir, derr := d.Meet.Store.Dir(m.ID); derr == nil {
-		out.AutoNames = autoNamesForMeeting(dir, m.Labels.Me)
+		out.AutoNames = autoNamesForMeeting(dir)
 	}
 	include := includeSet(r.URL.Query().Get("include"))
 	if include["notes"] {

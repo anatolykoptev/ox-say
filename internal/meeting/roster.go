@@ -28,6 +28,10 @@ const (
 	// a flicker cannot have made it up.
 	rosterMinSightings = 2
 	rosterMinSpanS     = 15.0
+	// rosterMaxCaptureIDRunes bounds one capture id; rosterCaptureIDsHeld is how
+	// many recent ids replay protection keeps.
+	rosterMaxCaptureIDRunes = 64
+	rosterCaptureIDsHeld    = 256
 )
 
 // ErrRoster marks an observation the roster cannot take. Its text never carries a person's name.
@@ -54,11 +58,14 @@ type RosterTile struct {
 }
 
 // Observation is one POSTed read of the call window. AtS is call-relative seconds.
+// CaptureID names the read on the client, so a retried POST cannot count as a
+// second sighting.
 type Observation struct {
-	AtS      float64      `json:"at_s"`
-	Source   string       `json:"source"`
-	PageHost string       `json:"page_host,omitempty"`
-	Tiles    []RosterTile `json:"tiles"`
+	AtS       float64      `json:"at_s"`
+	CaptureID string       `json:"capture_id"`
+	Source    string       `json:"source"`
+	PageHost  string       `json:"page_host,omitempty"`
+	Tiles     []RosterTile `json:"tiles"`
 }
 
 // RosterPerson is one participant accumulated over the call.
@@ -72,13 +79,22 @@ type RosterPerson struct {
 }
 
 // Roster is roster.json: the observations accumulated as data, plus the last
-// decision for operators to inspect. The decision is not authority: every
-// reader re-runs DecideAuto from People.
+// decision for operators to inspect. The decision is not authority: the one
+// overlay is LoadSpeakers, which re-runs DecideAuto from People.
+//
+// The rules are fail-closed. The daemon accepts observations only while the
+// meeting is recording, so the roster is frozen when transcription and notes
+// are written. CaptureID makes a retried POST a no-op instead of a second
+// sighting. MaxNonSelfTiles is the largest number of non-self tiles in any
+// one observation, counted before names are sanitized or deduplicated; when
+// it is not exactly one, DecideAuto withholds the name as ambiguous.
 type Roster struct {
-	Version  int                 `json:"version"`
-	Source   string              `json:"source,omitempty"`
-	People   []RosterPerson      `json:"people,omitempty"`
-	Decision map[string]AutoName `json:"decision,omitempty"`
+	Version         int                 `json:"version"`
+	Source          string              `json:"source,omitempty"`
+	People          []RosterPerson      `json:"people,omitempty"`
+	MaxNonSelfTiles int                 `json:"max_non_self_tiles,omitempty"`
+	CaptureIDs      []string            `json:"capture_ids,omitempty"`
+	Decision        map[string]AutoName `json:"decision,omitempty"`
 }
 
 // LoadRoster reads roster.json. A missing, unreadable or foreign-version file
@@ -114,10 +130,19 @@ func SaveRoster(dir string, r Roster) error {
 
 // Merge folds one window observation into the roster. now is the current
 // call-relative second, used only when the observation carries no timestamp;
-// a tile repeated inside one observation is one sighting, not several.
-func (r *Roster) Merge(obs Observation, now float64) error {
+// a tile repeated inside one observation is one sighting, not several. The
+// non-self tile count is taken before any name is sanitized or deduplicated,
+// because even an unusable tile is evidence that the window was ambiguous.
+func (r *Roster) Merge(obs Observation, now float64, meLabel string) error {
 	if len(obs.Tiles) > MaxRosterPeople {
 		return rosterErr("at most %d people in one observation", MaxRosterPeople)
+	}
+	captureID := strings.TrimSpace(obs.CaptureID)
+	if captureID == "" {
+		return rosterErr("capture_id is required")
+	}
+	if utf8.RuneCountInString(captureID) > rosterMaxCaptureIDRunes {
+		return rosterErr("capture_id has at most %d characters", rosterMaxCaptureIDRunes)
 	}
 	if !validRosterTime(now) {
 		return rosterErr("the observation clock is invalid")
@@ -129,7 +154,18 @@ func (r *Roster) Merge(obs Observation, now float64) error {
 	if !validRosterTime(at) {
 		return rosterErr("the observation time is invalid")
 	}
+	for _, id := range r.CaptureIDs {
+		if id == captureID {
+			return nil
+		}
+	}
 
+	nonSelfTiles := 0
+	for _, tile := range obs.Tiles {
+		if !rosterTileIsSelf(tile, meLabel) {
+			nonSelfTiles++
+		}
+	}
 	people := append([]RosterPerson(nil), r.People...)
 	index := make(map[string]int, len(people))
 	for i, p := range people {
@@ -171,6 +207,13 @@ func (r *Roster) Merge(obs Observation, now float64) error {
 		r.Source = sanitizeRosterSource(obs.Source)
 	}
 	r.People = people
+	if nonSelfTiles > r.MaxNonSelfTiles {
+		r.MaxNonSelfTiles = nonSelfTiles
+	}
+	r.CaptureIDs = append(r.CaptureIDs, captureID)
+	if len(r.CaptureIDs) > rosterCaptureIDsHeld {
+		r.CaptureIDs = append([]string(nil), r.CaptureIDs[len(r.CaptureIDs)-rosterCaptureIDsHeld:]...)
+	}
 	return nil
 }
 
@@ -230,7 +273,7 @@ func sanitizeRosterSource(s string) string {
 // named like the owner, a name the user editor itself would refuse — is no
 // name at all.
 func DecideAuto(r Roster, meLabel string) map[string]AutoName {
-	if len(r.People) == 0 {
+	if len(r.People) == 0 || r.MaxNonSelfTiles != 1 {
 		return nil
 	}
 	selfSeen := false
@@ -270,14 +313,13 @@ func DecideAuto(r Roster, meLabel string) map[string]AutoName {
 	}}
 }
 
-// rosterPersonIsSelf is the positive self rule. A false Self flag is only the
-// window's claim that the tile is remote; it is not positive evidence of who
-// the self tile is.
-func rosterPersonIsSelf(p RosterPerson, meLabel string) bool {
-	if p.Self != nil && *p.Self {
-		return true
-	}
-	name := strings.TrimSpace(p.Name)
+// rosterNameIsSelf is the positive self-name rule. rosterTileIsSelf and
+// rosterPersonIsSelf share it, so a tile counted as non-self is exactly a tile
+// that could become a remote candidate. A false Self flag is only the window's
+// claim that the tile is remote; it is not positive evidence of who the self
+// tile is.
+func rosterNameIsSelf(name, meLabel string) bool {
+	name = strings.TrimSpace(name)
 	lower := strings.ToLower(name)
 	if lower == "you" || lower == "вы" || strings.HasSuffix(lower, "(you)") {
 		return true
@@ -286,13 +328,16 @@ func rosterPersonIsSelf(p RosterPerson, meLabel string) bool {
 	return me != "" && strings.EqualFold(me, name)
 }
 
-// AutoNames is the wire shape of a decision: speaker id to display name.
-func AutoNames(decision map[string]AutoName) map[string]string {
-	out := make(map[string]string, len(decision))
-	for id, auto := range decision {
-		if name := strings.TrimSpace(auto.Name); name != "" {
-			out[id] = name
-		}
+func rosterTileIsSelf(tile RosterTile, meLabel string) bool {
+	if tile.Self != nil && *tile.Self {
+		return true
 	}
-	return out
+	return rosterNameIsSelf(tile.Name, meLabel)
+}
+
+func rosterPersonIsSelf(p RosterPerson, meLabel string) bool {
+	if p.Self != nil && *p.Self {
+		return true
+	}
+	return rosterNameIsSelf(p.Name, meLabel)
 }
