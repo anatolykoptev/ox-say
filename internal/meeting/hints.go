@@ -412,10 +412,14 @@ const hintSkip = "[skip]"
 // HintGate buffers a streaming reply only while it may still become exactly [skip]. Complete JSON-lines are
 // released as soon as they close; a final unterminated line is released by Close.
 type HintGate struct {
-	buf string
+	buf     string
+	notSkip bool
 }
 
 func (g *HintGate) skipPending() bool {
+	if g.notSkip {
+		return false
+	}
 	trimmed := strings.TrimSpace(g.buf)
 	return len(trimmed) <= len(hintSkip) && strings.HasPrefix(hintSkip, trimmed)
 }
@@ -429,6 +433,9 @@ func (g *HintGate) takeLines() []string {
 		}
 		line := g.buf[:i]
 		line = strings.TrimSuffix(line, "\r")
+		if strings.TrimSpace(line) != "" {
+			g.notSkip = true
+		}
 		out = append(out, line)
 		g.buf = g.buf[i+1:]
 	}
@@ -447,7 +454,7 @@ func (g *HintGate) Feed(delta string) []string {
 // Close ends the reply. skipped is true only when the whole reply, whitespace aside, was exactly [skip].
 func (g *HintGate) Close() (lines []string, skipped bool) {
 	trimmed := strings.TrimSpace(g.buf)
-	if trimmed == hintSkip {
+	if trimmed == hintSkip && !g.notSkip {
 		g.buf = ""
 		return nil, true
 	}
@@ -541,6 +548,94 @@ func hintDigitsGrounded(text string, sources ...string) bool {
 	return true
 }
 
+const (
+	hintLexicalStopwords      = "about been could does from have into should than that their them then there these they this those under until were what when where which while will with would your была были будет будут когда который которая которые какой какая какие если этот эти чтобы потому можно нужно после перед через"
+	hintLexicalSupportPercent = 60
+	hintInflectionPrefixRunes = 5
+)
+
+var hintLexicalStopwordSet = func() map[string]bool {
+	out := map[string]bool{}
+	for _, word := range strings.Fields(hintLexicalStopwords) {
+		out[word] = true
+	}
+	return out
+}()
+
+func hintLettersOnly(s string) bool {
+	for _, r := range s {
+		if !unicode.IsLetter(r) {
+			return false
+		}
+	}
+	return s != ""
+}
+
+func hintFoldWord(s string) string {
+	return strings.ReplaceAll(strings.ToLower(s), "ё", "е")
+}
+
+func hintContentWords(text string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, token := range tokens(text) {
+		if utf8.RuneCountInString(token) < 4 || !hintLettersOnly(token) {
+			continue
+		}
+		word := hintFoldWord(token)
+		if hintLexicalStopwordSet[word] || seen[word] {
+			continue
+		}
+		seen[word] = true
+		out = append(out, word)
+	}
+	return out
+}
+
+func hintQuoteWords(quote string) []string {
+	var out []string
+	for _, token := range tokens(quote) {
+		if hintLettersOnly(token) {
+			out = append(out, hintFoldWord(token))
+		}
+	}
+	return out
+}
+
+func hintSameWord(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ar, br := []rune(a), []rune(b)
+	if len(ar) < hintInflectionPrefixRunes || len(br) < hintInflectionPrefixRunes {
+		return false
+	}
+	for i := range hintInflectionPrefixRunes {
+		if ar[i] != br[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func hintLexicallyGrounded(text, quote string) bool {
+	words := hintContentWords(text)
+	if len(words) == 0 {
+		return true
+	}
+	quoteWords := hintQuoteWords(quote)
+	matched := 0
+	for _, word := range words {
+		for _, quoteWord := range quoteWords {
+			if hintSameWord(word, quoteWord) {
+				matched++
+				break
+			}
+		}
+	}
+	return matched*100 >= len(words)*hintLexicalSupportPercent
+}
+
 func hintQuoteShape(quote string) bool {
 	fields := strings.Fields(quote)
 	if len(fields) >= 2 {
@@ -602,10 +697,10 @@ func GroundHint(l HintLine, notes, transcript string) (kind, text, src string, o
 			source = transcript
 		}
 		quote := normalise(l.Quote)
-		if quote == "" || !strings.Contains(normalise(source), quote) {
+		if quote == "" || !containsNormalisedPhrase(normalise(source), quote) {
 			return "", "", "", false
 		}
-		if !hintDigitsGrounded(text, notes, transcript, l.Quote) {
+		if !hintDigitsGrounded(text, l.Quote) || !hintLexicallyGrounded(text, l.Quote) {
 			return "", "", "", false
 		}
 	case "general":
@@ -613,7 +708,7 @@ func GroundHint(l HintLine, notes, transcript string) (kind, text, src string, o
 			return "", "", "", false
 		}
 	case "":
-		if kind != "ask" || !hintDigitsGrounded(text, notes, transcript, l.Quote) {
+		if kind != "ask" || !hintDigitsGrounded(text, notes, transcript) {
 			return "", "", "", false
 		}
 	default:

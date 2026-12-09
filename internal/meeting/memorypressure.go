@@ -82,7 +82,7 @@ func refusalMessage(data []byte) string {
 	return detailField(data)
 }
 
-// classifyStatus turns a non-200 answer into the error Complete returns: a *MemoryPressureError for HTTP 507
+// classifyStatus turns a non-200 answer into the error the chat call returns: a *MemoryPressureError for HTTP 507
 // (whose binding is dynamic, its only transient use in oMLX is the memory ceiling) and for 400 or 503 whose
 // error fields carry a memory marker; the plain *StatusError for everything else.
 func classifyStatus(code int, data []byte) error {

@@ -161,22 +161,16 @@ func marshalChatBody(body chatBody, extra map[string]any) ([]byte, error) {
 	return json.Marshal(m)
 }
 
-// Complete sends one system+user exchange. Thinking is switched off: the
-// notes spike measured Qwen3.5 without it (chat_template_kwargs).
-func (h HTTPChat) Complete(ctx context.Context, r Request) (string, error) {
-	raw, err := h.Body(r)
-	if err != nil {
-		return "", err
-	}
+func (h HTTPChat) send(ctx context.Context, r Request, raw []byte) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.BaseURL+"/v1/chat/completions", bytes.NewReader(raw))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if h.Key != nil {
 		key, err := h.Key()
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(key))
 	}
@@ -186,20 +180,43 @@ func (h HTTPChat) Complete(ctx context.Context, r Request) (string, error) {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
 	// A warned answer to a schema request is untrusted whatever its body says, so it is refused before the body is
 	// read: a server that warned and then stalls must not hold the chunk until its deadline.
 	if r.Schema != nil && resp.StatusCode == http.StatusOK && len(resp.Header.Values("Warning")) > 0 {
-		return "", ErrUnenforcedSchema
+		_ = resp.Body.Close()
+		return nil, ErrUnenforcedSchema
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode != http.StatusOK {
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		_ = resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, classifyStatus(resp.StatusCode, data)
+	}
+	return resp, nil
+}
+
+// Complete sends one system+user exchange. Thinking is switched off: the
+// notes spike measured Qwen3.5 without it (chat_template_kwargs).
+func (h HTTPChat) Complete(ctx context.Context, r Request) (string, error) {
+	raw, err := h.Body(r)
 	if err != nil {
 		return "", err
 	}
-	if resp.StatusCode != http.StatusOK {
-		return "", classifyStatus(resp.StatusCode, data)
+	resp, err := h.send(ctx, r, raw)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return "", err
 	}
 	var out struct {
 		Choices []struct {
@@ -248,7 +265,10 @@ type streamState struct {
 
 // streamLine handles one SSE line. done means the terminal [DONE] arrived. Malformed JSON in a data line makes the
 // whole answer unreadable; event names, comments and blank lines are not content.
-func streamLine(line string, onDelta func(string), state *streamState) (done bool, err error) {
+func streamLine(ctx context.Context, line string, onDelta func(string), state *streamState) (done bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	line = strings.TrimRight(line, "\r\n")
 	if !strings.HasPrefix(line, "data:") {
 		return false, nil
@@ -269,8 +289,14 @@ func streamLine(line string, onDelta func(string), state *streamState) (done boo
 	}
 	choice := chunk.Choices[0]
 	if choice.Delta.Content != "" {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		state.content = true
 		onDelta(choice.Delta.Content)
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 	}
 	if choice.FinishReason == "length" {
 		state.truncated = true
@@ -278,17 +304,23 @@ func streamLine(line string, onDelta func(string), state *streamState) (done boo
 	return false, nil
 }
 
-func readChatStream(body io.Reader, onDelta func(string)) error {
+func readChatStream(ctx context.Context, body io.Reader, onDelta func(string)) error {
 	reader := bufio.NewReader(body)
 	state := &streamState{}
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		line, readErr := reader.ReadString('\n')
 		if len(line) > 0 {
-			done, err := streamLine(line, onDelta, state)
+			done, err := streamLine(ctx, line, onDelta, state)
 			if err != nil {
 				return err
 			}
 			if done {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				if state.truncated {
 					return ErrTruncated
 				}
@@ -299,6 +331,9 @@ func readChatStream(body io.Reader, onDelta func(string)) error {
 			continue
 		}
 		if errors.Is(readErr, io.EOF) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if state.truncated {
 				return ErrTruncated
 			}
@@ -322,44 +357,18 @@ func (h HTTPChat) Stream(ctx context.Context, r Request, onDelta func(string)) e
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.BaseURL+"/v1/chat/completions", bytes.NewReader(raw))
+	resp, err := h.send(ctx, r, raw)
 	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if h.Key != nil {
-		key, err := h.Key()
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(key))
-	}
-	client := h.Client
-	if client == nil {
-		client = http.DefaultClient
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if r.Schema != nil && resp.StatusCode == http.StatusOK && len(resp.Header.Values("Warning")) > 0 {
-		return ErrUnenforcedSchema
-	}
-	if resp.StatusCode != http.StatusOK {
-		data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		if err != nil {
-			return err
-		}
-		return classifyStatus(resp.StatusCode, data)
-	}
-	if err := readChatStream(resp.Body, onDelta); err != nil {
+	if err := readChatStream(ctx, resp.Body, onDelta); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return nil

@@ -135,6 +135,7 @@ func TestStreamSendsTheSameBodyAsCompletePlusStream(t *testing.T) {
 func TestStreamCancelsTheRequestWithItsContext(t *testing.T) {
 	entered := make(chan struct{})
 	serverDone := make(chan struct{})
+	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		close(entered)
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -142,17 +143,27 @@ func TestStreamCancelsTheRequestWithItsContext(t *testing.T) {
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
-		<-r.Context().Done()
-		close(serverDone)
+		select {
+		case <-r.Context().Done():
+			close(serverDone)
+		case <-release:
+		}
 	}))
-	defer srv.Close()
+	t.Cleanup(func() {
+		close(release)
+		srv.Close()
+	})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- (HTTPChat{BaseURL: srv.URL}).Stream(ctx, Request{}, func(string) {})
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the stream request did not reach the server")
+	}
 	cancel()
 	select {
 	case err := <-errCh:
@@ -166,6 +177,30 @@ func TestStreamCancelsTheRequestWithItsContext(t *testing.T) {
 	case <-serverDone:
 	case <-time.After(2 * time.Second):
 		t.Fatal("the server request context was not cancelled")
+	}
+}
+
+func TestStreamCancelInsideACallbackSkipsBufferedFrames(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\n"+
+			"data: {\"choices\":[{\"delta\":{\"content\":\"second\"}}]}\n\n"+
+			"data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var got []string
+	err := (HTTPChat{BaseURL: srv.URL}).Stream(ctx, Request{}, func(delta string) {
+		got = append(got, delta)
+		cancel()
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Stream after the first callback cancelled = %v, want context.Canceled", err)
+	}
+	if !reflect.DeepEqual(got, []string{"first"}) {
+		t.Fatalf("deltas = %q, want only the first delta", got)
 	}
 }
 

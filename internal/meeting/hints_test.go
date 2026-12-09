@@ -207,6 +207,24 @@ func TestSkipSplitAcrossDeltas(t *testing.T) {
 	}
 }
 
+func TestSkipAfterAReleasedLineIsNotASkip(t *testing.T) {
+	for _, tail := range []string{"[skip]", "[skip]\n", "[skip]\n\n"} {
+		t.Run(fmt.Sprintf("tail %q", tail), func(t *testing.T) {
+			var gate HintGate
+			first := `{"memory":"synthetic memory"}`
+			if lines := gate.Feed(first + "\n"); len(lines) != 1 || lines[0] != first {
+				t.Fatalf("the first JSON line released %v", lines)
+			}
+			lines := gate.Feed(tail)
+			tailLines, skipped := gate.Close()
+			lines = append(lines, tailLines...)
+			if skipped {
+				t.Fatalf("[skip] after a released line was treated as a skip; lines %v", lines)
+			}
+		})
+	}
+}
+
 func TestLinesAreReleasedAsTheyClose(t *testing.T) {
 	first := `{"memory":"synthetic memory"}`
 	second := `{"k":"answer","text":"synthetic answer","src":"general","quote":""}`
@@ -294,11 +312,16 @@ func TestAQuoteThatIsNotInItsSourceIsDropped(t *testing.T) {
 	if _, _, _, ok := GroundHint(line, "completely different synthetic notes", "synthetic transcript"); ok {
 		t.Fatal("a quote absent from its notes source passed grounding")
 	}
+	line.Text = "thetic words"
+	line.Quote = "thetic words"
+	if _, _, _, ok := GroundHint(line, "synthetic words", "synthetic transcript"); ok {
+		t.Fatal("a partial-word quote passed grounding")
+	}
 }
 
 func TestQuoteMatchingIgnoresCasePunctuationAndYo(t *testing.T) {
-	line := HintLine{K: "answer", Text: "The synthetic rate is 150", Src: "notes", Quote: "Ещё, 150 $/час"}
-	kind, text, src, ok := GroundHint(line, "Синтетическая заметка: еще 150 $ / час.", "synthetic transcript")
+	line := HintLine{K: "answer", Text: "Ещё тариф 150 в час", Src: "notes", Quote: "Ещё, тариф 150 $/час"}
+	kind, text, src, ok := GroundHint(line, "Синтетическая заметка: еще тариф 150 $ / час.", "synthetic transcript")
 	if !ok || kind != "answer" || text != line.Text || src != "notes" {
 		t.Fatalf("GroundHint = %q %q %q %v, want the notes-grounded answer", kind, text, src, ok)
 	}
@@ -306,7 +329,7 @@ func TestQuoteMatchingIgnoresCasePunctuationAndYo(t *testing.T) {
 
 func TestAnInventedNumberNeverPasses(t *testing.T) {
 	notes := "Budget synthetic note: 150 units."
-	base := HintLine{K: "answer", Src: "notes", Quote: "Budget synthetic note"}
+	base := HintLine{K: "answer", Src: "notes", Quote: "Budget synthetic note: 150 units"}
 	base.Text = "The synthetic budget is 200 units"
 	if _, _, _, ok := GroundHint(base, notes, "synthetic transcript"); ok {
 		t.Fatal("an invented 200 passed grounding")
@@ -314,6 +337,41 @@ func TestAnInventedNumberNeverPasses(t *testing.T) {
 	base.Text = "The synthetic budget is 150 units"
 	if _, _, _, ok := GroundHint(base, notes, "synthetic transcript"); !ok {
 		t.Fatal("the grounded 150 was dropped")
+	}
+}
+
+func TestARealQuoteCannotCarryAnInventedClaim(t *testing.T) {
+	line := HintLine{K: "note", Text: "Acme signed the deal", Src: "notes", Quote: "Project is in discovery"}
+	if _, _, _, ok := GroundHint(line, "Project is in discovery", "synthetic transcript"); ok {
+		t.Fatal("a real quote carried the invented claim")
+	}
+}
+
+func TestAHintNumberMustOccurInsideTheQuote(t *testing.T) {
+	line := HintLine{K: "note", Text: "Budget: 200 units", Src: "notes", Quote: "Budget: 150 units"}
+	if _, _, _, ok := GroundHint(line, "Budget: 150 units", "200 attendees"); ok {
+		t.Fatal("200 came from the transcript outside the quote and passed grounding")
+	}
+}
+
+func TestGroundedClaimsPassInEnglishAndRussian(t *testing.T) {
+	en := HintLine{K: "note", Text: "Acme signed the deal for 200 units", Src: "notes", Quote: "Acme signed the deal for 200 units"}
+	if _, _, _, ok := GroundHint(en, "Acme signed the deal for 200 units in March.", "synthetic transcript"); !ok {
+		t.Fatal("the grounded English claim was dropped")
+	}
+	ru := HintLine{K: "note", Text: "Акме подпишет сделку на 200 единиц", Src: "notes", Quote: "Акме подписала сделку на 200 единиц"}
+	if _, _, _, ok := GroundHint(ru, "Акме подписала сделку на 200 единиц в марте.", "synthetic transcript"); !ok {
+		t.Fatal("the grounded Russian claim was dropped")
+	}
+}
+
+func TestSourceFreeAskCannotUseItsQuoteAsEvidence(t *testing.T) {
+	line := HintLine{K: "ask", Text: "Can we confirm the $999 deposit?", Quote: "999 deposit"}
+	if _, _, _, ok := GroundHint(line, "", ""); ok {
+		t.Fatal("a source-free ask used its own quote as digit evidence")
+	}
+	if _, _, _, ok := GroundHint(line, "", "The deposit is $999."); !ok {
+		t.Fatal("a source-free ask grounded in the transcript was dropped")
 	}
 }
 
