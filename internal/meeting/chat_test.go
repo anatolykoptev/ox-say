@@ -126,6 +126,43 @@ func TestHTTPChatWarningDecidesBeforeTheBody(t *testing.T) {
 	}
 }
 
+func TestCompleteReturnsTheContextErrorWhenCancelled(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(func() {
+		close(release)
+		srv.Close()
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := (HTTPChat{BaseURL: srv.URL}).Complete(ctx, Request{})
+		errCh <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the complete request did not reach the server")
+	}
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != context.Canceled {
+			t.Fatalf("Complete after cancel = %#v, want exactly context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Complete did not return after its context was cancelled")
+	}
+}
+
 // Mutation: chat.go Complete, return errors.New("x") instead of ErrUnreadableAnswer -> this test fails.
 func TestCompleteNamesAnUnreadableAnswer(t *testing.T) {
 	for _, body := range []string{`not json at all`, `{"choices":[]}`, `{}`} {

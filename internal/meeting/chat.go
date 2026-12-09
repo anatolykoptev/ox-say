@@ -1,6 +1,7 @@
 package meeting
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -160,22 +161,16 @@ func marshalChatBody(body chatBody, extra map[string]any) ([]byte, error) {
 	return json.Marshal(m)
 }
 
-// Complete sends one system+user exchange. Thinking is switched off: the
-// notes spike measured Qwen3.5 without it (chat_template_kwargs).
-func (h HTTPChat) Complete(ctx context.Context, r Request) (string, error) {
-	raw, err := h.Body(r)
-	if err != nil {
-		return "", err
-	}
+func (h HTTPChat) send(ctx context.Context, r Request, raw []byte) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.BaseURL+"/v1/chat/completions", bytes.NewReader(raw))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if h.Key != nil {
 		key, err := h.Key()
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(key))
 	}
@@ -185,20 +180,43 @@ func (h HTTPChat) Complete(ctx context.Context, r Request) (string, error) {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
 	// A warned answer to a schema request is untrusted whatever its body says, so it is refused before the body is
 	// read: a server that warned and then stalls must not hold the chunk until its deadline.
 	if r.Schema != nil && resp.StatusCode == http.StatusOK && len(resp.Header.Values("Warning")) > 0 {
-		return "", ErrUnenforcedSchema
+		_ = resp.Body.Close()
+		return nil, ErrUnenforcedSchema
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode != http.StatusOK {
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		_ = resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, classifyStatus(resp.StatusCode, data)
+	}
+	return resp, nil
+}
+
+// Complete sends one system+user exchange. Thinking is switched off: the
+// notes spike measured Qwen3.5 without it (chat_template_kwargs).
+func (h HTTPChat) Complete(ctx context.Context, r Request) (string, error) {
+	raw, err := h.Body(r)
 	if err != nil {
 		return "", err
 	}
-	if resp.StatusCode != http.StatusOK {
-		return "", classifyStatus(resp.StatusCode, data)
+	resp, err := h.send(ctx, r, raw)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return "", err
 	}
 	var out struct {
 		Choices []struct {
@@ -218,4 +236,178 @@ func (h HTTPChat) Complete(ctx context.Context, r Request) (string, error) {
 		return out.Choices[0].Message.Content, ErrTruncated
 	}
 	return out.Choices[0].Message.Content, nil
+}
+
+// withStream is Body plus the one field streaming adds. It is the last merge, so an engine extra cannot switch the
+// stream back off.
+func withStream(raw []byte) ([]byte, error) {
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return nil, err
+	}
+	body["stream"] = json.RawMessage("true")
+	return json.Marshal(body)
+}
+
+// Bounds of one streamed answer, all in bytes. A server or model that outgrows one ends the call with a typed error
+// instead of growing a buffer without limit.
+const (
+	streamFrameMax   = 64 << 10  // one SSE line, newline included
+	streamContentMax = 256 << 10 // all content deltas of one answer together
+	hintLineMax      = 16 << 10  // the unterminated tail HintGate holds while a hint line has no newline yet
+)
+
+// ErrStreamTooLarge: one SSE frame or the answer's content outgrew its bound (streamFrameMax, streamContentMax).
+var ErrStreamTooLarge = errors.New("meeting: the streamed answer is too large")
+
+// ErrHintLineTooLong: a hint reply line outgrew hintLineMax without a newline.
+var ErrHintLineTooLong = errors.New("meeting: a hint reply line is too long")
+
+// ErrStreamServerError: the server sent an error object inside the stream. The error carries the server's own type
+// and message (clipped, as StatusError.Detail), never the raw frame: a frame can echo the prompt.
+var ErrStreamServerError = errors.New("meeting: the model reported an error mid-stream")
+
+type streamChunk struct {
+	Error   json.RawMessage `json:"error"`
+	Choices []struct {
+		Delta struct {
+			Content string `json:"content"`
+		} `json:"delta"`
+		FinishReason string `json:"finish_reason"`
+	} `json:"choices"`
+}
+
+type streamState struct {
+	content   bool
+	truncated bool
+	bytes     int
+}
+
+// streamLine handles one SSE line. done means the terminal [DONE] arrived. Malformed JSON in a data line makes the
+// whole answer unreadable; event names, comments and blank lines are not content.
+func streamLine(ctx context.Context, line string, onDelta func(string), state *streamState) (done bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	line = strings.TrimRight(line, "\r\n")
+	if !strings.HasPrefix(line, "data:") {
+		return false, nil
+	}
+	data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+	if data == "" {
+		return false, nil
+	}
+	if data == "[DONE]" {
+		return true, nil
+	}
+	var chunk streamChunk
+	if json.Unmarshal([]byte(data), &chunk) != nil {
+		return false, ErrUnreadableAnswer
+	}
+	// An error envelope has no choices; it is checked first so it is never skipped as an empty chunk, and it fails the
+	// call even after content was forwarded.
+	if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
+		if detail := errorDetail([]byte(data)); detail != "" {
+			return false, fmt.Errorf("%w: %s", ErrStreamServerError, detail)
+		}
+		return false, ErrStreamServerError
+	}
+	if len(chunk.Choices) == 0 {
+		return false, nil
+	}
+	choice := chunk.Choices[0]
+	if choice.Delta.Content != "" {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		state.bytes += len(choice.Delta.Content)
+		if state.bytes > streamContentMax {
+			return false, fmt.Errorf("%w: content over %d bytes", ErrStreamTooLarge, streamContentMax)
+		}
+		state.content = true
+		onDelta(choice.Delta.Content)
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+	}
+	if choice.FinishReason == "length" {
+		state.truncated = true
+	}
+	return false, nil
+}
+
+func readChatStream(ctx context.Context, body io.Reader, onDelta func(string)) error {
+	// The reader's buffer is the frame bound: ReadSlice never grows it, so a frame without a newline fails with
+	// bufio.ErrBufferFull once it fills streamFrameMax.
+	reader := bufio.NewReaderSize(body, streamFrameMax)
+	state := &streamState{}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		slice, readErr := reader.ReadSlice('\n')
+		if errors.Is(readErr, bufio.ErrBufferFull) {
+			return fmt.Errorf("%w: an SSE frame over %d bytes", ErrStreamTooLarge, streamFrameMax)
+		}
+		line := string(slice)
+		if len(line) > 0 {
+			done, err := streamLine(ctx, line, onDelta, state)
+			if err != nil {
+				return err
+			}
+			if done {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if state.truncated {
+					return ErrTruncated
+				}
+				return nil
+			}
+		}
+		if readErr == nil {
+			continue
+		}
+		if errors.Is(readErr, io.EOF) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if state.truncated {
+				return ErrTruncated
+			}
+			if !state.content {
+				return ErrUnreadableAnswer
+			}
+			return nil
+		}
+		return readErr
+	}
+}
+
+// Stream sends the same chat completion as Complete with stream:true and forwards only content deltas. Reasoning
+// deltas are part of the server's JSON objects but are never passed to onDelta.
+func (h HTTPChat) Stream(ctx context.Context, r Request, onDelta func(string)) error {
+	raw, err := h.Body(r)
+	if err != nil {
+		return err
+	}
+	raw, err = withStream(raw)
+	if err != nil {
+		return err
+	}
+	resp, err := h.send(ctx, r, raw)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if err := readChatStream(ctx, resp.Body, onDelta); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return nil
 }
