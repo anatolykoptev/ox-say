@@ -31,6 +31,12 @@ struct MainWindowHost {
     var showCueCard: () -> Void
     /// The editor wrote the cue-card text or moved its background: a card that is up shows it in place.
     var cueCardChanged: () -> Void
+    /// The Settings picker chose what the card shows (its notes or the live transcript): the card follows at once.
+    var setCueCardMode: (CueCardMode) -> Void
+    /// What the card shows, as the one observable value the card's header and the Settings picker share.
+    var cueCardMode: CueCardModePreference
+    /// The one source of live captions the window and the cue card share.
+    var liveCaptions: LiveCaptionsSource
     var pickVoice: (VoiceSlot, String?) -> Void
     /// The voice library changed (a voice was deleted or renamed, or the list was read): the menu's voice list and
     /// its read-aloud checkmarks follow.
@@ -80,11 +86,12 @@ final class MainWindowSource {
         read: { [unowned self] in try await self.host.client.codeVocabularyAnswer() },
         apply: { [unowned self] answer in self.model.data.codePacks = answer.packs })
     private var gate = RefreshGate()
-    /// The poll of live captions of the chosen meeting while it is recorded (`LivePolling`); one at a time.
-    private var liveTask: Task<Void, Never>?
-    private var liveMeeting: String?
-    /// The meetings `/live` said are over: never targeted again (`LiveTargeting`).
-    private var liveTargeting = LiveTargeting()
+    /// The window's side of the shared live-captions source (`host.liveCaptions`): the polls, the backoff, the stop rules
+    /// and which feeds are kept live there, shared with the cue card; the window states what it wants and shows what
+    /// the source holds (`model.data.live` is only a copy of `windowFeeds`).
+    private var liveBinding: LiveWindowBinding?
+    /// The card's mode, followed so the Settings picker never shows a stale choice.
+    private var cueModeSink: AnyCancellable?
     /// Saves of the live-captions switch: one at a time, newest intent last.
     private lazy var liveSaves = LiveCaptionsSaveQueue(
         send: { [unowned self] on in
@@ -185,6 +192,13 @@ final class MainWindowSource {
             }
         }
         model.actions = actions()
+        liveBinding = LiveWindowBinding(source: host.liveCaptions,
+                                        show: { [weak self] feeds in
+                                            guard let self, self.model.data.live != feeds else { return }
+                                            self.model.data.live = feeds
+                                        },
+                                        ended: { [weak self] in self?.refresh() })
+        cueModeSink = host.cueCardMode.$mode.sink { [weak self] in self?.model.data.cueCardMode = $0 }
         audio.onChange = { [weak self] values in self?.model.data.playback = values }
         audio.onFailure = { [weak self] in self?.model.data.notice = L10nKey.playFailed.text }
     }
@@ -464,6 +478,7 @@ final class MainWindowSource {
             self.host.cueCardChanged()
         }
         a.showCueCard = { [weak self] in self?.host.showCueCard() }
+        a.setCueCardMode = { [weak self] mode in self?.host.setCueCardMode(mode) }
         a.setCueCardBackground = { [weak self] value in
             guard let self else { return }
             CueCardStore.setBackground(value, self.host.defaults)
@@ -493,9 +508,7 @@ final class MainWindowSource {
                 if let list {
                     model.data.meetings = list
                     // a meeting with its transcript no longer needs the live preview; one still waiting for it keeps it
-                    let withTranscript = Set(model.data.details.filter { MeetingBody.hasTranscript($0.value.info) }.keys)
-                    model.data.live = LiveFeeds.retained(model.data.live, meetings: list, selected: model.selectedMeeting,
-                                                         withTranscript: withTranscript)
+                    publishWindowView()
                     if restoredMeetingUnchecked {
                         restoredMeetingUnchecked = list.isEmpty
                         model.selectedMeeting = MainRoute(section: model.section, meetingID: model.selectedMeeting)
@@ -533,67 +546,30 @@ final class MainWindowSource {
 
     // MARK: live captions
 
-    /// Starts or stops the live poll to match the window: only while it is visible, on the Meetings page, with a
-    /// meeting being recorded (the chosen one, else the one in the list). Called after every refresh pass and every route change.
+    /// States what the window wants of the shared live-captions source: only while it is visible, on the Meetings page,
+    /// with a meeting being recorded (the chosen one, else the one in the list). Called after every refresh pass and every
+    /// route change.
     private func syncLive() {
+        publishWindowView()
         let selected = model.selectedMeeting.flatMap { id in model.data.meetings.first { $0.id == id } }
         // The recording is read even while another meeting is open: its row in the list shows the last line.
-        guard model.section == .meetings,
-              let id = liveTargeting.target(visible: visible, selected: selected, meetings: model.data.meetings,
-                                            recordingID: host.meetings()?.recordingID) else {
+        guard model.section == .meetings else {
             stopLive()
             return
         }
-        if liveMeeting == id, liveTask != nil { return }
-        stopLive()
-        liveMeeting = id
-        liveTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                guard let self, await self.readLive(id) else { return }
-                let delay = LivePolling.delay(failures: self.model.data.live[id]?.failures ?? 0)
-                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            }
-        }
+        host.liveCaptions.setWindow(.init(visible: visible, selected: selected, meetings: model.data.meetings,
+                                          recordingID: host.meetings()?.recordingID))
     }
 
-    private func stopLive() {
-        liveTask?.cancel()
-        liveTask = nil
-        liveMeeting = nil
-    }
+    private func stopLive() { host.liveCaptions.setWindow(nil) }
 
-    /// One poll. False when the recording is over: the loop ends and the list is read again, which moves the row on.
-    /// A failed poll keeps what is shown and is tried again; the cursor only moves with a caption that was added.
-    private func readLive(_ id: String) async -> Bool {
-        var feed = model.data.live[id] ?? LiveFeed()
-        do {
-            let answer = try await host.client.liveCaptions(id: id, after: feed.cursor)
-            guard !Task.isCancelled else { return false }
-            let cursorBefore = feed.cursor
-            feed.apply(answer)
-            if model.data.live[id] != feed { model.data.live[id] = feed }
-            if LivePolling.ends(answer, cursorBefore: cursorBefore) {
-                // Never targeted again, even if the list read behind this fails and the row keeps saying "recording".
-                liveTargeting.reportedStopped(id)
-                stopLive()
-                refresh()
-                return false
-            }
-        } catch {
-            // The next poll asks again from the same cursor; a run of failures is counted, so the view says so and the
-            // poll slows down (`LivePolling.delay`) instead of asking a dead daemon every 2 s behind "Listening".
-            guard !Task.isCancelled else { return false }
-            feed.pollFailed()
-            model.data.live[id] = feed
-            // A stopped call is not waited for: its captions stay, the read is tried again when the meeting is reopened.
-            let recording = model.data.meetings.first { $0.id == id }?.status == .recording
-            if LivePolling.shouldGiveUp(failures: feed.failures, recording: recording) {
-                liveTargeting.reportedGaveUp(id)
-                stopLive()
-                return false
-            }
-        }
-        return true
+    /// Tells the source what the window shows of the meetings: it decides which feeds are kept (`LiveFeeds.retained`) and
+    /// hands back the window's copy.
+    private func publishWindowView() {
+        host.liveCaptions.setWindowView(.init(
+            meetings: model.data.meetings, selected: model.selectedMeeting,
+            withTranscript: Set(model.data.details.filter { MeetingBody.hasTranscript($0.value.info) }.keys)))
+        liveBinding?.publish()
     }
 
     /// The recording bar: elapsed time from the meeting feature itself, ticking once a second while one runs.
@@ -633,6 +609,7 @@ final class MainWindowSource {
         model.data.cueCardText = CueCardStore.text(d)
         model.data.cueCardKeyTitle = host.cueCardKeyTitle()
         model.data.cueCardBackground = CueCardStore.background(d)
+        model.data.cueCardMode = CueCardStore.mode(d)
         updateDesignAvailability()
     }
 
@@ -773,8 +750,7 @@ final class MainWindowSource {
 
     private func selectMeeting(_ id: String) {
         // Opened again: a captions read that was given up is tried afresh.
-        liveTargeting.retry(id)
-        if model.data.live[id] != nil { model.data.live[id]?.retry() }
+        host.liveCaptions.retry(id)
         syncLive()
         if audio.activeMeeting != id { stopPlayback() }
         loadDetail(id)

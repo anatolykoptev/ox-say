@@ -334,6 +334,11 @@
 "cuecard.expand" = "Show the whole card";
 "cuecard.close" = "Hide the cue card";
 "cuecard.background" = "Card background";
+"cuecard.mode" = "Card shows";
+"cuecard.mode.notes" = "Notes";
+"cuecard.mode.transcript" = "Transcript";
+"cuecard.transcript.idle" = "The transcript appears when a meeting recording starts.";
+"cuecard.transcript.off_open" = "Open Settings";
 "menu.cuecard" = "Cue card";
 "notice.cuecard.key_unavailable" = "⌃⌥K is taken by a macOS shortcut or by another app, so it does not show the cue card. Use the Cue card row in the OxSay menu or Show cue card in Settings.";
 "settings.check_updates" = "Check for Updates…";

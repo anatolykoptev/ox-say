@@ -273,7 +273,7 @@ final class LiveCaptionsControlsTests: XCTestCase {
         XCTAssertTrue(try source("MainWindowUI/MeetingsPage.swift").contains("MeetingRowCaption.line(info: m, feed: model.data.live[m.id])"))
         let window = try source("OxSayDictation/MainWindowSource.swift")
         XCTAssertTrue(window.contains("recordingID: host.meetings()?.recordingID"), "the fallback follows the plate's recording")
-        XCTAssertTrue(window.contains("liveTargeting.reportedStopped(id)"))
+        XCTAssertTrue(try source("DictationCore/LiveCaptionsSource.swift").contains("targeting.reportedStopped(id)"))
         XCTAssertTrue(window.contains("model.selectedMeeting = route.selection(current: model.selectedMeeting)"))
         XCTAssertTrue(window.contains("liveSaves.submit(on)"), "the switch is saved through the queue")
     }

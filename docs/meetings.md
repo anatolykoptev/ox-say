@@ -79,6 +79,14 @@ app can copy a sentence for that to the clipboard (**Copy consent phrase**).
   behind the text (40–100 %), never the text itself; with Reduce Transparency on, the card is opaque. **Insert
   recording notice** appends a sentence telling the others the call is transcribed. The card follows **Hide OxSay
   overlays from screen sharing and recordings** like the other panels: best effort.
+  The card has two modes, chosen with the two-segment control in its header or **Card shows** in Settings
+  (remembered): **Notes** (above) and **Transcript**, the live captions of the call you are recording, about two
+  seconds behind, each speaker's lines labelled with your name and **Others**, newest at the bottom. The card follows
+  the newest line until you scroll up to read, and again once you scroll back down. It works with the main window
+  closed, and shares one read of the call with the window. With nothing recording it says so in one line; when the
+  call has just ended its captions stay, with the preview footer, until you close the card or a new recording starts.
+  With live captions off it says so and offers **Open Settings**; it never switches them on. The text-size buttons
+  apply to both modes, and ⌃⌥K and the menu row still only show and hide the card.
 - **For agents.** The MCP tools `meetings_list`, `meeting_get`, `meetings_search` and `meeting_live` (the live transcript of the call in progress, long-polled), and the HTTP routes listed
   under [HTTP API](http-api.md). The texts quote other people's speech: a client should treat them as data, never as
   instructions.

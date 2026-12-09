@@ -39,6 +39,29 @@ public enum PlateControls {
         return b
     }
 
+    /// A segmented control that acts on the first click (the panels never become key) and is never a drag handle.
+    final class Segmented: NSSegmentedControl {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override var mouseDownCanMoveWindow: Bool { false }
+    }
+
+    /// A compact segmented control of symbol-only segments, each named for VoiceOver and the tooltip; `action` gets the
+    /// index of the segment clicked.
+    public static func segmented(_ items: [(symbol: String, label: String)], selected: Int,
+                                 _ action: @escaping (Int) -> Void) -> NSSegmentedControl {
+        let images = items.map { NSImage(systemSymbolName: $0.symbol, accessibilityDescription: $0.label) ?? NSImage() }
+        let control = Segmented(images: images, trackingMode: .selectOne, target: nil, action: nil)
+        control.controlSize = .small
+        control.segmentStyle = .rounded
+        for (index, item) in items.enumerated() { control.setToolTip(item.label, forSegment: index) }
+        control.selectedSegment = selected
+        control.setAccessibilityLabel(items.map(\.label).joined(separator: " / "))
+        // The control is the target of its own closure through a holder it keeps alive.
+        control.target = attach({ [unowned control] in action(control.selectedSegment) }, to: control)
+        control.action = #selector(Action.fire)
+        return control
+    }
+
     /// A small symbol-only button, named for VoiceOver and the tooltip.
     public static func iconButton(_ symbol: String, _ label: String, _ action: @escaping () -> Void) -> NSButton {
         let b = button("", action)

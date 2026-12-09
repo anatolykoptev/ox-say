@@ -148,6 +148,12 @@ struct SettingsPage: View {
             HintedRow(title: L10nKey.cueCardHotkey.text) {
                 Text(model.data.cueCardKeyTitle ?? "—").foregroundStyle(.secondary)
             }
+            HintedRow(title: L10nKey.cueCardMode.text) {
+                Picker(L10nKey.cueCardMode.text, selection: model.cueCardMode) {
+                    ForEach(CueCardMode.allCases, id: \.self) { Text($0.title.text).tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 220)
+            }
             HintedRow(title: L10nKey.cueCardBackground.text) {
                 Slider(value: model.cueCardBackground, in: CueCardStore.backgroundRange).frame(width: 160)
                 Text(model.data.cueCardBackground.formatted(.percent.precision(.fractionLength(0))))

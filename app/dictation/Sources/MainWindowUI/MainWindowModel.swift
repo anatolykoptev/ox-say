@@ -187,6 +187,11 @@ public final class MainWindowModel: ObservableObject {
                 set: { self.data.cueCardText = CueCardStore.cap($0); self.actions.setCueCardText(self.data.cueCardText) })
     }
 
+    var cueCardMode: Binding<CueCardMode> {
+        Binding(get: { self.data.cueCardMode },
+                set: { self.data.cueCardMode = $0; self.actions.setCueCardMode($0) })
+    }
+
     var cueCardBackground: Binding<Double> {
         Binding(get: { self.data.cueCardBackground },
                 set: { self.data.cueCardBackground = $0; self.actions.setCueCardBackground($0) })

@@ -328,6 +328,11 @@
 "cuecard.expand" = "Показать шпаргалку целиком";
 "cuecard.close" = "Скрыть шпаргалку";
 "cuecard.background" = "Фон шпаргалки";
+"cuecard.mode" = "Карточка показывает";
+"cuecard.mode.notes" = "Шпаргалка";
+"cuecard.mode.transcript" = "Расшифровка";
+"cuecard.transcript.idle" = "Расшифровка появится, когда начнётся запись встречи";
+"cuecard.transcript.off_open" = "Открыть настройки";
 "menu.cuecard" = "Шпаргалка";
 "notice.cuecard.key_unavailable" = "⌃⌥K занято сочетанием macOS или другим приложением, поэтому шпаргалку оно не показывает. Откройте её строкой «Шпаргалка» в меню OxSay или кнопкой «Показать шпаргалку» в настройках.";
 "settings.check_updates" = "Проверить обновления…";
