@@ -49,7 +49,7 @@ final class MeetingLiveWiringTests: XCTestCase {
         let hub = try source("DictationCore/LiveCaptionsSource.swift")
         let read = try body(hub, of: "private func poll(_ id: String) async -> Bool {")
         XCTAssertTrue(read.contains("let cursor = feeds[id]?.cursor ?? 0"))
-        XCTAssertTrue(read.contains("try await read(id, cursor)"))
+        XCTAssertTrue(read.contains("try await read(id, cursor, asked)"))
         XCTAssertTrue(read.contains("feed.apply(answer)"))
         XCTAssertTrue(read.contains("store(feed, for: id)"))
         XCTAssertTrue(read.contains("if LivePolling.ends(answer, cursorBefore: cursorBefore) {"), "the loop ends once a stopped recording is drained")
