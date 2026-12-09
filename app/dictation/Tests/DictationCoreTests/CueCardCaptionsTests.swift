@@ -11,7 +11,7 @@ final class CueCardCaptionsTests: XCTestCase {
     // MARK: fakes
 
     /// A daemon that serves `/live` in pages of 500 and counts the requests it gets.
-    private final class Daemon {
+    @MainActor private final class Daemon {
         var captions: [LiveCaption] = []
         var recording = true
         var failing = false
