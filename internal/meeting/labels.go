@@ -73,7 +73,7 @@ func changesBetween(m Manifest, before, after SpeakerState, raw []Turn, stored m
 			c.conflict = true
 		}
 		c.exact[old] = to
-		if id == SpeakerThem && strings.TrimSpace(before.Names[SpeakerThem]) == "" {
+		if id == SpeakerThem && before.effectiveName(SpeakerThem) == "" {
 			continue // the generic label: exact only
 		}
 		c.free[old] = to

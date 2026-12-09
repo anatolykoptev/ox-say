@@ -280,8 +280,10 @@ var (
 	liveFiles = []string{LiveJSONL}
 	// workFiles live inside WorkDir, which is removed whole.
 	workFiles = []string{DiarizationJSON}
-	// keptFiles stay for the life of the meeting.
-	keptFiles = []string{ManifestFile, TranscriptJSON, TranscriptMD, RawTranscriptJSON, NotesJSON, NotesMD, SpeakersJSON}
+	// keptFiles stay for the life of the meeting. RosterJSON is not audio: it is
+	// the evidence for the automatic names in the kept transcript and notes, and
+	// it goes only when the meeting itself is deleted.
+	keptFiles = []string{ManifestFile, TranscriptJSON, TranscriptMD, RawTranscriptJSON, NotesJSON, NotesMD, SpeakersJSON, RosterJSON}
 	// rootFiles sit beside the meetings, not in one.
 	rootFiles = []string{SettingsFile}
 )

@@ -63,6 +63,9 @@ type Daemon struct {
 
 	// Meet takes recorded meetings through transcription and notes.
 	Meet *meeting.Runner
+	// rosterMu serializes roster observation reads, merges and writes with the
+	// runner's recording-end status write.
+	rosterMu sync.Mutex
 	// Transcripts keeps file transcripts under $OX_SAY_HOME/transcripts; nil when the
 	// directory could not be opened (the routes then answer 503 and retry the
 	// open on the next request — see transcriptStore).

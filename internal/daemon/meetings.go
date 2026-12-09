@@ -692,7 +692,8 @@ func readNotesKeyFile(cfg *config.Config) (string, error) {
 func (d *Daemon) initMeetings() {
 	d.live = newLiveManager(d)
 	d.Meet = meeting.NewRunner(meeting.Deps{
-		Store: &meeting.Store{Root: filepath.Join(d.Cfg.Home, "meetings"), Log: d.log},
+		Store:    &meeting.Store{Root: filepath.Join(d.Cfg.Home, "meetings"), Log: d.log},
+		RosterMu: &d.rosterMu,
 		Transcribe: func(ctx context.Context, wav string) (*stt.Result, error) {
 			return d.Transcribe(ctx, TranscribeInput{AudioPath: wav})
 		},

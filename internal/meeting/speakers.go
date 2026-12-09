@@ -41,23 +41,62 @@ type SpeakerState struct {
 	// the edit that changes who said what, cleared when notes are written, and makes the same request again queue
 	// the notes if the first attempt died between the two.
 	NotesStale bool `json:"notes_stale,omitempty"`
+	// Auto is derived from roster.json on every load. It is never written to
+	// speakers.json: a user's name lives in Names, an automatic one only here.
+	Auto map[string]AutoName `json:"-"`
 }
 
-// LoadSpeakers reads speakers.json; a missing file is the empty state.
+// LoadSpeakers reads speakers.json; a missing file is the empty state. The
+// automatic layer is re-decided from roster.json on every load, so a saved
+// speakers file can never launder it into a user name.
 func LoadSpeakers(dir string) (SpeakerState, error) {
+	st := SpeakerState{Version: SpeakersVersion}
 	raw, err := os.ReadFile(filepath.Join(dir, SpeakersJSON))
-	if errors.Is(err, os.ErrNotExist) {
-		return SpeakerState{Version: SpeakersVersion}, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return SpeakerState{}, err
 	}
-	var st SpeakerState
-	if err := json.Unmarshal(raw, &st); err != nil {
-		return SpeakerState{}, fmt.Errorf("meeting: %s: %w", SpeakersJSON, err)
+	if err == nil {
+		if err := json.Unmarshal(raw, &st); err != nil {
+			return SpeakerState{}, fmt.Errorf("meeting: %s: %w", SpeakersJSON, err)
+		}
+		st.Version = SpeakersVersion
 	}
-	st.Version = SpeakersVersion
+	meLabel := ""
+	if m, err := load(dir); err == nil {
+		meLabel = m.Labels.Me
+	}
+	st.Auto = DecideAuto(LoadRoster(dir), meLabel)
 	return st, nil
+}
+
+// resolveName is the one precedence rule for a display name: the user's
+// choice when there is one, else the derived automatic name. The boolean
+// reports that the user's choice won. Writes never move the second into the first.
+func (st SpeakerState) resolveName(id string) (name string, userSet bool) {
+	if n := strings.TrimSpace(st.Names[id]); n != "" {
+		return n, true
+	}
+	return strings.TrimSpace(st.Auto[id].Name), false
+}
+
+// effectiveName is the display name of id.
+func (st SpeakerState) effectiveName(id string) string {
+	name, _ := st.resolveName(id)
+	return name
+}
+
+// AutoNames is the wire shape of the automatic layer: speaker id to display
+// name, with every id the user named omitted. It goes through resolveName so
+// the user-over-auto precedence exists in exactly one place.
+func AutoNames(st SpeakerState) map[string]string {
+	out := make(map[string]string, len(st.Auto))
+	for id := range st.Auto {
+		name, userSet := st.resolveName(id)
+		if !userSet && name != "" {
+			out[id] = name
+		}
+	}
+	return out
 }
 
 // SaveSpeakers writes speakers.json atomically; an empty state removes the file.
@@ -141,9 +180,19 @@ func Present(m Manifest, st SpeakerState, raw []Turn) (Manifest, []Turn) {
 			names[id] = n
 		}
 	}
+	for id, auto := range st.Auto {
+		if strings.TrimSpace(st.Names[id]) != "" { // a user name always wins
+			continue
+		}
+		if n := strings.TrimSpace(auto.Name); n != "" {
+			if _, ok := names[id]; ok || id == SpeakerThem {
+				names[id] = n
+			}
+		}
+	}
 	for id := range st.Merge { // a merged voice is named by what it was folded into
-		if n, ok := st.Names[st.resolveMerge(id)]; ok && strings.TrimSpace(n) != "" {
-			names[id] = strings.TrimSpace(n)
+		if n := st.effectiveName(st.resolveMerge(id)); n != "" {
+			names[id] = n
 		}
 	}
 	l.Names = names
@@ -179,6 +228,7 @@ func Present(m Manifest, st SpeakerState, raw []Turn) (Manifest, []Turn) {
 type SpeakerView struct {
 	ID       string  `json:"id"`                  // "them:2", or "them" for the single label
 	Name     string  `json:"name,omitempty"`      // the user's name, "" until set
+	Auto     string  `json:"auto,omitempty"`      // the automatic name shown when Name is ""
 	Label    string  `json:"label"`               // what the transcript prints now
 	SpeechS  float64 `json:"speech_s"`            // seconds of the transcript's turns
 	Sample   string  `json:"sample,omitempty"`    // the start of the voice's longest turn
@@ -193,6 +243,9 @@ type SpeakersView struct {
 	// Split is true while the offered voices are shown.
 	Split    bool          `json:"split"`
 	Speakers []SpeakerView `json:"speakers"`
+	// AutoSuggestion is the single remote participant's automatic name while the
+	// transcript shows voices. Slice 1 does not name voices; this is only a suggestion.
+	AutoSuggestion string `json:"auto_suggestion,omitempty"`
 	// NotesQueued is set only on the answer to an edit: true when the notes were queued to be written again by the
 	// model (a merge, an unmerge or the split, or a rename whose substitution was not safe), so they are not final
 	// yet; false when they are final now (a rename corrected in place, or nothing to change). The client decides
@@ -205,7 +258,12 @@ type SpeakersView struct {
 func View(m Manifest, st SpeakerState, raw []Turn) SpeakersView {
 	shown, turns := Present(m, st, raw)
 	v := SpeakersView{Mode: m.VoiceMode, Split: st.Split && m.VoiceMode == VoicesOffer}
+	autoThem := ""
+	if strings.TrimSpace(st.Names[SpeakerThem]) == "" {
+		autoThem = strings.TrimSpace(st.Auto[SpeakerThem].Name)
+	}
 	if showsVoices(m, st) {
+		v.AutoSuggestion = autoThem
 		for _, id := range voiceIDs(raw) {
 			sv := SpeakerView{ID: id, Name: strings.TrimSpace(st.Names[id]), Label: shown.Labels.Names[id]}
 			if to, ok := st.Merge[id]; ok {
@@ -217,7 +275,7 @@ func View(m Manifest, st SpeakerState, raw []Turn) SpeakersView {
 		return v
 	}
 	if m.VoiceMode == VoicesOffer || hasThem(turns) {
-		sv := SpeakerView{ID: SpeakerThem, Name: strings.TrimSpace(st.Names[SpeakerThem]), Label: shown.Labels.label(SpeakerThem)}
+		sv := SpeakerView{ID: SpeakerThem, Name: strings.TrimSpace(st.Names[SpeakerThem]), Auto: autoThem, Label: shown.Labels.label(SpeakerThem)}
 		sv.SpeechS, sv.Sample = voiceStats(raw, "")
 		v.Speakers = append(v.Speakers, sv)
 	}
@@ -278,12 +336,15 @@ func (st SpeakerState) Apply(m Manifest, raw []Turn, e Edit) (SpeakerState, erro
 	if len(e.Rename)+len(e.Merge)+len(e.Unmerge) > MaxEdits {
 		return st, speakersErr("at most %d changes at once", MaxEdits)
 	}
-	next := SpeakerState{Version: SpeakersVersion, Split: st.Split, NotesStale: st.NotesStale, Names: map[string]string{}, Merge: map[string]string{}}
+	next := SpeakerState{Version: SpeakersVersion, Split: st.Split, NotesStale: st.NotesStale, Names: map[string]string{}, Merge: map[string]string{}, Auto: map[string]AutoName{}}
 	for k, v := range st.Names {
 		next.Names[k] = v
 	}
 	for k, v := range st.Merge {
 		next.Merge[k] = v
+	}
+	for k, v := range st.Auto {
+		next.Auto[k] = v
 	}
 	if e.Split != nil {
 		if m.VoiceMode != VoicesOffer {
@@ -350,6 +411,9 @@ func (st SpeakerState) Apply(m Manifest, raw []Turn, e Edit) (SpeakerState, erro
 	}
 	if len(next.Merge) == 0 {
 		next.Merge = nil
+	}
+	if len(next.Auto) == 0 {
+		next.Auto = nil
 	}
 	if err := checkDistinct(m, raw, next, e.Rename); err != nil {
 		return st, err
