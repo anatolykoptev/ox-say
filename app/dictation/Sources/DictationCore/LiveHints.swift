@@ -1,0 +1,159 @@
+import Foundation
+
+/// What the cue card renders of the live hints: the newest lines, a quiet sentence when the worker says why it is not
+/// producing, and the provider's name when the call's text leaves this Mac.
+public struct LiveHintsView: Equatable {
+    public var lines: [LiveHint]
+    public var quiet: L10nKey?
+    public var cloud: String?
+
+    public static let empty = LiveHintsView(lines: [], quiet: nil, cloud: nil)
+}
+
+/// The hints preference and the session the app keeps with the daemon. The daemon's worker runs only while somebody
+/// looks, so this asks for hints (the demand on `LiveCaptionsSource`, which carries them on its one poll) only while the
+/// preference is on, a consumer (the card, later the notch panel) wants them and this app is recording; it opens the
+/// daemon's session when that begins, sends the notes again when they change or the daemon forgot them, and ends the
+/// session when the demand ends.
+@MainActor
+public final class LiveHints {
+    public enum Consumer: Hashable { case card, panel }
+
+    public static let defaultsKey = "hints.on"
+    /// The notes are sent this long after the last edit.
+    public static let notesDebounce: TimeInterval = 1
+    /// At most this many lines are shown.
+    public static let shownMax = 3
+
+    public typealias Put = (_ id: String, _ notes: String, _ language: String) async throws -> String
+    public typealias Delete = (_ id: String) async throws -> Void
+
+    private let defaults: UserDefaults
+    private let source: LiveCaptionsSource
+    private let put: Put
+    private let delete: Delete
+    private let notes: () -> String
+    private let language: () -> String
+    private let recordingID: () -> String?
+    private let pause: (TimeInterval) async -> Void
+
+    private var consumers = Set<Consumer>()
+    /// The meeting whose session is open (or being opened) with the daemon.
+    private var active: String?
+    private var debounce: Task<Void, Never>?
+    /// A PUT sent because the daemon asked for the context again; the poll in flight may still say so once more.
+    private var contextAnswered = false
+    private var token: UUID?
+
+    public init(defaults: UserDefaults, source: LiveCaptionsSource, put: @escaping Put, delete: @escaping Delete,
+                notes: @escaping () -> String, language: @escaping () -> String, recordingID: @escaping () -> String?,
+                pause: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) }) {
+        self.defaults = defaults
+        self.source = source
+        self.put = put
+        self.delete = delete
+        self.notes = notes
+        self.language = language
+        self.recordingID = recordingID
+        self.pause = pause
+        token = source.addObserver { [weak self] event in
+            if case .changed(let id) = event { self?.feedChanged(id) }
+        }
+    }
+
+    /// Hints are off until the user turns them on: they send the call's text to the notes model.
+    public var isOn: Bool { defaults.bool(forKey: Self.defaultsKey) }
+
+    public func setOn(_ on: Bool) {
+        defaults.set(on, forKey: Self.defaultsKey)
+        reconcile()
+    }
+
+    /// A surface that shows hints says whether it is up.
+    public func setConsumer(_ consumer: Consumer, wants: Bool) {
+        if wants { consumers.insert(consumer) } else { consumers.remove(consumer) }
+        reconcile()
+    }
+
+    /// The app's recording started or ended.
+    public func recordingChanged() { reconcile() }
+
+    /// The cue-card notes were edited: the daemon gets the last text once the typing pauses.
+    public func notesChanged() {
+        guard active != nil else { return }
+        debounce?.cancel()
+        debounce = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.pause(Self.notesDebounce)
+            guard !Task.isCancelled, let id = self.active else { return }
+            self.send(id)
+        }
+    }
+
+    /// Hints are wanted for this meeting now, or nil.
+    private var demand: String? {
+        guard isOn, !consumers.isEmpty else { return nil }
+        return recordingID()
+    }
+
+    private func reconcile() {
+        let wanted = demand
+        if wanted == active { return }
+        debounce?.cancel()
+        let previous = active
+        active = wanted
+        contextAnswered = false
+        source.setHints(wanted.map { .init(meeting: $0, recording: true) })
+        if let previous { end(previous) }
+        if let wanted { send(wanted) }
+    }
+
+    private func send(_ id: String) {
+        let body = (notes(), language())
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do { _ = try await self.put(id, body.0, body.1) } catch {
+                // A recording that just ended answers 409, a daemon that is down answers nothing: the next trigger (a
+                // notes edit, the feed saying the context is needed) sends again; nothing is surfaced here.
+                if self.active == id { self.contextAnswered = false }
+            }
+        }
+    }
+
+    private func end(_ id: String) {
+        Task { @MainActor [weak self] in try? await self?.delete(id) }
+    }
+
+    private func feedChanged(_ id: String) {
+        guard id == active, let feed = source.feeds[id] else { return }
+        if !feed.needsHintsContext { contextAnswered = false; return }
+        guard !contextAnswered else { return }
+        contextAnswered = true
+        send(id)
+    }
+
+    /// What the card draws now.
+    public func shown() -> LiveHintsView {
+        guard let id = active, let feed = source.feeds[id] else { return .empty }
+        let lines = Array(feed.hints.suffix(Self.shownMax).reversed())
+        let state = feed.hintsState
+        return LiveHintsView(lines: lines, quiet: Self.quiet(state), cloud: state.flatMap { $0.cloud ? $0.provider : nil })
+    }
+
+    /// The sentence for a state worth saying: a worker that is held or failed, or that is off with a reason the user can
+    /// act on. Idle, thinking and a plain "no session yet" say nothing.
+    static func quiet(_ state: LiveHintsState?) -> L10nKey? {
+        guard let state else { return nil }
+        switch state.status {
+        case .held: return .hintsHeld
+        case .failed: return .hintsFailed
+        case .off:
+            switch state.reason {
+            case "captions_off": return .hintsNeedCaptions
+            case "settings": return .hintsSettingsOff
+            default: return nil
+            }
+        case .idle, .thinking: return nil
+        }
+    }
+}

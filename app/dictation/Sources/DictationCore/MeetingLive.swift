@@ -55,16 +55,116 @@ public struct LiveCaptionState: Equatable {
     }
 }
 
+/// What a live hint is: an answer to what Them asked, a question the user could ask next, or a note to keep.
+public enum LiveHintKind: String, Equatable {
+    case answer, ask, note
+}
+
+/// Where a hint's facts come from. `general` is the model's own knowledge and is shown as unverified.
+public enum LiveHintSource: String, Equatable {
+    case notes, transcript, general
+}
+
+/// One hint (`hints.items[]` of `GET /v1/meetings/{id}/live`). Counts from 1 within a session.
+public struct LiveHint: Equatable, Identifiable {
+    public var seq: Int
+    public var kind: LiveHintKind
+    public var text: String
+    public var src: LiveHintSource?
+    /// The caption seq the call's new window ended at.
+    public var at: Int
+    /// Seconds into the recording.
+    public var t: Double
+
+    public var id: Int { seq }
+
+    public init(seq: Int, kind: LiveHintKind, text: String, src: LiveHintSource? = nil, at: Int = 0, t: Double = 0) {
+        self.seq = seq
+        self.kind = kind
+        self.text = text
+        self.src = src
+        self.at = at
+        self.t = t
+    }
+}
+
+/// What the daemon says about its hint worker for this meeting.
+public struct LiveHintsState: Equatable {
+    public enum Status: String, Equatable {
+        case off, idle, thinking, held, failed
+    }
+
+    public var status: Status
+    public var reason: String?
+    public var provider: String
+    /// The call's text leaves this Mac for the provider.
+    public var cloud: Bool
+    public var dropped: Int
+
+    public init(status: Status = .idle, reason: String? = nil, provider: String = "local", cloud: Bool = false, dropped: Int = 0) {
+        self.status = status
+        self.reason = reason
+        self.provider = provider
+        self.cloud = cloud
+        self.dropped = dropped
+    }
+}
+
+/// The `hints` key of a `/live` answer (present only when the poll asked with `hints_after`).
+public struct LiveHintsAnswer: Equatable {
+    /// Random per session start, "" when there is none. A new value means "forget what you hold, cursor 0".
+    public var session: String
+    public var items: [LiveHint]
+    /// The cursor for the next `hints_after`: counts a hint this app could not read.
+    public var next: Int
+    /// The meeting is recording and the daemon holds no session for it (a restart): the app sends its context again.
+    public var needsContext: Bool
+    public var state: LiveHintsState?
+
+    public init(session: String, items: [LiveHint], next: Int, needsContext: Bool = false, state: LiveHintsState? = nil) {
+        self.session = session
+        self.items = items
+        self.next = next
+        self.needsContext = needsContext
+        self.state = state
+    }
+
+    /// nil for a `hints` value that is not the daemon's shape; the captions in the same answer are unaffected. An item
+    /// of an unknown kind or without text is left out of `items` (`next` still counts it); unknown fields are ignored.
+    static func decode(_ value: Any?) -> LiveHintsAnswer? {
+        guard let obj = value as? [String: Any], let next = obj["next"] as? Int else { return nil }
+        let rows = obj["items"] as? [[String: Any]] ?? []
+        let items: [LiveHint] = rows.compactMap { row in
+            guard let seq = row["seq"] as? Int, let kind = (row["kind"] as? String).flatMap(LiveHintKind.init(rawValue:)),
+                  let text = (row["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+            return LiveHint(seq: seq, kind: kind, text: text, src: (row["src"] as? String).flatMap(LiveHintSource.init(rawValue:)),
+                            at: row["at"] as? Int ?? 0, t: row["t"] as? Double ?? 0)
+        }
+        var state: LiveHintsState?
+        if let s = obj["state"] as? [String: Any] {
+            state = LiveHintsState(status: (s["status"] as? String).flatMap(LiveHintsState.Status.init(rawValue:)) ?? .off,
+                                   reason: (s["reason"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                                   provider: s["provider"] as? String ?? "", cloud: s["cloud"] as? Bool ?? false,
+                                   dropped: s["dropped"] as? Int ?? 0)
+        }
+        return LiveHintsAnswer(session: obj["session"] as? String ?? "", items: items, next: next,
+                               needsContext: obj["needs_context"] as? Bool ?? false, state: state)
+    }
+}
+
 /// One poll's answer.
 public struct LiveAnswer: Equatable {
     public var captions: [LiveCaption]
     public var next: Int
     public var state: LiveCaptionState
+    /// nil unless the poll asked for hints (`hints_after`) and the daemon answered them.
+    public var hints: LiveHintsAnswer?
 
-    public init(captions: [LiveCaption], next: Int, state: LiveCaptionState) {
+    public init(captions: [LiveCaption], next: Int, state: LiveCaptionState, hints: LiveHintsAnswer? = nil) {
         self.captions = captions
         self.next = next
         self.state = state
+        self.hints = hints
     }
 
     /// nil for an answer that is not the daemon's shape. A caption of a channel this app does not know, or without
@@ -82,7 +182,7 @@ public struct LiveAnswer: Equatable {
                                      active: s["active"] as? Bool ?? false, lagging: s["lagging"] as? Bool ?? false,
                                      paused: (s["paused"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                                      problem: (s["problem"] as? String).flatMap { $0.isEmpty ? nil : $0 })
-        return LiveAnswer(captions: captions, next: next, state: state)
+        return LiveAnswer(captions: captions, next: next, state: state, hints: LiveHintsAnswer.decode(obj["hints"]))
     }
 }
 
@@ -96,6 +196,26 @@ public struct LiveFeed: Equatable {
     public private(set) var state: LiveCaptionState?
     /// Polls that failed one after another; an answer resets it.
     public private(set) var failures = 0
+    /// The hints held, oldest first, at most `hintsKept`.
+    public private(set) var hints: [LiveHint] = []
+    /// The `hints_after` of the next poll.
+    public private(set) var hintsCursor = 0
+    /// The daemon's session the hints belong to; "" before any.
+    public private(set) var hintsSession = ""
+    public private(set) var hintsState: LiveHintsState?
+    /// The daemon said it holds no session for this recording: the context is sent again.
+    public private(set) var needsHintsContext = false
+
+    public static let hintsKept = 50
+
+    /// The hints are no longer asked for: what is held is forgotten, so a later session starts clean.
+    public mutating func dropHints() {
+        hints = []
+        hintsCursor = 0
+        hintsSession = ""
+        hintsState = nil
+        needsHintsContext = false
+    }
 
     /// A fresh attempt (the meeting was reopened): the failures are forgotten, the captions held stay.
     public mutating func retry() { failures = 0 }
@@ -118,6 +238,25 @@ public struct LiveFeed: Equatable {
         // A caption this app cannot read (a channel it does not know) still moved the daemon's cursor: follow it, or
         // every poll would fetch the same unreadable line again.
         if answer.next > cursor, answer.captions.allSatisfy({ $0.seq <= cursor }) { cursor = answer.next }
+        if let h = answer.hints { applyHints(h) }
+    }
+
+    private mutating func applyHints(_ h: LiveHintsAnswer) {
+        // Another session (a restart, an end and a start): nothing of the old one is shown as new, the numbers start over.
+        if h.session != hintsSession {
+            hints = []
+            hintsCursor = 0
+            hintsSession = h.session
+        }
+        hintsState = h.state
+        needsHintsContext = h.needsContext
+        // Only a hint past the cursor is added: a reply that arrives twice or late repeats nothing and moves nothing back.
+        for hint in h.items where hint.seq > hintsCursor {
+            hints.append(hint)
+            hintsCursor = hint.seq
+        }
+        if h.next > hintsCursor { hintsCursor = h.next }
+        if hints.count > Self.hintsKept { hints.removeFirst(hints.count - Self.hintsKept) }
     }
 }
 
@@ -169,17 +308,51 @@ public enum LiveNotice {
 }
 
 extension StudioClient {
-    /// GET /v1/meetings/{id}/live?after=N: the captions after the cursor, with the daemon's state.
-    public func liveCaptions(id: String, after: Int) async throws -> LiveAnswer {
+    /// GET /v1/meetings/{id}/live?after=N: the captions after the cursor, with the daemon's state. With `hintsAfter` the
+    /// answer also carries the hints past that cursor and the request renews the daemon's hint lease; without it the
+    /// request is the plain one and asks nothing of the hint worker.
+    public func liveCaptions(id: String, after: Int, hintsAfter: Int? = nil) async throws -> LiveAnswer {
         var request = get(try meetingPath(id, "/live"))
         if let url = request.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-            parts.queryItems = [URLQueryItem(name: "after", value: String(max(0, after)))]
+            var items = [URLQueryItem(name: "after", value: String(max(0, after)))]
+            if let hintsAfter { items.append(URLQueryItem(name: "hints_after", value: String(max(0, hintsAfter)))) }
+            parts.queryItems = items
             request.url = parts.url
         }
         let data = try await succeed(request)
         guard let answer = LiveAnswer.decode(data) else { throw StudioError.badResponse }
         return answer
     }
+
+    /// PUT /v1/meetings/{id}/hints: starts or refreshes the hint session of a recording with the cue-card notes (all of
+    /// them, capped like the daemon caps them) and the language to write hints in ("" = the language Them speaks).
+    /// Returns the session id. 409 (`StudioError.refused`) when the meeting is not recording.
+    @discardableResult
+    public func putHints(id: String, notes: String, language: String) async throws -> String {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "notes": MeetingLimits.cap(notes, to: HintsLimits.notesMax),
+            "language": MeetingLimits.cap(language, to: HintsLimits.languageMax),
+        ])
+        var request = post(try meetingPath(id, "/hints"), body: body, timeout: Self.quickTimeout)
+        request.httpMethod = "PUT"
+        let data = try await succeed(request)
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let session = obj["session"] as? String, !session.isEmpty else { throw StudioError.badResponse }
+        return session
+    }
+
+    /// DELETE /v1/meetings/{id}/hints: ends the session now (the daemon cancels a call in flight).
+    public func deleteHints(id: String) async throws {
+        var request = get(try meetingPath(id, "/hints"))
+        request.httpMethod = "DELETE"
+        _ = try await succeed(request)
+    }
+}
+
+/// The daemon's caps on a hint session's context (internal/daemon/meetings_hints.go, S1 contract).
+public enum HintsLimits {
+    public static let notesMax = 20_000
+    public static let languageMax = 16
 }
 
 /// Which meeting the window reads live captions for, and which it has been told are over. A meeting that answered

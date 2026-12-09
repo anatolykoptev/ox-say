@@ -239,6 +239,10 @@
 "meeting.live.off" = "Live captions are off on this Mac.";
 "meeting.live.unreadable" = "Captions can't be read right now. The recording continues.";
 "meeting.live.latest" = "Jump to Latest";
+"hints.held" = "Hints are paused for a moment.";
+"hints.failed" = "Hints are not available right now.";
+"hints.need_captions" = "Hints need live captions.";
+"hints.settings_off" = "Hints are switched off in the daemon's settings.";
 "meeting.audio_deleted" = "The audio was deleted after the keep period. The notes and the transcript are still here.";
 "meeting.speaker.you" = "You";
 "meeting.speaker.time" = "Speaking time: %@";

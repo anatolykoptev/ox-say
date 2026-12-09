@@ -169,8 +169,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// app side holds the menu row, the global key and the empty card's way into the window.
     private lazy var cueCard = CueCard(captions: liveCaptions, recordingID: { [unowned self] in self.meetings?.recordingID })
     /// The one reader of live captions: the main window and the cue card both state what they want of it.
-    private lazy var liveCaptions = LiveCaptionsSource(read: { [unowned self] id, after in
-        try await self.studioClient.liveCaptions(id: id, after: after)
+    private lazy var liveCaptions = LiveCaptionsSource(read: { [unowned self] id, after, hintsAfter in
+        try await self.studioClient.liveCaptions(id: id, after: after, hintsAfter: hintsAfter)
     })
     private var cueCardKey: HotKey?
     /// The status menu's «Шпаргалка» row: shows and hides the card.

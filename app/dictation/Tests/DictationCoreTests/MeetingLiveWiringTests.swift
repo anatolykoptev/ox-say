@@ -56,7 +56,7 @@ final class MeetingLiveWiringTests: XCTestCase {
         XCTAssertTrue(read.contains("feed.pollFailed()"), "a failed poll is counted, not swallowed")
         XCTAssertTrue(hub.contains("LivePolling.delay(failures:"), "the poll slows down after repeated failures")
         let app = try source("OxSayDictation/AppDelegate.swift")
-        XCTAssertTrue(app.contains("try await self.studioClient.liveCaptions(id: id, after: after)"), "the source reads the daemon's /live")
+        XCTAssertTrue(app.contains("try await self.studioClient.liveCaptions(id: id, after: after, hintsAfter: hintsAfter)"), "the source reads the daemon's /live")
         let window = try source("OxSayDictation/MainWindowSource.swift")
         XCTAssertTrue(window.contains("LiveWindowBinding(source: host.liveCaptions,"), "the window listens through the one binding")
         XCTAssertTrue(window.contains("ended: { [weak self] in self?.refresh() }"), "a recording that ended moves its row on")
