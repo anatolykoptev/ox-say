@@ -88,8 +88,8 @@ final class MeetingTranscriptGapTests: XCTestCase {
     // MARK: audio - the recording is playable from the same view once it has stopped
 
     /// The audio is a file as soon as the status leaves `recording`; the daemon serves it from `queued` on.
-    /// Mutation: MeetingPlayback.swift PlaybackGate.decide, add `if !status.settled { return .notReady }` (the gate waits
-    /// for the notes) -> RED.
+    /// Mutation: MeetingPlayback.swift PlaybackGate.decide, add `if status == .queued || status == .transcribing || status == .summarizing { return .notReady }`
+    /// (the gate waits for the notes) -> RED.
     func testAJustStoppedMeetingIsPlayable() {
         for status in [MeetingInfo.Status.queued, .transcribing, .summarizing, .transcribed, .done] {
             XCTAssertEqual(PlaybackGate.decide(audioDeleted: false, recordingRunning: false, status: status), .allowed, "\(status)")
