@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.47](https://github.com/anatolykoptev/ox-say/compare/v0.1.46...v0.1.47) (2026-12-09)
+
+
+### Added
+
+* **cue-card:** live transcript inside the cue card ([#788](https://github.com/anatolykoptev/ox-say/issues/788)) ([cfec415](https://github.com/anatolykoptev/ox-say/commit/cfec415944b72ea300f8e2b01b9ade7366062ec1))
+
+
+### Fixed
+
+* **meeting:** a refusal in a non-object body is still read for the never-clears decision ([#782](https://github.com/anatolykoptev/ox-say/issues/782)) ([#783](https://github.com/anatolykoptev/ox-say/issues/783)) ([8a51c66](https://github.com/anatolykoptev/ox-say/commit/8a51c669922079f92d592c4caac3d89b0df85511))
+* **meeting:** keep the call's text on screen between recording stopped and notes done ([#786](https://github.com/anatolykoptev/ox-say/issues/786)) ([a2168a8](https://github.com/anatolykoptev/ox-say/commit/a2168a8123e9197cdb817572bf038d64a6337c36))
+
 ## [0.1.46](https://github.com/anatolykoptev/ox-say/compare/v0.1.45...v0.1.46) (2026-12-07)
 
 
