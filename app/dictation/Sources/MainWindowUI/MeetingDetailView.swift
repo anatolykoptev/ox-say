@@ -57,14 +57,20 @@ struct MeetingDetailView: View {
     private var bodyKind: MeetingBody { MeetingBody.of(info, hasCaptions: !live.captions.isEmpty) }
 
     private var info: MeetingInfo { detail.info }
-    private var playbackGate: PlaybackGate {
-        PlaybackGate.decide(audioDeleted: info.audioDeleted, recordingRunning: model.data.recordingElapsed != nil, status: info.status)
+    /// The gate and the pinned player, decided once for the window.
+    private var layout: MeetingWindowLayout {
+        MeetingWindowLayout.of(info: info, recordingRunning: model.data.recordingElapsed != nil, playback: model.data.playback)
     }
     private var live: LiveFeed { model.data.live[info.id] ?? LiveFeed() }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
+            // Between the header and the tabs or captions, in every tab and in the preview: the call's audio.
+            if let pinned = layout.pinnedPlayer {
+                Divider()
+                MiniPlayer(model: model, meetingID: info.id, pinned: pinned)
+            }
             switch bodyKind {
             case .live, .preview:
                 // Nothing to read yet but the conversation itself: the live captions stand in for the tabs. When the
@@ -72,16 +78,11 @@ struct MeetingDetailView: View {
                 // click on a line plays the call from there once the audio is a file.
                 Divider()
                 LiveCaptionsView(feed: live, ownerName: info.ownerLabel ?? "", ended: bodyKind == .preview,
-                                 gate: bodyKind == .preview ? playbackGate : .notReady) {
+                                 gate: bodyKind == .preview ? layout.gate : .notReady) {
                     model.actions.playTurn(info.id, $0)
                 }
             case .tabs:
                 tabs
-            }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let playback = model.data.playback, playback.meetingID == info.id {
-                MiniPlayer(model: model, values: playback)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

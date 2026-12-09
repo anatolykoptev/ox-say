@@ -192,3 +192,56 @@ public struct PlayRequestGuard {
 
     public func isCurrent(_ request: Int, windowOpen: Bool) -> Bool { request == current && windowOpen }
 }
+
+/// The audio bar pinned above the meeting's tabs: one decision from the gate, the player and the manifest's duration.
+/// Nothing in it knows a tab, so it is the same in notes, transcript, speakers and the caption preview.
+public struct PinnedPlayerModel: Equatable {
+    public enum Mode: Equatable {
+        /// Nothing plays (or another meeting does): play, `0:00 / duration`, a scrubber.
+        case idle
+        /// This meeting's player has audio loaded (playing or paused).
+        case active
+        /// A recording runs: the refusal reason, greyed, no transport.
+        case blocked(reason: L10nKey)
+    }
+
+    public var mode: Mode
+    public var isPlaying: Bool
+    public var position: TimeInterval
+    public var duration: TimeInterval?
+
+    /// The line a click on the idle play button plays from: the start of the call, through the same path
+    /// (`PlaybackPlan.start`, the audio probe) as a click on a transcript line.
+    public static let startTurn = TranscriptTurn(id: -1, speaker: "", time: "0:00", text: "")
+
+    /// nil when the gate shows no affordance (audio removed, not a file yet): nothing is pinned.
+    public static func make(gate: PlaybackGate, playback: PlaybackValues?, meetingID: String, durationS: Double?) -> PinnedPlayerModel? {
+        guard gate.showsAffordance else { return nil }
+        guard gate.mayPlay else {
+            return PinnedPlayerModel(mode: .blocked(reason: .playBlockedRecording), isPlaying: false, position: 0, duration: durationS)
+        }
+        if let playback, playback.meetingID == meetingID {
+            return PinnedPlayerModel(mode: .active, isPlaying: playback.isPlaying, position: playback.position,
+                                     duration: playback.duration ?? durationS)
+        }
+        return PinnedPlayerModel(mode: .idle, isPlaying: false, position: 0, duration: durationS)
+    }
+
+    /// "p / d" as the merged clock shows it; an unknown duration is a dash.
+    public var clockText: String {
+        "\(MeetingBadgeModel.clock(position)) / \(duration.map(MeetingBadgeModel.clock) ?? "–:––")"
+    }
+}
+
+/// What the meeting window pins, from one meeting's state: the single place the gate is decided for the window.
+public struct MeetingWindowLayout: Equatable {
+    public var gate: PlaybackGate
+    public var pinnedPlayer: PinnedPlayerModel?
+
+    public static func of(info: MeetingInfo, recordingRunning: Bool, playback: PlaybackValues?) -> MeetingWindowLayout {
+        let gate = PlaybackGate.decide(audioDeleted: info.audioDeleted, recordingRunning: recordingRunning, status: info.status)
+        return MeetingWindowLayout(
+            gate: gate,
+            pinnedPlayer: PinnedPlayerModel.make(gate: gate, playback: playback, meetingID: info.id, durationS: info.durationSeconds))
+    }
+}
