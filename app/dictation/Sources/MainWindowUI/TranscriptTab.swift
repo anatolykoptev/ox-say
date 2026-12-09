@@ -217,54 +217,71 @@ private struct TurnRow: View {
     }
 }
 
-/// Play or pause, where it is, scrub, stop. Shown under the tabs while this meeting's audio plays.
+/// Play or pause, where it is, scrub, stop. Pinned between the meeting's header and its tabs (`PinnedPlayerModel`): idle
+/// it offers play from the start with the call's length; while a recording runs it says why it will not play.
 struct MiniPlayer: View {
     @ObservedObject var model: MainWindowModel
-    let values: PlaybackValues
+    let meetingID: String
+    let pinned: PinnedPlayerModel
     @State private var scrub: Double?
 
     var body: some View {
-        // The full row is wider than the narrowest column — the slider holds its own minimum and the
-        // close button was clipped at the edge: three variants, the first that fits wins.
-        ViewThatFits(in: .horizontal) {
-            row(clock: .split)
-            row(clock: .merged)
-            row(clock: .merged, scrub: false)
+        Group {
+            if case .blocked(let reason) = pinned.mode {
+                Label(reason.text, systemImage: "play.slash.fill")
+                    .font(.caption).foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+            } else {
+                // The full row is wider than the narrowest column — the slider holds its own minimum and the
+                // close button was clipped at the edge: three variants, the first that fits wins.
+                ViewThatFits(in: .horizontal) {
+                    row(clock: .split)
+                    row(clock: .merged)
+                    row(clock: .merged, scrub: false)
+                }
+                .buttonStyle(.borderless)
+            }
         }
-        .buttonStyle(.borderless)
         .padding(.horizontal, 16).padding(.vertical, 8)
         .background(.bar)
-        .overlay(alignment: .top) { Divider() }
+        .overlay(alignment: .bottom) { Divider() }
     }
+
+    private var active: Bool { pinned.mode == .active }
 
     /// Where the clocks go: position and duration apart, or one "p / d" when the column is tight.
     private enum Clock { case split, merged }
 
     private func row(clock: Clock, scrub showsSlider: Bool = true) -> some View {
-        let total = max(values.duration ?? values.position, 1)
-        let position = MeetingBadgeModel.clock(scrub ?? values.position)
-        let duration = values.duration.map(MeetingBadgeModel.clock) ?? "–:––"
+        let total = max(pinned.duration ?? pinned.position, 1)
+        let position = MeetingBadgeModel.clock(scrub ?? pinned.position)
+        let duration = pinned.duration.map(MeetingBadgeModel.clock) ?? "–:––"
         return HStack(spacing: 10) {
-            Button { model.actions.togglePlayback() } label: {
-                Image(systemName: values.isPlaying ? "pause.fill" : "play.fill").frame(width: 18)
+            // Idle: nothing is loaded, so play starts from the top like a click on the first line.
+            Button {
+                if active { model.actions.togglePlayback() } else { model.actions.playTurn(meetingID, PinnedPlayerModel.startTurn) }
+            } label: {
+                Image(systemName: pinned.isPlaying ? "pause.fill" : "play.fill").frame(width: 18)
             }
-            .help((values.isPlaying ? L10nKey.playPause : L10nKey.playPlay).text)
-            .accessibilityLabel((values.isPlaying ? L10nKey.playPause : L10nKey.playPlay).text)
+            .accessibilityLabel((pinned.isPlaying ? L10nKey.playPause : L10nKey.playPlay).text)
+            .help((pinned.isPlaying ? L10nKey.playPause : L10nKey.playPlay).text)
             Text(clock == .split ? position : "\(position) / \(duration)")
                 .font(.caption).monospacedDigit().foregroundStyle(.secondary)
             if showsSlider {
-                Slider(value: Binding(get: { min(scrub ?? values.position, total) }, set: { scrub = $0 }), in: 0...total) { editing in
+                Slider(value: Binding(get: { min(scrub ?? pinned.position, total) }, set: { scrub = $0 }), in: 0...total) { editing in
                     if !editing, let to = scrub {
                         model.actions.seekPlayback(to)
                         scrub = nil
                     }
                 }
+                .disabled(!active)
                 .accessibilityLabel(L10nKey.playPosition.text)
             }
             if clock == .split {
                 Text(duration).font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
-            IconButton(symbol: "xmark", labelKey: .a11yPlayStop) { model.actions.stopPlayback() }
+            if active { IconButton(symbol: "xmark", labelKey: .a11yPlayStop) { model.actions.stopPlayback() } }
         }
     }
 }
