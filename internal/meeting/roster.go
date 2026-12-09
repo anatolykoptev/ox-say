@@ -29,9 +29,11 @@ const (
 	rosterMinSightings = 2
 	rosterMinSpanS     = 15.0
 	// rosterMaxCaptureIDRunes bounds one capture id; rosterCaptureIDsHeld is how
-	// many recent ids replay protection keeps.
+	// many recent ids replay protection keeps. The app reads every 20 s, so 8192
+	// ids cover a ~45 h recording: no id is evicted within a real meeting, and a
+	// late replay of an early capture cannot count as a second sighting.
 	rosterMaxCaptureIDRunes = 64
-	rosterCaptureIDsHeld    = 256
+	rosterCaptureIDsHeld    = 8192
 )
 
 // ErrRoster marks an observation the roster cannot take. Its text never carries a person's name.
