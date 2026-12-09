@@ -258,14 +258,14 @@ struct MiniPlayer: View {
         let position = MeetingBadgeModel.clock(scrub ?? pinned.position)
         let duration = pinned.duration.map(MeetingBadgeModel.clock) ?? "–:––"
         return HStack(spacing: 10) {
+            // Idle: nothing is loaded, so play starts from the top like a click on the first line.
             Button {
-                // Idle: nothing is loaded, so play starts from the top like a click on the first line.
                 if active { model.actions.togglePlayback() } else { model.actions.playTurn(meetingID, PinnedPlayerModel.startTurn) }
             } label: {
                 Image(systemName: pinned.isPlaying ? "pause.fill" : "play.fill").frame(width: 18)
             }
-            .help((pinned.isPlaying ? L10nKey.playPause : L10nKey.playPlay).text)
             .accessibilityLabel((pinned.isPlaying ? L10nKey.playPause : L10nKey.playPlay).text)
+            .help((pinned.isPlaying ? L10nKey.playPause : L10nKey.playPlay).text)
             Text(clock == .split ? position : "\(position) / \(duration)")
                 .font(.caption).monospacedDigit().foregroundStyle(.secondary)
             if showsSlider {
