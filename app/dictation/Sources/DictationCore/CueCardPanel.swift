@@ -45,7 +45,9 @@ final class CueCardView: NSView {
     private(set) var settingsButton: NSButton!
     /// The live hints under the header: the newest lines and the quiet line. Inside the card's body area, so a later
     /// merge of the plate and the card carries it along; hidden (and out of the layout) when there is nothing to say.
-    let hintsStrip = NSTextField(wrappingLabelWithString: "")
+    let hintsStrip = CueCardTextView(frame: .zero)
+    let hintsScroll = NSScrollView()
+    private var hintsHeight: NSLayoutConstraint!
     let scroll = NSScrollView()
     let text = CueCardTextView(frame: .zero)
     let empty = NSStackView()
@@ -101,12 +103,27 @@ final class CueCardView: NSView {
         addSubview(empty)
         configureQuietAndFooter()
 
+        hintsStrip.isEditable = false
         hintsStrip.isSelectable = false
-        hintsStrip.translatesAutoresizingMaskIntoConstraints = false
-        hintsStrip.isHidden = true
-        addSubview(hintsStrip)
+        hintsStrip.drawsBackground = false
+        hintsStrip.isVerticallyResizable = true
+        hintsStrip.isHorizontallyResizable = false
+        hintsStrip.autoresizingMask = [.width]
+        hintsStrip.textContainerInset = NSSize(width: 14, height: 0)
+        hintsStrip.textContainer?.lineFragmentPadding = 0
+        hintsStrip.textContainer?.widthTracksTextView = true
+        hintsScroll.documentView = hintsStrip
+        hintsScroll.hasVerticalScroller = true
+        hintsScroll.scrollerStyle = .overlay
+        hintsScroll.autohidesScrollers = true
+        hintsScroll.drawsBackground = false
+        hintsScroll.contentView.drawsBackground = false
+        hintsScroll.translatesAutoresizingMaskIntoConstraints = false
+        hintsScroll.isHidden = true
+        addSubview(hintsScroll)
+        hintsHeight = hintsScroll.heightAnchor.constraint(equalToConstant: 0)
         scrollTopToHeader = scroll.topAnchor.constraint(equalTo: header.bottomAnchor)
-        scrollTopToStrip = scroll.topAnchor.constraint(equalTo: hintsStrip.bottomAnchor, constant: 2)
+        scrollTopToStrip = scroll.topAnchor.constraint(equalTo: hintsScroll.bottomAnchor, constant: CueCardPlacement.stripGap)
         scrollBottomToCard = scroll.bottomAnchor.constraint(equalTo: bottomAnchor)
         scrollBottomToFooter = scroll.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -4)
         NSLayoutConstraint.activate([
@@ -114,9 +131,10 @@ final class CueCardView: NSView {
             header.leadingAnchor.constraint(equalTo: leadingAnchor),
             header.trailingAnchor.constraint(equalTo: trailingAnchor),
             header.heightAnchor.constraint(equalToConstant: CueCardPlacement.headerHeight),
-            hintsStrip.topAnchor.constraint(equalTo: header.bottomAnchor),
-            hintsStrip.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            hintsStrip.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            hintsScroll.topAnchor.constraint(equalTo: header.bottomAnchor),
+            hintsScroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+            hintsScroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+            hintsHeight,
             scrollTopToHeader,
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -218,13 +236,26 @@ final class CueCardView: NSView {
         let label = L10nKey.cueCardHints.text
         hintsToggle.image = NSImage(systemSymbolName: on ? "lightbulb.fill" : "lightbulb", accessibilityDescription: label)
         hintsToggle.state = on ? .on : .off
-        hintsStrip.attributedStringValue = on ? Self.renderHints(view, size: size) : NSAttributedString()
+        hintsStrip.textStorage?.setAttributedString(on ? Self.renderHints(view, size: size) : NSAttributedString())
         applyHintsVisibility()
+        needsLayout = true
+    }
+
+    /// The strip is as tall as its text, up to what leaves the body its minimum; the rest scrolls inside it.
+    override func layout() {
+        if !hintsScroll.isHidden, let container = hintsStrip.textContainer, let manager = hintsStrip.layoutManager {
+            hintsStrip.frame.size.width = bounds.width
+            container.containerSize = NSSize(width: max(0, bounds.width - 28), height: .greatestFiniteMagnitude)
+            manager.ensureLayout(for: container)
+            let content = ceil(manager.usedRect(for: container).height) + 2
+            hintsHeight.constant = CueCardPlacement.hintsHeight(content: content, card: bounds.height)
+        }
+        super.layout()
     }
 
     private func applyHintsVisibility() {
-        let has = !hintsStrip.stringValue.isEmpty && !isCollapsed
-        hintsStrip.isHidden = !has
+        let has = !hintsStrip.string.isEmpty && !isCollapsed
+        hintsScroll.isHidden = !has
         scrollTopToHeader.isActive = !has
         scrollTopToStrip.isActive = has
     }

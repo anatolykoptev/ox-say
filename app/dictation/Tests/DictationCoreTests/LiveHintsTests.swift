@@ -161,6 +161,11 @@ final class LiveHintsTests: XCTestCase {
         /// Holds a read until released, to put a demand change inside a request.
         var gate: CheckedContinuation<Void, Never>?
         var holdNext = false
+        /// The order PUTs and DELETEs reached the daemon, as "put"/"delete".
+        private(set) var log: [String] = []
+        /// Holds the next PUT until released, to put a DELETE or a second PUT behind it.
+        var holdNextPut = false
+        var putGate: CheckedContinuation<Void, Never>?
 
         func read(_ id: String, _ after: Int, _ hintsAfter: Int?) async throws -> LiveAnswer {
             reads.append((id, after, hintsAfter))
@@ -180,10 +185,18 @@ final class LiveHintsTests: XCTestCase {
 
         func put(_ id: String, _ notes: String, _ language: String) async throws -> String {
             puts.append((id, notes, language))
+            log.append("put")
+            if holdNextPut {
+                holdNextPut = false
+                await withCheckedContinuation { putGate = $0 }
+            }
             return session
         }
 
-        func delete(_ id: String) async throws { deletes.append(id) }
+        func delete(_ id: String) async throws {
+            deletes.append(id)
+            log.append("delete")
+        }
     }
 
     private final class Ticker {
@@ -479,5 +492,104 @@ final class LiveHintsTests: XCTestCase {
         XCTAssertNil(LiveHints.quiet(LiveHintsState(status: .off, reason: "no_session")))
         stop(r)
         XCTAssertEqual(r.hints.shown(), .empty, "no demand: nothing is shown")
+    }
+
+    // MARK: review fixes (PR #795)
+
+    /// A PUT queued by a demand that ended before the task ran is never sent.
+    /// Mutation: LiveHints.drain, delete the `active == id` check before the PUT -> RED.
+    func testAQueuedPutIsNotSentAfterTheDemandEnded() async {
+        let r = rig()
+        r.hints.setConsumer(.card, wants: true)
+        r.hints.setConsumer(.card, wants: false)
+        await settle()
+        XCTAssertEqual(r.d.puts.count, 0, "the demand ended before the PUT left: the notes stay home")
+        stop(r)
+    }
+
+    /// PUT and DELETE reach the daemon one at a time, in the order they were asked.
+    /// Mutation: LiveHints.drain, run each operation in its own Task (no queue) -> RED.
+    func testPutAndDeleteAreSerialized() async {
+        let r = rig()
+        r.d.holdNextPut = true
+        r.hints.setConsumer(.card, wants: true)
+        await until("put out") { r.d.putGate != nil }
+        r.hints.setConsumer(.card, wants: false)
+        await settle()
+        XCTAssertEqual(r.d.log, ["put"], "the DELETE waits for the PUT in flight")
+        r.d.putGate?.resume()
+        await until("delete") { r.d.log == ["put", "delete"] }
+        r.hints.setConsumer(.card, wants: true)
+        await until("reopened") { r.d.log == ["put", "delete", "put"] }
+        stop(r)
+    }
+
+    /// Notes edited while a PUT is out: one more PUT, with the last text.
+    /// Mutation: LiveHints.send, drop the `queue.contains` coalescing -> RED (a PUT per edit).
+    func testQueuedNoteUpdatesCoalesceToTheLatest() async {
+        let r = rig()
+        r.d.holdNextPut = true
+        r.hints.setConsumer(.card, wants: true)
+        await until("put out") { r.d.putGate != nil }
+        for text in ["a", "b"] {
+            r.recording.notes = text
+            r.hints.notesChanged()
+            await settle()
+            r.notesPause.release()
+            await settle()
+        }
+        r.d.putGate?.resume()
+        await until("second put") { r.d.puts.count == 2 }
+        await settle()
+        XCTAssertEqual(r.d.puts.map(\.notes), ["price 40", "b"])
+        stop(r)
+    }
+
+    /// A reply asked for before an off -> on is not applied, even though hints are wanted again when it lands.
+    /// Mutation: LiveCaptionsSource.poll, replace the generation compare with `hintsAfter(id) == nil` -> RED.
+    func testAStaleHintsReplyAfterOffOnIsDropped() async {
+        let d = Daemon()
+        d.items = [LiveHint(seq: 1, kind: .answer, text: "stale")]
+        d.holdNext = true
+        let ticker = Ticker()
+        let source = makeSource(d, ticker)
+        source.setCard(.init(meeting: "m1", polling: true, recording: true))
+        source.setHints(.init(meeting: "m1", recording: true))
+        await until("request out") { d.gate != nil }
+        source.setHints(nil)
+        source.setHints(.init(meeting: "m1", recording: true))
+        d.gate?.resume()
+        await until("answer applied") { source.feeds["m1"]?.state != nil }
+        XCTAssertEqual(source.feeds["m1"]?.hints, [])
+        XCTAssertEqual(source.feeds["m1"]?.hintsCursor, 0)
+        source.setHints(nil)
+        source.setCard(nil)
+        ticker.release()
+    }
+
+    /// Once the daemon says the recording is over, a pending debounce and a later edit send nothing.
+    /// Mutation: LiveHints.demand, drop the `eligible` check (and the feed observer's reconcile) -> RED.
+    func testNoPutAfterTheDaemonSaysTheRecordingEnded() async {
+        let r = rig()
+        r.hints.setConsumer(.card, wants: true)
+        await until("first put") { r.d.puts.count == 1 }
+        await until("first read") { r.d.reads.count == 1 }
+        r.recording.notes = "late edit"
+        r.hints.notesChanged()
+        r.d.recording = false
+        r.d.caption = LiveCaption(seq: 1, channel: .them, start: 0, end: 1, text: "bye")
+        await settle()
+        r.ticker.release()
+        await until("recording over") { r.d.reads.count == 2 }
+        await settle()
+        r.notesPause.release()
+        await settle()
+        r.recording.notes = "later still"
+        r.hints.notesChanged()
+        await settle()
+        r.notesPause.release()
+        await settle()
+        XCTAssertEqual(r.d.puts.count, 1, "no notes after the recording ended")
+        stop(r)
     }
 }

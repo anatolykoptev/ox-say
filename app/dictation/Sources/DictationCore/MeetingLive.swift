@@ -364,7 +364,8 @@ extension StudioClient {
 
 /// The daemon's caps on a hint session's context (internal/daemon/meetings_hints.go, S1 contract).
 public enum HintsLimits {
-    public static let notesMax = 20_000
+    /// The whole card is sent: the cue card's own cap, defined once there.
+    public static let notesMax = CueCardStore.textLimit
     public static let languageMax = 16
 }
 

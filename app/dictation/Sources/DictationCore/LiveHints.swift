@@ -45,6 +45,11 @@ public final class LiveHints: ObservableObject {
     /// A PUT sent because the daemon asked for the context again; the poll in flight may still say so once more.
     private var contextAnswered = false
     private var token: UUID?
+    /// What is owed to the daemon, in order. PUT and DELETE go one at a time, so a DELETE can never overtake the PUT
+    /// before it nor a PUT land behind the DELETE that ended its session.
+    private enum Op: Equatable { case put(String), delete(String) }
+    private var queue: [Op] = []
+    private var draining = false
     /// The preference as an observable value, for the switch in the card's header and the one in Settings. The defaults
     /// key stays the truth (`isOn`); this only says that it moved.
     @Published public private(set) var enabled: Bool
@@ -98,8 +103,8 @@ public final class LiveHints: ObservableObject {
 
     /// Hints are wanted for this meeting now, or nil.
     private var demand: String? {
-        guard isOn, !consumers.isEmpty else { return nil }
-        return recordingID()
+        guard isOn, !consumers.isEmpty, let id = recordingID(), source.hintsEligible(id) else { return nil }
+        return id
     }
 
     private func reconcile() {
@@ -114,24 +119,44 @@ public final class LiveHints: ObservableObject {
         if let wanted { send(wanted) }
     }
 
+    /// Asks for the context to be sent. Updates queued behind each other are one: the text is read when the PUT leaves.
     private func send(_ id: String) {
-        let body = (notes(), language())
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            do { _ = try await self.put(id, body.0, body.1) } catch {
-                // A recording that just ended answers 409, a daemon that is down answers nothing: the next trigger (a
-                // notes edit, the feed saying the context is needed) sends again; nothing is surfaced here.
-                if self.active == id { self.contextAnswered = false }
-            }
-        }
+        if !queue.contains(.put(id)) { queue.append(.put(id)) }
+        drain()
     }
 
     private func end(_ id: String) {
-        Task { @MainActor [weak self] in try? await self?.delete(id) }
+        queue.removeAll { $0 == .put(id) }
+        queue.append(.delete(id))
+        drain()
+    }
+
+    private func drain() {
+        guard !draining else { return }
+        draining = true
+        Task { @MainActor [weak self] in
+            while let self, !self.queue.isEmpty {
+                switch self.queue.removeFirst() {
+                case .put(let id):
+                    // The demand may have ended, or the recording, since this was asked: nothing is sent then.
+                    guard self.active == id, self.source.hintsEligible(id) else { continue }
+                    do { _ = try await self.put(id, self.notes(), self.language()) } catch {
+                        // A recording that just ended answers 409, a daemon that is down answers nothing: the next
+                        // trigger (a notes edit, the feed saying the context is needed) sends again.
+                        if self.active == id { self.contextAnswered = false }
+                    }
+                case .delete(let id):
+                    try? await self.delete(id)
+                }
+            }
+            self?.draining = false
+        }
     }
 
     private func feedChanged(_ id: String) {
         guard id == active, let feed = source.feeds[id] else { return }
+        // The daemon says the recording is over: the demand ends here, with its pending debounce and queued notes.
+        if !source.hintsEligible(id) { reconcile(); return }
         if !feed.needsHintsContext { contextAnswered = false; return }
         guard !contextAnswered else { return }
         contextAnswered = true

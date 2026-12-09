@@ -100,6 +100,16 @@ public enum CueCardPlacement {
     public static let topGap: CGFloat = 56
     /// The header row: what a collapsed card folds to.
     public static let headerHeight: CGFloat = 28
+    /// The body keeps at least this much height under the header, whatever the hints strip wants.
+    public static let minBodyHeight: CGFloat = 60
+    /// The space between the strip and the body.
+    public static let stripGap: CGFloat = 2
+
+    /// The hints strip's height: what its text needs, but never so much that the body is left under `minBodyHeight`.
+    /// What does not fit scrolls inside the strip.
+    public static func hintsHeight(content: CGFloat, card: CGFloat) -> CGFloat {
+        min(content, max(0, card - headerHeight - minBodyHeight - stripGap))
+    }
     /// How much of a remembered frame must still be visible to be taken back.
     static let minimumOverlap = 60.0
 
@@ -267,7 +277,8 @@ public final class CueCard: NSObject {
     /// Tells the shared source what the card wants: the followed meeting, read only while the card is up in Transcript
     /// mode. A hidden card wants nothing.
     private func syncFollow() {
-        hints?.setConsumer(.card, wants: isShown)
+        // A folded card hides the strip: it asks for no hints either.
+        hints?.setConsumer(.card, wants: isShown && !isCollapsed)
         guard let captions else { return }
         guard isShown else {
             captions.setCard(nil)
@@ -366,6 +377,8 @@ public final class CueCard: NSObject {
                 ?? NSSize(width: CueCardPlacement.maxWidth, height: CGFloat.greatestFiniteMagnitude)
             panel.setFrame(CueCardPlacement.expanded(strip: panel.frame, size: size), display: true)
         }
+        syncFollow()
+        refreshHints()
     }
 
     var isCollapsed: Bool { unfoldedSize != nil }

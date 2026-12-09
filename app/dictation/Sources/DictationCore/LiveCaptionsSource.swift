@@ -120,11 +120,17 @@ public final class LiveCaptionsSource {
     /// The hints' demand, or nil when they want nothing. Ending it forgets the hints held, so a later session starts clean.
     public func setHints(_ demand: HintsDemand?) {
         let before = hints
+        // Every change of the demand is a new epoch: a reply asked for in an earlier one must not land in this one.
+        if before != demand { hintsEpoch += 1 }
         hints = demand
         if let before, before.meeting != demand?.meeting { dropHints(before.meeting) }
         reconcile()
         prune()
     }
+
+    /// Whether hints may still be asked for `id`: the daemon has not said the recording is over. LiveHints stops sending
+    /// notes with the same answer.
+    public func hintsEligible(_ id: String) -> Bool { feeds[id]?.state?.recording ?? true }
 
     private func dropHints(_ id: String) {
         guard var feed = feeds[id] else { return }
@@ -169,6 +175,9 @@ public final class LiveCaptionsSource {
         guard let card, card.polling, !targeting.stopped.contains(card.meeting), !targeting.gaveUp.contains(card.meeting) else { return nil }
         return card.meeting
     }
+
+    /// Bumped whenever the hints' demand changes; a read remembers the one it was sent in.
+    private var hintsEpoch = 0
 
     private var hintsTarget: String? {
         guard let hints, hints.recording, !targeting.stopped.contains(hints.meeting), !targeting.gaveUp.contains(hints.meeting) else { return nil }
@@ -220,12 +229,13 @@ public final class LiveCaptionsSource {
     private func poll(_ id: String) async -> Bool {
         let cursor = feeds[id]?.cursor ?? 0
         let asked = hintsAfter(id)
+        let epoch = hintsEpoch
         do {
             var answer = try await read(id, cursor, asked)
             guard !Task.isCancelled else { return false }
             // The hints stopped being wanted while the request was out: its hints are not shown, and not held for a
             // later session (the captions in the same answer still count).
-            if asked != nil, hintsAfter(id) == nil { answer.hints = nil }
+            if asked != nil, epoch != hintsEpoch || hintsAfter(id) == nil { answer.hints = nil }
             var feed = feeds[id] ?? LiveFeed()
             let cursorBefore = feed.cursor
             feed.apply(answer)

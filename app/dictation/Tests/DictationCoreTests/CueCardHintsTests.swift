@@ -79,8 +79,8 @@ final class CueCardHintsTests: XCTestCase {
                            captions: source, recordingID: { [box] in box.id }, hints: hints)
         }
 
-        var strip: String { card.panel?.card.hintsStrip.stringValue ?? "" }
-        var stripHidden: Bool { card.panel?.card.hintsStrip.isHidden ?? true }
+        var strip: String { card.panel?.card.hintsStrip.string ?? "" }
+        var stripHidden: Bool { card.panel?.card.hintsScroll.isHidden ?? true }
 
         func stop() {
             hints.setOn(false)
@@ -163,6 +163,41 @@ final class CueCardHintsTests: XCTestCase {
 
     /// The strip lives in Transcript mode too, not only in Notes.
     /// Mutation: CueCard.captionsChanged, restore the `currentMode == .transcript` guard -> RED (Notes mode).
+    /// A narrow, short card with long hints: the strip never takes the body's minimum height; the rest scrolls inside.
+    /// Mutation: CueCardView.layout, set the strip's height to its content -> RED.
+    func testALongStripLeavesTheBodyItsMinimumHeight() async {
+        let r = Rig(hintsOn: true)
+        r.daemon.items = (1...3).map { note($0, String(repeating: "a very long hint that wraps over many lines ", count: 8)) }
+        r.card.show()
+        await until("hints") { r.source.feeds["m1"]?.hints.count == 3 }
+        let card = r.card.panel!.card
+        card.frame = NSRect(x: 0, y: 0, width: 280, height: 160)
+        card.layoutSubtreeIfNeeded()
+        XCTAssertFalse(card.hintsScroll.isHidden)
+        XCTAssertLessThanOrEqual(card.hintsScroll.frame.height, 160 - CueCardPlacement.headerHeight - CueCardPlacement.minBodyHeight - CueCardPlacement.stripGap)
+        XCTAssertGreaterThanOrEqual(card.scroll.frame.height, CueCardPlacement.minBodyHeight)
+        r.stop()
+    }
+
+    func testTheHintsHeightIsBoundedByTheCard() {
+        XCTAssertEqual(CueCardPlacement.hintsHeight(content: 30, card: 260), 30)
+        XCTAssertEqual(CueCardPlacement.hintsHeight(content: 400, card: 260), 260 - 28 - 60 - 2)
+        XCTAssertEqual(CueCardPlacement.hintsHeight(content: 400, card: 50), 0)
+    }
+
+    /// A folded card hides the strip, so it stops asking for hints; unfolding asks again.
+    /// Mutation: CueCard.syncFollow, `wants: isShown` (without `!isCollapsed`) -> RED.
+    func testAFoldedCardAsksForNoHints() async {
+        let r = Rig(hintsOn: true)
+        r.card.show()
+        await until("put") { r.daemon.puts.count == 1 }
+        r.card.setCollapsed(true)
+        await until("delete") { r.daemon.deletes == ["m1"] }
+        r.card.setCollapsed(false)
+        await until("put again") { r.daemon.puts.count == 2 }
+        r.stop()
+    }
+
     func testTheStripShowsInBothModes() async {
         for mode in CueCardMode.allCases {
             let r = Rig(hintsOn: true)
