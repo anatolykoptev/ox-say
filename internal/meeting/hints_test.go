@@ -287,7 +287,7 @@ func TestProseIsIgnored(t *testing.T) {
 	}
 }
 
-func TestParseHintLineReadsMemoryAndHintFields(t *testing.T) {
+func TestParseHintLineReturnsRawFieldsWithoutRendering(t *testing.T) {
 	memory, ok := ParseHintLine(`{"memory":"` + strings.Repeat("m", hintMemoryChars+20) + `"}`)
 	if !ok {
 		t.Fatal("a memory line did not parse")
@@ -295,20 +295,20 @@ func TestParseHintLineReadsMemoryAndHintFields(t *testing.T) {
 	if utf8.RuneCountInString(memory.Memory) != hintMemoryChars {
 		t.Fatalf("memory length = %d, want %d", utf8.RuneCountInString(memory.Memory), hintMemoryChars)
 	}
-	line, ok := ParseHintLine(`prefix {"t":"answer","text":"` + strings.Repeat("x", 150) + `","src":"general","quote":""} suffix`)
+	modelText := strings.Repeat("x", 150)
+	line, ok := ParseHintLine(`prefix {"t":"answer","text":"` + modelText + `","src":"general","quote":""} suffix`)
 	if !ok {
 		t.Fatal("a hint line inside prose did not parse")
 	}
-	if line.T != "answer" || line.Src != "general" || utf8.RuneCountInString(line.Text) != 140 {
-		t.Fatalf("hint = %#v, want answer/general with text cut to 140 chars", line)
+	if line.T != "answer" || line.Src != "general" || line.Text != modelText {
+		t.Fatalf("hint = %#v, want answer/general with the raw model text preserved", line)
 	}
-	quoteOnly, ok := ParseHintLine(`{"t":"note","src":"transcript","quote":"Have you used Kubernetes?","label":"not in your notes"}`)
+	quoteOnly, ok := ParseHintLine(`{"t":"note","src":"transcript","quote":"Have you used Kubernetes?","label":"Not In Your Notes"}`)
 	if !ok {
 		t.Fatal("a quote-only factual hint did not parse")
 	}
-	wantRendered := "not in your notes: Have you used Kubernetes?"
-	if quoteOnly.T != "note" || quoteOnly.Src != "transcript" || quoteOnly.Quote != "Have you used Kubernetes?" || quoteOnly.Label != "not in your notes" || quoteOnly.Text != wantRendered {
-		t.Fatalf("quote-only hint = %#v, want its type, source, quote, label and rendered text %q", quoteOnly, wantRendered)
+	if quoteOnly.T != "note" || quoteOnly.Src != "transcript" || quoteOnly.Quote != "Have you used Kubernetes?" || quoteOnly.Label != "Not In Your Notes" || quoteOnly.Text != "" {
+		t.Fatalf("quote-only hint = %#v, want raw type, source, quote and label with no rendered text", quoteOnly)
 	}
 	if _, ok := ParseHintLine(`{"t":"answer","text":"","src":"general"}`); ok {
 		t.Fatal("a hint with neither text nor quote parsed")
@@ -324,13 +324,79 @@ func TestAQuoteThatIsNotInItsSourceIsDropped(t *testing.T) {
 	if _, ok := GroundHint(line, "synthetic words", "synthetic transcript"); ok {
 		t.Fatal("a partial-word quote passed grounding")
 	}
+	line.Quote = "$"
+	if _, ok := GroundHint(line, "the price is $150", "synthetic transcript"); ok {
+		t.Fatal("a quote without a letter or digit passed grounding")
+	}
 }
 
 func TestQuoteMatchingIgnoresCasePunctuationAndYo(t *testing.T) {
 	line := HintLine{T: "answer", Src: "notes", Quote: "Ещё, тариф 150 $/час"}
 	h, ok := GroundHint(line, "Синтетическая заметка: еще тариф 150 $ / час.", "synthetic transcript")
-	if !ok || h.Kind != "answer" || h.Text != line.Quote || h.Src != "notes" || h.Quote != line.Quote {
-		t.Fatalf("GroundHint = %#v, %v; want the verbatim notes quote", h, ok)
+	want := "еще тариф 150 $ / час."
+	if !ok || h.Kind != "answer" || h.Text != want || h.Src != "notes" || h.Quote != want {
+		t.Fatalf("GroundHint = %#v, %v; want the source span %q", h, ok, want)
+	}
+}
+
+func TestFactualHintsDisplayTheOriginalSourceSpan(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		src    string
+		source string
+		quote  string
+		want   string
+	}{
+		{"notes question mark", "notes", "Acme signed the deal?", "Acme signed the deal.", "Acme signed the deal?"},
+		{"transcript question mark", "transcript", "Them: Did Acme sign?", "Did Acme sign.", "Did Acme sign?"},
+		{"exclamation mark", "notes", "The deadline is Friday!", "the deadline is Friday", "The deadline is Friday!"},
+		{"negative budget", "notes", "Budget: -150 units", "budget -150 units", "Budget: -150 units"},
+		{"unicode negative budget", "notes", "Budget: −150 units", "budget −150 units", "Budget: −150 units"},
+		{"percent discount", "notes", "Discount: 15%", "discount 15 %", "Discount: 15%"},
+		{"postfix currency price", "notes", "Price: 150 $", "price 150$", "Price: 150 $"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			notes, transcript := "synthetic notes", "synthetic transcript"
+			if tc.src == "notes" {
+				notes = tc.source
+			} else {
+				transcript = tc.source
+			}
+			h, ok := GroundHint(HintLine{T: "note", Src: tc.src, Quote: tc.quote}, notes, transcript)
+			if !ok {
+				t.Fatal("the grounded quote was dropped")
+			}
+			if h.Text != tc.want || h.Quote != tc.want {
+				t.Fatalf("GroundHint text %q quote %q, want the original source span %q", h.Text, h.Quote, tc.want)
+			}
+		})
+	}
+}
+
+func TestNumberSignsPercentAndCurrencyMustMatch(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		source string
+		quote  string
+	}{
+		{"missing ascii minus", "Budget: -150 units", "Budget: 150 units"},
+		{"extra ascii minus", "Budget: 150 units", "Budget: -150 units"},
+		{"missing unicode minus", "Budget: −150 units", "Budget: 150 units"},
+		{"missing percent", "Discount: 15%", "Discount: 15"},
+		{"extra percent", "Discount: 15", "Discount: 15%"},
+		{"bare number missing percent", "Discount: 15%", "15"},
+		{"missing prefix currency", "Price: $150", "Price: 150"},
+		{"missing postfix currency", "Price: 150 $", "Price: 150"},
+		{"extra postfix currency", "Price: 150", "Price: 150 $"},
+		{"bare number missing minus", "Budget: -150 units", "150 units"},
+		{"wrong currency", "Price: 150 €", "Price: 150 $"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			line := HintLine{T: "note", Src: "notes", Quote: tc.quote}
+			if h, ok := GroundHint(line, tc.source, ""); ok {
+				t.Fatalf("quote %q grounded against %q as %#v; want it dropped", tc.quote, tc.source, h)
+			}
+		})
 	}
 }
 
@@ -361,7 +427,7 @@ func TestFactualQuoteCannotBindAValueToTheWrongSubject(t *testing.T) {
 	}
 }
 
-func TestLabelsAreAllowlistedAndCapped(t *testing.T) {
+func TestInvalidLabelsAreRemovedAndTheQuoteIsKept(t *testing.T) {
 	base := HintLine{T: "note", Src: "notes", Quote: "Acme did not sign the deal"}
 	notes := "Acme did not sign the deal"
 	for _, label := range []string{"Acme signed", "answer 2", "answer from notes they said"} {
@@ -381,6 +447,61 @@ func TestLabelsAreAllowlistedAndCapped(t *testing.T) {
 	want := "from notes: " + base.Quote
 	if !ok || h.Label != "from notes" || h.Text != want {
 		t.Fatalf("valid label rendered as %#v, %v; want label from notes and text %q", h, ok, want)
+	}
+}
+
+func TestGroundHintCutsModelProseOnlyAfterParsing(t *testing.T) {
+	modelText := strings.Repeat("x", 150)
+	line, ok := ParseHintLine(`{"t":"answer","src":"general","text":"` + modelText + `"}`)
+	if !ok {
+		t.Fatal("a raw general answer did not parse")
+	}
+	h, ok := GroundHint(line, "", "")
+	if !ok {
+		t.Fatal("a neutral general answer was dropped")
+	}
+	if utf8.RuneCountInString(h.Text) != 140 {
+		t.Fatalf("grounded general answer length = %d, want 140", utf8.RuneCountInString(h.Text))
+	}
+}
+
+func TestLabelsAreCanonicalWholePhrasesPerSource(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		src       string
+		label     string
+		wantLabel string
+	}{
+		{"reordered notes words are removed", "notes", "not from notes", ""},
+		{"inner whitespace is exact", "notes", "from  notes", ""},
+		{"yo is not folded in labels", "notes", "из замёток", ""},
+		{"a transcript label on notes is removed", "notes", "they said", ""},
+		{"notes label is canonicalised", "notes", "From Notes", "from notes"},
+		{"notes answer label survives", "notes", "answer", "answer"},
+		{"transcript label is canonicalised", "transcript", "They Said", "they said"},
+		{"a notes label on transcript is removed", "transcript", "from notes", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			quote := "Acme did not sign the deal"
+			notes, transcript := "synthetic notes", "synthetic transcript"
+			if tc.src == "notes" {
+				notes = quote
+			} else {
+				transcript = quote
+			}
+			line := HintLine{T: "note", Src: tc.src, Quote: quote, Label: tc.label}
+			h, ok := GroundHint(line, notes, transcript)
+			if !ok {
+				t.Fatal("the grounded quote was dropped with its label")
+			}
+			wantText := quote
+			if tc.wantLabel != "" {
+				wantText = tc.wantLabel + ": " + quote
+			}
+			if h.Label != tc.wantLabel || h.Text != wantText {
+				t.Fatalf("label %q on %s rendered label %q text %q; want label %q text %q", tc.label, tc.src, h.Label, h.Text, tc.wantLabel, wantText)
+			}
+		})
 	}
 }
 

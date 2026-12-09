@@ -258,7 +258,7 @@ Each hint's quote or text is at most %[1]d words, a fragment, concrete. Never co
 Facts about the user, their work, clients, prices, dates and promises come ONLY from NOTES or from the transcript.
 For such a hint set "src" to "notes" or "transcript" and "quote" to the exact words copied from there (at most %[1]d words).
 The app displays that quote itself, never your paraphrase; do not send "text" for a notes/transcript hint.
-"label" is optional framing only: at most %[2]d words, no digits, using only words from these frames: %[3]s.
+"label" is optional framing only: at most %[2]d words, no digits, copied exactly from the canonical labels for its src: %[3]s.
 If Them asks about the user and neither holds the answer, give
 {"t":"note","src":"transcript","quote":"<Them's exact question>","label":"not in your notes"}.
 General knowledge (a term, a technology) is {"t":"answer","src":"general","text":"..."} and never speaks in the first person.
@@ -478,8 +478,8 @@ func (g *HintGate) Close() (lines []string, skipped bool) {
 }
 
 // HintLine is one parsed JSON line: either a memory update (Memory set, T empty) or one hint. T is the model's
-// type field. For a factual notes/transcript hint Text is already the rendered label+quote form, with Quote,
-// Label and Src kept beside it; ask/general Text remains model prose for GroundHint to validate.
+// type field. Text, Quote, Label and Src are raw model fields; GroundHint is the only place that validates them
+// and renders display text.
 type HintLine struct {
 	Memory string
 	T      string
@@ -519,12 +519,6 @@ func ParseHintLine(line string) (HintLine, bool) {
 	if kind == "" || (text == "" && quote == "") {
 		return HintLine{}, false
 	}
-	if kind != "ask" && (src == "notes" || src == "transcript") && quote != "" {
-		label = hintCleanLabel(label)
-		text = renderHintText(quote, label)
-	} else {
-		text = cutRunes(text, 140)
-	}
 	return HintLine{
 		T:     kind,
 		Text:  text,
@@ -534,9 +528,167 @@ func ParseHintLine(line string) (HintLine, bool) {
 	}, true
 }
 
-// normalise is the grounding comparison form: Unicode lowercase, ё folded to е, every non letter/digit run one space.
+type hintNormToken struct {
+	text       string
+	start, end int
+}
+
+type hintNormText struct {
+	text   string
+	tokens []hintNormToken
+	starts map[int]int
+	ends   map[int]int
+}
+
+func hintNormRune(r rune) rune {
+	r = unicode.ToLower(r)
+	if r == 'ё' {
+		return 'е'
+	}
+	return r
+}
+
+func hintMinusBeforeDigit(s string, at int) bool {
+	_, size := utf8.DecodeRuneInString(s[at:])
+	for i := at + size; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsSpace(r) || hintSignificantSymbol(r) {
+			i += n
+			continue
+		}
+		return unicode.IsDigit(r)
+	}
+	return false
+}
+
+func hintSignificantSymbol(r rune) bool {
+	return r == '%' || unicode.Is(unicode.Sc, r)
+}
+
+// scanHintNormTokens splits s into the comparison tokens of normalise while keeping the byte span every token
+// came from. Letters and digits form words; a percent or currency sign is a token of its own, and so is a minus
+// sign before a digit. Those symbols carry numeric meaning, so unlike other punctuation they are never stripped.
+func scanHintNormTokens(s string) []hintNormToken {
+	var out []hintNormToken
+	var word strings.Builder
+	wordStart, wordEnd := 0, 0
+	flushWord := func() {
+		if word.Len() == 0 {
+			return
+		}
+		out = append(out, hintNormToken{text: word.String(), start: wordStart, end: wordEnd})
+		word.Reset()
+	}
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			if word.Len() == 0 {
+				wordStart = i
+			}
+			word.WriteRune(hintNormRune(r))
+			wordEnd = i + size
+		case hintSignificantSymbol(r):
+			flushWord()
+			out = append(out, hintNormToken{text: string(r), start: i, end: i + size})
+		case (r == '-' || r == '−') && hintMinusBeforeDigit(s, i):
+			flushWord()
+			out = append(out, hintNormToken{text: string(r), start: i, end: i + size})
+		default:
+			flushWord()
+		}
+		i += size
+	}
+	flushWord()
+	return out
+}
+
+func hintDigitToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func hintOneRune(s string) (rune, bool) {
+	if utf8.RuneCountInString(s) != 1 {
+		return 0, false
+	}
+	r, _ := utf8.DecodeRuneInString(s)
+	return r, true
+}
+
+func hintPostfixSymbol(s string) bool {
+	r, ok := hintOneRune(s)
+	return ok && hintSignificantSymbol(r)
+}
+
+func hintPrefixSymbol(s string) bool {
+	r, ok := hintOneRune(s)
+	return ok && (hintSignificantSymbol(r) || r == '-' || r == '−')
+}
+
+// mergeHintNumericTokens folds numeric signs into the digit token they qualify. Signs or currency markers before
+// the digits, and percent or currency after them, are part of the value even when the source spaced them out;
+// keeping them inside the token is what stops "150" from grounding against "-150", "15%" or "150$".
+func mergeHintNumericTokens(in []hintNormToken) []hintNormToken {
+	out := make([]hintNormToken, 0, len(in))
+	for i := 0; i < len(in); {
+		tok := in[i]
+		numeric := hintDigitToken(tok.text)
+		if !numeric && hintPrefixSymbol(tok.text) {
+			j := i
+			for j < len(in) && hintPrefixSymbol(in[j].text) {
+				j++
+			}
+			if j < len(in) && hintDigitToken(in[j].text) {
+				for k := i + 1; k <= j; k++ {
+					tok.text += in[k].text
+				}
+				tok.end = in[j].end
+				i = j
+				numeric = true
+			}
+		}
+		if numeric {
+			for i+1 < len(in) && hintPostfixSymbol(in[i+1].text) {
+				i++
+				tok.text += in[i].text
+				tok.end = in[i].end
+			}
+		}
+		out = append(out, tok)
+		i++
+	}
+	return out
+}
+
+func normaliseMapped(s string) hintNormText {
+	tokens := mergeHintNumericTokens(scanHintNormTokens(s))
+	var out strings.Builder
+	starts := map[int]int{}
+	ends := map[int]int{}
+	for i := range tokens {
+		if i > 0 {
+			out.WriteByte(' ')
+		}
+		normStart := out.Len()
+		out.WriteString(tokens[i].text)
+		starts[normStart] = i
+		ends[out.Len()] = i
+	}
+	return hintNormText{text: out.String(), tokens: tokens, starts: starts, ends: ends}
+}
+
+// normalise is the grounding comparison form: Unicode lowercase, ё folded to е, every non letter/digit run one
+// space, except that a minus before a digit, percent and currency signs stay significant in their numeric token.
 func normalise(s string) string {
-	return strings.ReplaceAll(strings.ToLower(strings.Join(tokens(s), " ")), "ё", "е")
+	return normaliseMapped(s).text
 }
 
 func digitRuns(s string) map[string]bool {
@@ -578,46 +730,34 @@ func hintDigitsGrounded(text string, sources ...string) bool {
 	return true
 }
 
-// hintLabelAllowlist is the one vocabulary a label may use. It is stored as prompt-friendly frames, while
-// validation works word by word: a label may rearrange these framing words but can never carry a name or a fact.
-const hintLabelAllowlist = "answer|from notes|they said|not in your notes|ask about|ответ|из заметок|они сказали|нет в заметках|уточни"
-
-var hintLabelPromptList = "\"" + strings.Join(strings.Split(hintLabelAllowlist, "|"), "\", \"") + "\""
-
-func hintFoldWord(s string) string {
-	return strings.ReplaceAll(strings.ToLower(s), "ё", "е")
+// hintCanonicalLabels is the whole label vocabulary, keyed by the source lane it may frame. Validation is an
+// exact whole-label match after trimming and case folding; the wire always carries the canonical casing here.
+var hintCanonicalLabels = map[string][]string{
+	"notes":      {"from notes", "answer", "из заметок", "ответ"},
+	"transcript": {"they said", "not in your notes", "они сказали", "нет в заметках"},
 }
 
-var hintLabelWordSet = func() map[string]bool {
-	out := map[string]bool{}
-	for _, frame := range strings.Split(hintLabelAllowlist, "|") {
-		for _, word := range tokens(frame) {
-			out[hintFoldWord(word)] = true
-		}
+func hintQuoteLabels(labels []string) string {
+	quoted := make([]string, len(labels))
+	for i, label := range labels {
+		quoted[i] = "\"" + label + "\""
 	}
-	return out
-}()
+	return strings.Join(quoted, ", ")
+}
 
-func hintCleanLabel(label string) string {
+var hintLabelPromptList = "notes: " + hintQuoteLabels(hintCanonicalLabels["notes"]) + "; transcript: " + hintQuoteLabels(hintCanonicalLabels["transcript"])
+
+func hintCleanLabel(label, src string) string {
 	label = strings.TrimSpace(label)
 	if label == "" {
 		return ""
 	}
-	words := tokens(label)
-	if len(words) == 0 || len(words) > hintLabelWordCap {
-		return ""
-	}
-	for _, r := range label {
-		if unicode.IsDigit(r) {
-			return ""
+	for _, canonical := range hintCanonicalLabels[src] {
+		if strings.EqualFold(label, canonical) {
+			return canonical
 		}
 	}
-	for _, word := range words {
-		if !hintLabelWordSet[hintFoldWord(word)] {
-			return ""
-		}
-	}
-	return label
+	return ""
 }
 
 func renderHintText(body, label string) string {
@@ -632,23 +772,66 @@ var hintGeneralFirstPerson = []string{
 	"my", "our", "we", "i'm", "i've", "i am", "i have", "i was", "we're", "we've",
 }
 
-func containsNormalisedPhrase(text, phrase string) bool {
+func findNormalisedPhrase(text, phrase string) (start, end int, ok bool) {
 	if phrase == "" {
-		return false
+		return 0, 0, false
 	}
-	for start := 0; start <= len(text); {
-		i := strings.Index(text[start:], phrase)
+	for from := 0; from <= len(text); {
+		i := strings.Index(text[from:], phrase)
 		if i < 0 {
-			return false
+			return 0, 0, false
 		}
-		i += start
-		end := i + len(phrase)
+		i += from
+		end = i + len(phrase)
 		if (i == 0 || text[i-1] == ' ') && (end == len(text) || text[end] == ' ') {
-			return true
+			return i, end, true
 		}
-		start = i + 1
+		from = i + 1
 	}
-	return false
+	return 0, 0, false
+}
+
+func containsNormalisedPhrase(text, phrase string) bool {
+	_, _, ok := findNormalisedPhrase(text, phrase)
+	return ok
+}
+
+func (n hintNormText) originalSpan(start, end int) (int, int, bool) {
+	first, ok := n.starts[start]
+	if !ok {
+		return 0, 0, false
+	}
+	last, ok := n.ends[end]
+	if !ok || first > last {
+		return 0, 0, false
+	}
+	return n.tokens[first].start, n.tokens[last].end, true
+}
+
+func extendTrailingHintPunctuation(source string, end int) int {
+	if end < len(source) {
+		switch source[end] {
+		case '?', '!', '.':
+			return end + 1
+		}
+	}
+	return end
+}
+
+// hintSourceSpan finds an already normalised quote in source and returns the source's own bytes for the match,
+// including the original punctuation, spacing and case inside the span plus one immediately trailing sentence mark.
+func hintSourceSpan(source, normPhrase string) (string, bool) {
+	mapped := normaliseMapped(source)
+	start, end, ok := findNormalisedPhrase(mapped.text, normPhrase)
+	if !ok {
+		return "", false
+	}
+	from, to, ok := mapped.originalSpan(start, end)
+	if !ok {
+		return "", false
+	}
+	to = extendTrailingHintPunctuation(source, to)
+	return source[from:to], true
 }
 
 func generalFirstPerson(text string) bool {
@@ -668,7 +851,7 @@ func generalFirstPerson(text string) bool {
 // trusted; src general remains the unverified model-knowledge lane.
 func GroundHint(l HintLine, notes, transcript string) (Hint, bool) {
 	kind := strings.TrimSpace(l.T)
-	text := strings.TrimSpace(l.Text)
+	text := cutRunes(strings.TrimSpace(l.Text), 140)
 	src := strings.TrimSpace(l.Src)
 	if kind != "answer" && kind != "ask" && kind != "note" {
 		return Hint{}, false
@@ -682,7 +865,7 @@ func GroundHint(l HintLine, notes, transcript string) (Hint, bool) {
 	switch src {
 	case "notes", "transcript":
 		quote := strings.TrimSpace(l.Quote)
-		if quote == "" || len(tokens(quote)) > hintWordCap {
+		if quote == "" || letterDigitCount(quote) == 0 || len(tokens(quote)) > hintWordCap {
 			return Hint{}, false
 		}
 		source := notes
@@ -690,11 +873,15 @@ func GroundHint(l HintLine, notes, transcript string) (Hint, bool) {
 			source = transcript
 		}
 		normQuote := normalise(quote)
-		if normQuote == "" || !containsNormalisedPhrase(normalise(source), normQuote) {
+		if normQuote == "" {
 			return Hint{}, false
 		}
-		label := hintCleanLabel(l.Label)
-		return Hint{Kind: kind, Text: renderHintText(quote, label), Src: src, Quote: quote, Label: label}, true
+		span, ok := hintSourceSpan(source, normQuote)
+		if !ok {
+			return Hint{}, false
+		}
+		label := hintCleanLabel(l.Label, src)
+		return Hint{Kind: kind, Text: renderHintText(span, label), Src: src, Quote: span, Label: label}, true
 	case "general":
 		if kind != "answer" || text == "" || generalFirstPerson(text) {
 			return Hint{}, false
