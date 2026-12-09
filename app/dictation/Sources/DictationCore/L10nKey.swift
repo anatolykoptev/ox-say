@@ -229,6 +229,7 @@ public enum L10nKey: String, CaseIterable {
     case meetingLiveThem = "meeting.live.them"
     case meetingLiveWaiting = "meeting.live.waiting"
     case meetingLivePreview = "meeting.live.preview"
+    case meetingLivePreparing = "meeting.live.preparing"
     case meetingLiveBehind = "meeting.live.behind"
     case meetingLiveUnavailable = "meeting.live.unavailable"
     case meetingLiveOff = "meeting.live.off"

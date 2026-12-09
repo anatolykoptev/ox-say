@@ -97,6 +97,9 @@ public struct LiveFeed: Equatable {
     /// Polls that failed one after another; an answer resets it.
     public private(set) var failures = 0
 
+    /// A fresh attempt (the meeting was reopened): the failures are forgotten, the captions held stay.
+    public mutating func retry() { failures = 0 }
+
     public init() {}
 
     /// A poll that got no answer (the daemon down, a 404, a 500).
@@ -124,10 +127,23 @@ public enum LivePolling {
     /// After this many failed polls in a row the poll slows to `backoffInterval`.
     public static let failuresBeforeBackoff = 3
     public static let backoffInterval: TimeInterval = 10
+    /// A stopped meeting whose `/live` fails this many polls in a row is given up (the captions already held stay):
+    /// a recording is tried for as long as it runs, but a stopped call has nothing to wait for.
+    public static let drainFailureBudget = 5
+
+    public static func shouldGiveUp(failures: Int, recording: Bool) -> Bool {
+        !recording && failures >= drainFailureBudget
+    }
 
     /// How long to wait before the next poll.
     public static func delay(failures: Int) -> TimeInterval {
         failures >= failuresBeforeBackoff ? backoffInterval : interval
+    }
+
+    /// Whether `answer` ends the poll: the recording is over and nothing new came (the daemon pages its answers, so a
+    /// long call needs more than one read after the stop).
+    public static func ends(_ answer: LiveAnswer, cursorBefore: Int) -> Bool {
+        !answer.state.recording && answer.next <= cursorBefore
     }
 
     public static func needed(visible: Bool, selected: MeetingInfo?) -> Bool {
@@ -171,18 +187,116 @@ extension StudioClient {
 /// target taken from that row would start a new request at once, again and again.
 public struct LiveTargeting: Equatable {
     public private(set) var stopped: Set<String> = []
+    /// Stopped meetings whose `/live` kept failing: not read again until the meeting is reopened (`retry`).
+    public private(set) var gaveUp: Set<String> = []
 
     public init() {}
+
+    public mutating func reportedGaveUp(_ id: String) { gaveUp.insert(id) }
+
+    /// The meeting was opened again: a read that was given up is tried afresh.
+    public mutating func retry(_ id: String) { gaveUp.remove(id) }
 
     /// `/live` said the recording is over.
     public mutating func reportedStopped(_ id: String) { stopped.insert(id) }
 
-    /// The chosen meeting while it is recording, else the recording the plate shows (`recordingID`: the app's own
+    /// The chosen meeting while it is recording or waiting for its transcript, else the recording the plate shows (`recordingID`: the app's own
     /// recording), because its row shows the last line. nil when the window is not visible or nothing qualifies.
     public func target(visible: Bool, selected: MeetingInfo?, meetings: [MeetingInfo], recordingID: String?) -> String? {
         guard visible else { return nil }
-        if let selected, selected.status == .recording, !stopped.contains(selected.id) { return selected.id }
+        // A meeting that just stopped (its transcript is not there yet) is read once more: `/live` still serves its
+        // captions, and the window shows them as the preview until the transcript lands (`MeetingBody`).
+        if let selected, selected.status == .recording || MeetingBody.awaitsTranscript(selected), !stopped.contains(selected.id),
+           !gaveUp.contains(selected.id) {
+            return selected.id
+        }
         guard let recordingID, !stopped.contains(recordingID) else { return nil }
         return meetings.first { $0.id == recordingID && $0.status == .recording }?.id
+    }
+}
+
+/// What the detail pane puts in place of the tabs, from one meeting's state: the live captions while it is recorded,
+/// the same captions as a preview in the gap between "recording stopped" and "transcript ready", the tabs otherwise.
+public enum MeetingBody: Equatable {
+    case live
+    case preview
+    case tabs
+
+    /// The transcript exists the moment its text does, whatever the status says (`summarizing` included).
+    public static func hasTranscript(_ info: MeetingInfo) -> Bool {
+        !(info.transcriptMD ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// The recording is over and the transcript is not there yet.
+    public static func awaitsTranscript(_ info: MeetingInfo) -> Bool {
+        switch info.status {
+        case .queued, .transcribing, .summarizing: return !hasTranscript(info)
+        default: return false
+        }
+    }
+
+    /// `hasCaptions`: the window holds captions of this meeting. Without any, the tabs stay (their own progress line
+    /// says what is happening) rather than a "Listening" view for a call that is over.
+    public static func of(_ info: MeetingInfo, hasCaptions: Bool) -> MeetingBody {
+        if info.status == .recording { return .live }
+        return awaitsTranscript(info) && hasCaptions ? .preview : .tabs
+    }
+}
+
+extension MeetingBody {
+    /// The transcript is there and the notes are not: the view opens on the transcript, so the text the caption preview
+    /// showed is replaced in place by the real one instead of by a progress line.
+    public static func opensOnTranscript(_ info: MeetingInfo) -> Bool {
+        hasTranscript(info) && info.notesMD == nil
+    }
+}
+
+extension LiveCaption {
+    /// The caption as a transcript line, so a click on it plays the call from there like a click in the transcript.
+    public func asTurn(speaker: String) -> TranscriptTurn {
+        TranscriptTurn(id: seq, speaker: speaker, time: MeetingBadgeModel.clock(start), text: text)
+    }
+}
+
+/// The captions the window keeps: those of a meeting that is recorded or is waiting for its transcript. A meeting that
+/// was read as finished keeps them, while it is the chosen one, until the detail read that carries its transcript has
+/// landed: the list says "done" before that read answers, and the pane must not fall back to empty tabs in between.
+/// A failed or deleted meeting loses them.
+public enum LiveFeeds {
+    public static func retained(_ feeds: [String: LiveFeed], meetings: [MeetingInfo], selected: String?,
+                                withTranscript: Set<String>) -> [String: LiveFeed] {
+        feeds.filter { id, _ in
+            guard let row = meetings.first(where: { $0.id == id }) else { return false }
+            switch row.status {
+            case .recording: return true
+            case .failed: return false
+            default:
+                if MeetingBody.awaitsTranscript(row) { return true }
+                return id == selected && !withTranscript.contains(id)
+            }
+        }
+    }
+}
+
+/// Which tab an open meeting shows when the captions give way to the tabs. The preview is replaced in place by the
+/// transcript, so the tab opens on Transcript, also when the notes arrive in the same detail read, unless the user
+/// (or a search hit) has chosen a tab. Fed with every state the pane goes through, in order.
+public struct MeetingTabPolicy: Equatable {
+    private var body: MeetingBody
+    private var chosen: Bool
+
+    /// `body`: what the pane shows now; `chosen`: the tab was picked by the user or a search hit.
+    public init(body: MeetingBody, chosen: Bool = false) {
+        self.body = body
+        self.chosen = chosen
+    }
+
+    public mutating func userChose() { chosen = true }
+
+    /// The pane's state after a change. True: switch the tab to Transcript now.
+    public mutating func observe(info: MeetingInfo, hasCaptions: Bool) -> Bool {
+        let now = MeetingBody.of(info, hasCaptions: hasCaptions)
+        defer { body = now }
+        return body != .tabs && now == .tabs && MeetingBody.hasTranscript(info) && !chosen
     }
 }

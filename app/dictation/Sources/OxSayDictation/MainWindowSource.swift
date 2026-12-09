@@ -492,8 +492,10 @@ final class MainWindowSource {
                 let (list, load) = await service.list()
                 if let list {
                     model.data.meetings = list
-                    // a meeting that is no longer being recorded has its transcript now: the live preview is dropped
-                    model.data.live = model.data.live.filter { id, _ in list.contains { $0.id == id && $0.status == .recording } }
+                    // a meeting with its transcript no longer needs the live preview; one still waiting for it keeps it
+                    let withTranscript = Set(model.data.details.filter { MeetingBody.hasTranscript($0.value.info) }.keys)
+                    model.data.live = LiveFeeds.retained(model.data.live, meetings: list, selected: model.selectedMeeting,
+                                                         withTranscript: withTranscript)
                     if restoredMeetingUnchecked {
                         restoredMeetingUnchecked = list.isEmpty
                         model.selectedMeeting = MainRoute(section: model.section, meetingID: model.selectedMeeting)
@@ -567,9 +569,10 @@ final class MainWindowSource {
         do {
             let answer = try await host.client.liveCaptions(id: id, after: feed.cursor)
             guard !Task.isCancelled else { return false }
+            let cursorBefore = feed.cursor
             feed.apply(answer)
             if model.data.live[id] != feed { model.data.live[id] = feed }
-            if !answer.state.recording {
+            if LivePolling.ends(answer, cursorBefore: cursorBefore) {
                 // Never targeted again, even if the list read behind this fails and the row keeps saying "recording".
                 liveTargeting.reportedStopped(id)
                 stopLive()
@@ -582,6 +585,13 @@ final class MainWindowSource {
             guard !Task.isCancelled else { return false }
             feed.pollFailed()
             model.data.live[id] = feed
+            // A stopped call is not waited for: its captions stay, the read is tried again when the meeting is reopened.
+            let recording = model.data.meetings.first { $0.id == id }?.status == .recording
+            if LivePolling.shouldGiveUp(failures: feed.failures, recording: recording) {
+                liveTargeting.reportedGaveUp(id)
+                stopLive()
+                return false
+            }
         }
         return true
     }
@@ -762,6 +772,10 @@ final class MainWindowSource {
     }
 
     private func selectMeeting(_ id: String) {
+        // Opened again: a captions read that was given up is tried afresh.
+        liveTargeting.retry(id)
+        if model.data.live[id] != nil { model.data.live[id]?.retry() }
+        syncLive()
         if audio.activeMeeting != id { stopPlayback() }
         loadDetail(id)
     }

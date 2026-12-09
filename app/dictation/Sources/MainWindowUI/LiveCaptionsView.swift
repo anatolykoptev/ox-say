@@ -8,6 +8,11 @@ struct LiveCaptionsView: View {
     let feed: LiveFeed
     /// The name the transcript will give the microphone channel (the user's own); "You" when none was read.
     let ownerName: String
+    /// The recording is over and the transcript is being prepared: the footer says so.
+    var ended = false
+    /// Whether a caption can be played, and what a click on one does (the preview of a stopped meeting only).
+    var gate: PlaybackGate = .notReady
+    var play: (TranscriptTurn) -> Void = { _ in }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Whether the end of the list is on screen: the list follows new lines only then.
@@ -49,7 +54,10 @@ struct LiveCaptionsView: View {
                     ForEach(Array(feed.captions.enumerated()), id: \.element.id) { index, caption in
                         CaptionRow(caption: caption, name: caption.channel == .me ? meName : themName,
                                    avatarIndex: caption.channel == .me ? 0 : 1,
-                                   showsHeader: index == 0 || feed.captions[index - 1].channel != caption.channel)
+                                   showsHeader: index == 0 || feed.captions[index - 1].channel != caption.channel,
+                                   playable: ended && gate.showsAffordance) {
+                            play(caption.asTurn(speaker: caption.channel == .me ? meName : themName))
+                        }
                             .id(caption.id)
                     }
                     // The end of the list: on screen means "the reader is at the newest line". A lazy stack reports a
@@ -98,7 +106,7 @@ struct LiveCaptionsView: View {
                 Label { Text(key.text).foregroundStyle(.secondary) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
                     .font(.callout)
             }
-            Text(L10nKey.meetingLivePreview.text).font(.footnote).foregroundStyle(.secondary)
+            Text((ended ? L10nKey.meetingLivePreparing : L10nKey.meetingLivePreview).text).font(.footnote).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 24).padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -113,8 +121,18 @@ private struct CaptionRow: View {
     let name: String
     let avatarIndex: Int
     let showsHeader: Bool
+    /// A click plays the call from this line.
+    let playable: Bool
+    let play: () -> Void
 
     var body: some View {
+        row
+            .contentShape(Rectangle())
+            .onTapGesture { if playable { play() } }
+            .help(playable ? L10nKey.playFromHere.text : "")
+    }
+
+    private var row: some View {
         HStack(alignment: .top, spacing: 12) {
             if showsHeader {
                 SpeakerAvatar(name: name, index: avatarIndex, size: 26)
