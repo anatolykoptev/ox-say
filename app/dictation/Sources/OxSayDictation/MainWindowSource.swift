@@ -493,7 +493,9 @@ final class MainWindowSource {
                 if let list {
                     model.data.meetings = list
                     // a meeting with its transcript no longer needs the live preview; one still waiting for it keeps it
-                    model.data.live = LiveFeeds.retained(model.data.live, meetings: list)
+                    let withTranscript = Set(model.data.details.filter { MeetingBody.hasTranscript($0.value.info) }.keys)
+                    model.data.live = LiveFeeds.retained(model.data.live, meetings: list, selected: model.selectedMeeting,
+                                                         withTranscript: withTranscript)
                     if restoredMeetingUnchecked {
                         restoredMeetingUnchecked = list.isEmpty
                         model.selectedMeeting = MainRoute(section: model.section, meetingID: model.selectedMeeting)
@@ -583,6 +585,13 @@ final class MainWindowSource {
             guard !Task.isCancelled else { return false }
             feed.pollFailed()
             model.data.live[id] = feed
+            // A stopped call is not waited for: its captions stay, the read is tried again when the meeting is reopened.
+            let recording = model.data.meetings.first { $0.id == id }?.status == .recording
+            if LivePolling.shouldGiveUp(failures: feed.failures, recording: recording) {
+                liveTargeting.reportedGaveUp(id)
+                stopLive()
+                return false
+            }
         }
         return true
     }
@@ -763,6 +772,10 @@ final class MainWindowSource {
     }
 
     private func selectMeeting(_ id: String) {
+        // Opened again: a captions read that was given up is tried afresh.
+        liveTargeting.retry(id)
+        if model.data.live[id] != nil { model.data.live[id]?.retry() }
+        syncLive()
         if audio.activeMeeting != id { stopPlayback() }
         loadDetail(id)
     }

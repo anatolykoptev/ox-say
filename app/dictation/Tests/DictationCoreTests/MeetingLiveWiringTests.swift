@@ -58,11 +58,10 @@ final class MeetingLiveWiringTests: XCTestCase {
         let view = try source("MainWindowUI/MeetingDetailView.swift")
         XCTAssertTrue(view.contains("private var live: LiveFeed { model.data.live[info.id] ?? LiveFeed() }"))
         let main = try body(view, of: "var body: some View {")
-        XCTAssertTrue(main.contains("switch MeetingBody.of(info, hasCaptions: !live.captions.isEmpty) {"))
-        XCTAssertTrue(main.contains("LiveCaptionsView(feed: live, ownerName: info.ownerLabel ?? \"\")"))
-        XCTAssertTrue(main.contains("LiveCaptionsView(feed: live, ownerName: info.ownerLabel ?? \"\", ended: true, gate: playbackGate) {"), "the gap shows the preview, playable")
+        XCTAssertTrue(main.contains("switch bodyKind {"))
+        XCTAssertTrue(main.contains("case .live, .preview:"), "one view for the recording and the preview: the scroll position survives the stop")
+        XCTAssertTrue(main.contains("LiveCaptionsView(feed: live, ownerName: info.ownerLabel ?? \"\", ended: bodyKind == .preview,"))
         XCTAssertTrue(main.contains("model.actions.playTurn(info.id, $0)"))
-        XCTAssertTrue(view.contains("MeetingBody.opensOnTranscript(detail.info)"), "the transcript replaces the preview in place")
         let captions = try source("MainWindowUI/LiveCaptionsView.swift")
         XCTAssertTrue(captions.contains("LiveNotice.key(for: feed)"))
     }
@@ -72,6 +71,6 @@ final class MeetingLiveWiringTests: XCTestCase {
     /// only `.recording` rows -> RED (the preview is gone before it can be shown).
     func testTheListReadKeepsTheCaptionsOfAMeetingWaitingForItsTranscript() throws {
         let text = try source("OxSayDictation/MainWindowSource.swift")
-        XCTAssertTrue(text.contains("model.data.live = LiveFeeds.retained(model.data.live, meetings: list)"))
+        XCTAssertTrue(text.contains("model.data.live = LiveFeeds.retained(model.data.live, meetings: list, selected: model.selectedMeeting,"))
     }
 }

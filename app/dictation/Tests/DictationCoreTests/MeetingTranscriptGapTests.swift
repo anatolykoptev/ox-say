@@ -62,12 +62,29 @@ final class MeetingTranscriptGapTests: XCTestCase {
 
     /// The list read after the stop used to drop the captions (only `.recording` rows kept theirs), so the preview was
     /// gone before it could be shown.
-    /// Mutation: MeetingLive.swift LiveFeeds.retained, `|| MeetingBody.awaitsTranscript($0)` removed -> RED.
+    /// Mutation: MeetingLive.swift LiveFeeds.retained, `if MeetingBody.awaitsTranscript(row) { return true }` removed -> RED.
     func testTheCaptionsOutliveTheStopUntilTheTranscriptArrives() {
-        let feeds = ["m1": feed(3), "m2": feed(3), "m3": feed(3), "gone": feed(3)]
-        let rows = [meeting(.transcribing, id: "m1"), meeting(.done, id: "m2"), meeting(.recording, id: "m3")]
-        XCTAssertEqual(Set(LiveFeeds.retained(feeds, meetings: rows).keys), ["m1", "m3"],
-                       "a finished meeting and an unknown one lose theirs")
+        let feeds = ["m1": feed(3), "m2": feed(3), "m3": feed(3), "gone": feed(3), "bad": feed(3)]
+        let rows = [meeting(.transcribing, id: "m1"), meeting(.done, id: "m2"), meeting(.recording, id: "m3"),
+                    meeting(.failed, id: "bad")]
+        XCTAssertEqual(Set(LiveFeeds.retained(feeds, meetings: rows, selected: nil, withTranscript: []).keys), ["m1", "m3"],
+                       "a finished, failed or unknown meeting that is not open loses its captions")
+    }
+
+    /// The list says "done" before the detail read brings the transcript: the open meeting keeps its captions until the
+    /// detail that carries the transcript has landed (the review's MAJOR: the pane fell into empty tabs in between).
+    /// Mutation: MeetingLive.swift LiveFeeds.retained, `return id == selected && !withTranscript.contains(id)` -> `return false` -> RED;
+    /// or `&& !withTranscript.contains(id)` dropped -> RED (the captions are never released).
+    func testTheOpenMeetingKeepsItsCaptionsUntilTheDetailWithTheTranscriptHasLanded() {
+        let feeds = ["m1": feed(3)]
+        for status in [MeetingInfo.Status.transcribed, .done] {
+            let rows = [meeting(status, id: "m1")]
+            XCTAssertEqual(Set(LiveFeeds.retained(feeds, meetings: rows, selected: "m1", withTranscript: []).keys), ["m1"],
+                           "\(status): the detail read has not delivered the transcript yet")
+            XCTAssertTrue(LiveFeeds.retained(feeds, meetings: rows, selected: "m1", withTranscript: ["m1"]).isEmpty,
+                          "\(status): the transcript is shown, the preview is released")
+        }
+        XCTAssertTrue(LiveFeeds.retained(feeds, meetings: [meeting(.failed, id: "m1")], selected: "m1", withTranscript: []).isEmpty)
     }
 
     /// The daemon pages `/live` (500 lines): a stopped meeting is read until a page brings nothing new, not until its
@@ -116,5 +133,72 @@ final class MeetingTranscriptGapTests: XCTestCase {
         var done = meeting(.done, transcript: "text")
         done.notesMD = "# Notes"
         XCTAssertFalse(MeetingBody.opensOnTranscript(done))
+    }
+
+    // MARK: the tab on the hand-over (review MAJOR 2 / MINOR 5), successive detail snapshots
+
+    private func previewInfo() -> MeetingInfo { meeting(.transcribing) }
+
+    /// The preview gives way to a detail that brings the transcript AND the notes together: still Transcript.
+    /// Mutation: MeetingLive.swift MeetingTabPolicy.observe, `&& MeetingBody.hasTranscript(info)` -> `&& info.notesMD == nil` -> RED.
+    func testTheTranscriptOpensWhenTheDetailBringsTranscriptAndNotesTogether() {
+        var policy = MeetingTabPolicy(body: .preview)
+        XCTAssertFalse(policy.observe(info: previewInfo(), hasCaptions: true), "still the preview")
+        var both = meeting(.done, transcript: "text")
+        both.notesMD = "# Notes"
+        XCTAssertTrue(policy.observe(info: both, hasCaptions: true))
+    }
+
+    /// A tab chosen by the user (or a search hit) while the preview was up is not overridden.
+    /// Mutation: MeetingLive.swift MeetingTabPolicy.observe, `&& !chosen` removed -> RED.
+    func testAChosenTabIsNotOverriddenByTheHandOver() {
+        var policy = MeetingTabPolicy(body: .preview)
+        policy.userChose()
+        XCTAssertFalse(policy.observe(info: meeting(.summarizing, transcript: "text"), hasCaptions: true))
+    }
+
+    /// With no captions held the pane is on the tabs the whole time: a transcript arriving later does not move a tab
+    /// the user already picked (the review's Speakers case).
+    /// Mutation: MeetingLive.swift MeetingTabPolicy.observe, `body != .tabs && now == .tabs` -> `now == .tabs` -> RED.
+    func testATranscriptArrivingOnTheTabsNeverMovesTheTab() {
+        var policy = MeetingTabPolicy(body: .tabs)
+        XCTAssertFalse(policy.observe(info: meeting(.transcribing), hasCaptions: false))
+        XCTAssertFalse(policy.observe(info: meeting(.summarizing, transcript: "text"), hasCaptions: false))
+    }
+
+    /// The hand-over happens once: later snapshots on the tabs do not pull the tab back to Transcript.
+    /// Mutation: MeetingLive.swift MeetingTabPolicy.observe, `defer { body = now }` removed -> RED.
+    func testTheHandOverHappensOnce() {
+        var policy = MeetingTabPolicy(body: .live)
+        XCTAssertFalse(policy.observe(info: meeting(.queued), hasCaptions: true), "recording stopped: the preview")
+        XCTAssertTrue(policy.observe(info: meeting(.summarizing, transcript: "text"), hasCaptions: true))
+        XCTAssertFalse(policy.observe(info: meeting(.done, transcript: "text"), hasCaptions: true))
+    }
+
+    // MARK: a stopped call is not waited for forever (review MINOR 4)
+
+    /// Mutation: MeetingLive.swift LivePolling.shouldGiveUp, `!recording && ` removed -> RED (a recording is given up);
+    /// `>= drainFailureBudget` -> `>= 1000` -> RED.
+    func testAStoppedCallIsGivenUpAfterTheBudgetButARecordingNever() {
+        XCTAssertFalse(LivePolling.shouldGiveUp(failures: LivePolling.drainFailureBudget - 1, recording: false))
+        XCTAssertTrue(LivePolling.shouldGiveUp(failures: LivePolling.drainFailureBudget, recording: false))
+        XCTAssertFalse(LivePolling.shouldGiveUp(failures: 500, recording: true), "the recording continues, so does the read")
+    }
+
+    /// Given up: not read again until the meeting is reopened; the captions already fetched stay in the feed.
+    /// Mutation: MeetingLive.swift LiveTargeting.target, `!gaveUp.contains(selected.id)` removed -> RED;
+    /// LiveTargeting.retry, `gaveUp.remove(id)` removed -> RED.
+    func testAGivenUpReadWaitsForTheMeetingToBeReopened() {
+        var t = LiveTargeting()
+        let row = meeting(.queued)
+        t.reportedGaveUp("m1")
+        XCTAssertNil(t.target(visible: true, selected: row, meetings: [row], recordingID: nil))
+        t.retry("m1")
+        XCTAssertEqual(t.target(visible: true, selected: row, meetings: [row], recordingID: nil), "m1")
+        var f = feed(3)
+        for _ in 0..<LivePolling.drainFailureBudget { f.pollFailed() }
+        XCTAssertEqual(f.captions.count, 3, "what was fetched stays")
+        f.retry()
+        XCTAssertFalse(f.unreadable)
     }
 }

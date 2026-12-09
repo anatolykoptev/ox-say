@@ -30,6 +30,8 @@ struct MeetingDetailView: View {
     @ObservedObject var model: MainWindowModel
     let detail: MeetingDetail
     @State private var tab: MeetingTab
+    /// Which tab the captions' hand-over opens (`MeetingTabPolicy`).
+    @State private var tabPolicy: MeetingTabPolicy
     @State private var renaming = false
     @State private var draftTitle = ""
 
@@ -37,14 +39,22 @@ struct MeetingDetailView: View {
         self.model = model
         self.detail = detail
         // A search hit that was clicked opens its meeting on the tab where it matched.
+        let hasCaptions = !(model.data.live[detail.info.id]?.captions.isEmpty ?? true)
+        let opened = MeetingBody.of(detail.info, hasCaptions: hasCaptions)
         if let focus = model.focus, focus.meetingID == detail.info.id {
             _tab = State(initialValue: MeetingTab(focus.destination))
-        } else if MeetingBody.opensOnTranscript(detail.info) {
+            _tabPolicy = State(initialValue: MeetingTabPolicy(body: opened, chosen: true))
+            return
+        }
+        _tabPolicy = State(initialValue: MeetingTabPolicy(body: opened))
+        if MeetingBody.opensOnTranscript(detail.info) {
             _tab = State(initialValue: .transcript)
         } else {
             _tab = State(initialValue: tab)
         }
     }
+
+    private var bodyKind: MeetingBody { MeetingBody.of(info, hasCaptions: !live.captions.isEmpty) }
 
     private var info: MeetingInfo { detail.info }
     private var playbackGate: PlaybackGate {
@@ -55,16 +65,14 @@ struct MeetingDetailView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            switch MeetingBody.of(info, hasCaptions: !live.captions.isEmpty) {
-            case .live:
-                // Nothing to read yet but the conversation itself: the live captions stand in for the tabs.
+            switch bodyKind {
+            case .live, .preview:
+                // Nothing to read yet but the conversation itself: the live captions stand in for the tabs. When the
+                // recording stops the SAME view stays (scroll position included), now said to be the preview, and a
+                // click on a line plays the call from there once the audio is a file.
                 Divider()
-                LiveCaptionsView(feed: live, ownerName: info.ownerLabel ?? "")
-            case .preview:
-                // The recording is over, the transcript is not ready: the same captions, said to be the preview, and
-                // a click on a line plays the call from there once the audio is a file.
-                Divider()
-                LiveCaptionsView(feed: live, ownerName: info.ownerLabel ?? "", ended: true, gate: playbackGate) {
+                LiveCaptionsView(feed: live, ownerName: info.ownerLabel ?? "", ended: bodyKind == .preview,
+                                 gate: bodyKind == .preview ? playbackGate : .notReady) {
                     model.actions.playTurn(info.id, $0)
                 }
             case .tabs:
@@ -77,13 +85,16 @@ struct MeetingDetailView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        // The transcript lands while the captions preview is up: the text is replaced in place, not by the notes' progress.
-        .onChange(of: MeetingBody.opensOnTranscript(info)) { opens in
-            if opens { tab = .transcript }
+        // The captions give way to the tabs: the text is replaced in place by the transcript, unless a tab was chosen.
+        .onChange(of: bodyKind) { _ in
+            if tabPolicy.observe(info: info, hasCaptions: !live.captions.isEmpty) { tab = .transcript }
         }
         // A click on a hit in the list while this meeting is open moves it to the hit's tab.
         .onChange(of: model.focus) { focus in
-            if let focus, focus.meetingID == info.id { tab = MeetingTab(focus.destination) }
+            if let focus, focus.meetingID == info.id {
+                tab = MeetingTab(focus.destination)
+                tabPolicy.userChose()
+            }
         }
         // Leaving the meeting (another one chosen, another section, the meeting deleted) stops the audio.
         .onDisappear {
@@ -95,7 +106,7 @@ struct MeetingDetailView: View {
 
     /// The picker and the tab chosen: notes, transcript or speakers.
     @ViewBuilder private var tabs: some View {
-        Picker("", selection: $tab) {
+        Picker("", selection: Binding(get: { tab }, set: { tab = $0; tabPolicy.userChose() })) {
             ForEach(MeetingTab.allCases) { Text($0.titleKey.text).tag($0) }
         }
         .pickerStyle(.segmented)
