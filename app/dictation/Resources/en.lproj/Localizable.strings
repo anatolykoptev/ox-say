@@ -233,6 +233,7 @@
 "meeting.live.them" = "Others";
 "meeting.live.waiting" = "Listening. Captions appear a few seconds after people speak.";
 "meeting.live.preview" = "Live text is a preview. The full transcript and the notes replace it when the recording ends.";
+"meeting.live.preparing" = "This is the live preview. The final transcript is being prepared.";
 "meeting.live.behind" = "Live text is behind.";
 "meeting.live.unavailable" = "Live text is paused: the speech engine is not available right now.";
 "meeting.live.off" = "Live captions are off on this Mac.";

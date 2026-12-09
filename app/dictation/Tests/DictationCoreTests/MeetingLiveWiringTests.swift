@@ -45,22 +45,33 @@ final class MeetingLiveWiringTests: XCTestCase {
         XCTAssertTrue(read.contains("host.client.liveCaptions(id: id, after: feed.cursor)"))
         XCTAssertTrue(read.contains("feed.apply(answer)"))
         XCTAssertTrue(read.contains("model.data.live[id] = feed"))
-        XCTAssertTrue(read.contains("if !answer.state.recording {"), "the loop ends with the recording")
+        XCTAssertTrue(read.contains("if LivePolling.ends(answer, cursorBefore: cursorBefore) {"), "the loop ends once a stopped recording is drained")
         XCTAssertTrue(read.contains("feed.pollFailed()"), "a failed poll is counted, not swallowed")
         let sync = try body(try source("OxSayDictation/MainWindowSource.swift"), of: "private func syncLive() {")
         XCTAssertTrue(sync.contains("LivePolling.delay(failures:"), "the poll slows down after repeated failures")
     }
 
     /// A recording meeting shows the captions in place of the tabs, fed from the window's own data.
-    /// Mutation: MeetingDetailView.body, delete the `if recording {` branch -> RED (the tabs show for a recording);
+    /// Mutation: MeetingDetailView.body, delete the `case .live:` branch -> RED (the tabs show for a recording);
     /// `model.data.live[info.id]` -> `LiveFeed()` -> RED (the view is never fed).
     func testARecordingMeetingShowsTheLiveView() throws {
         let view = try source("MainWindowUI/MeetingDetailView.swift")
-        XCTAssertTrue(view.contains("private var recording: Bool { info.status == .recording }"))
+        XCTAssertTrue(view.contains("private var live: LiveFeed { model.data.live[info.id] ?? LiveFeed() }"))
         let main = try body(view, of: "var body: some View {")
-        XCTAssertTrue(main.contains("if recording {"))
-        XCTAssertTrue(main.contains("LiveCaptionsView(feed: model.data.live[info.id] ?? LiveFeed(), ownerName: info.ownerLabel ?? \"\")"))
+        XCTAssertTrue(main.contains("switch MeetingBody.of(info, hasCaptions: !live.captions.isEmpty) {"))
+        XCTAssertTrue(main.contains("LiveCaptionsView(feed: live, ownerName: info.ownerLabel ?? \"\")"))
+        XCTAssertTrue(main.contains("LiveCaptionsView(feed: live, ownerName: info.ownerLabel ?? \"\", ended: true, gate: playbackGate) {"), "the gap shows the preview, playable")
+        XCTAssertTrue(main.contains("model.actions.playTurn(info.id, $0)"))
+        XCTAssertTrue(view.contains("MeetingBody.opensOnTranscript(detail.info)"), "the transcript replaces the preview in place")
         let captions = try source("MainWindowUI/LiveCaptionsView.swift")
         XCTAssertTrue(captions.contains("LiveNotice.key(for: feed)"))
+    }
+
+    /// A list read keeps the captions of a meeting that is still waiting for its transcript.
+    /// Mutation: MainWindowSource.refresh, `LiveFeeds.retained(model.data.live, meetings: list)` -> the filter that keeps
+    /// only `.recording` rows -> RED (the preview is gone before it can be shown).
+    func testTheListReadKeepsTheCaptionsOfAMeetingWaitingForItsTranscript() throws {
+        let text = try source("OxSayDictation/MainWindowSource.swift")
+        XCTAssertTrue(text.contains("model.data.live = LiveFeeds.retained(model.data.live, meetings: list)"))
     }
 }

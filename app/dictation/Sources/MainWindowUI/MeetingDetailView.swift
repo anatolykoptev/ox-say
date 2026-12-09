@@ -39,22 +39,35 @@ struct MeetingDetailView: View {
         // A search hit that was clicked opens its meeting on the tab where it matched.
         if let focus = model.focus, focus.meetingID == detail.info.id {
             _tab = State(initialValue: MeetingTab(focus.destination))
+        } else if MeetingBody.opensOnTranscript(detail.info) {
+            _tab = State(initialValue: .transcript)
         } else {
             _tab = State(initialValue: tab)
         }
     }
 
     private var info: MeetingInfo { detail.info }
-    private var recording: Bool { info.status == .recording }
+    private var playbackGate: PlaybackGate {
+        PlaybackGate.decide(audioDeleted: info.audioDeleted, recordingRunning: model.data.recordingElapsed != nil, status: info.status)
+    }
+    private var live: LiveFeed { model.data.live[info.id] ?? LiveFeed() }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            if recording {
+            switch MeetingBody.of(info, hasCaptions: !live.captions.isEmpty) {
+            case .live:
                 // Nothing to read yet but the conversation itself: the live captions stand in for the tabs.
                 Divider()
-                LiveCaptionsView(feed: model.data.live[info.id] ?? LiveFeed(), ownerName: info.ownerLabel ?? "")
-            } else {
+                LiveCaptionsView(feed: live, ownerName: info.ownerLabel ?? "")
+            case .preview:
+                // The recording is over, the transcript is not ready: the same captions, said to be the preview, and
+                // a click on a line plays the call from there once the audio is a file.
+                Divider()
+                LiveCaptionsView(feed: live, ownerName: info.ownerLabel ?? "", ended: true, gate: playbackGate) {
+                    model.actions.playTurn(info.id, $0)
+                }
+            case .tabs:
                 tabs
             }
         }
@@ -64,6 +77,10 @@ struct MeetingDetailView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // The transcript lands while the captions preview is up: the text is replaced in place, not by the notes' progress.
+        .onChange(of: MeetingBody.opensOnTranscript(info)) { opens in
+            if opens { tab = .transcript }
+        }
         // A click on a hit in the list while this meeting is open moves it to the hit's tab.
         .onChange(of: model.focus) { focus in
             if let focus, focus.meetingID == info.id { tab = MeetingTab(focus.destination) }

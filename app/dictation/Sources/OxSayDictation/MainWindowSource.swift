@@ -492,8 +492,8 @@ final class MainWindowSource {
                 let (list, load) = await service.list()
                 if let list {
                     model.data.meetings = list
-                    // a meeting that is no longer being recorded has its transcript now: the live preview is dropped
-                    model.data.live = model.data.live.filter { id, _ in list.contains { $0.id == id && $0.status == .recording } }
+                    // a meeting with its transcript no longer needs the live preview; one still waiting for it keeps it
+                    model.data.live = LiveFeeds.retained(model.data.live, meetings: list)
                     if restoredMeetingUnchecked {
                         restoredMeetingUnchecked = list.isEmpty
                         model.selectedMeeting = MainRoute(section: model.section, meetingID: model.selectedMeeting)
@@ -567,9 +567,10 @@ final class MainWindowSource {
         do {
             let answer = try await host.client.liveCaptions(id: id, after: feed.cursor)
             guard !Task.isCancelled else { return false }
+            let cursorBefore = feed.cursor
             feed.apply(answer)
             if model.data.live[id] != feed { model.data.live[id] = feed }
-            if !answer.state.recording {
+            if LivePolling.ends(answer, cursorBefore: cursorBefore) {
                 // Never targeted again, even if the list read behind this fails and the row keeps saying "recording".
                 liveTargeting.reportedStopped(id)
                 stopLive()
