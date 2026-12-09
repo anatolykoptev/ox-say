@@ -35,6 +35,8 @@ struct MainWindowHost {
     var setCueCardMode: (CueCardMode) -> Void
     /// What the card shows, as the one observable value the card's header and the Settings picker share.
     var cueCardMode: CueCardModePreference
+    /// The live hints: the preference the Settings switch and the card's lightbulb share.
+    var liveHints: LiveHints
     /// The one source of live captions the window and the cue card share.
     var liveCaptions: LiveCaptionsSource
     var pickVoice: (VoiceSlot, String?) -> Void
@@ -92,6 +94,7 @@ final class MainWindowSource {
     private var liveBinding: LiveWindowBinding?
     /// The card's mode, followed so the Settings picker never shows a stale choice.
     private var cueModeSink: AnyCancellable?
+    private var hintsSink: AnyCancellable?
     /// Saves of the live-captions switch: one at a time, newest intent last.
     private lazy var liveSaves = LiveCaptionsSaveQueue(
         send: { [unowned self] on in
@@ -199,6 +202,7 @@ final class MainWindowSource {
                                         },
                                         ended: { [weak self] in self?.refresh() })
         cueModeSink = host.cueCardMode.$mode.sink { [weak self] in self?.model.data.cueCardMode = $0 }
+        hintsSink = host.liveHints.$enabled.sink { [weak self] in self?.model.data.hintsOn = $0 }
         audio.onChange = { [weak self] values in self?.model.data.playback = values }
         audio.onFailure = { [weak self] in self?.model.data.notice = L10nKey.playFailed.text }
     }
@@ -479,6 +483,7 @@ final class MainWindowSource {
         }
         a.showCueCard = { [weak self] in self?.host.showCueCard() }
         a.setCueCardMode = { [weak self] mode in self?.host.setCueCardMode(mode) }
+        a.setHintsOn = { [weak self] on in self?.host.liveHints.setOn(on) }
         a.setCueCardBackground = { [weak self] value in
             guard let self else { return }
             CueCardStore.setBackground(value, self.host.defaults)
@@ -610,6 +615,7 @@ final class MainWindowSource {
         model.data.cueCardKeyTitle = host.cueCardKeyTitle()
         model.data.cueCardBackground = CueCardStore.background(d)
         model.data.cueCardMode = CueCardStore.mode(d)
+        model.data.hintsOn = host.liveHints.isOn
         updateDesignAvailability()
     }
 

@@ -55,9 +55,10 @@ public struct LiveCaptionState: Equatable {
     }
 }
 
-/// What a live hint is: an answer to what Them asked, a question the user could ask next, or a note to keep.
+/// What a live hint is: an answer to what Them asked, a note to keep, a question of Them's the notes do not answer
+/// (`missing`), a question the user could ask next, or the model's own general knowledge (`general`, unverified).
 public enum LiveHintKind: String, Equatable {
-    case answer, ask, note
+    case answer, note, missing, ask, general
 }
 
 /// Where a hint's facts come from. `general` is the model's own knowledge and is shown as unverified.
@@ -71,6 +72,12 @@ public struct LiveHint: Equatable, Identifiable {
     public var kind: LiveHintKind
     public var text: String
     public var src: LiveHintSource?
+    /// The evidence unit the text is taken from (`N<line>` of the notes, `T<seq>` of a caption); nil on `ask` and `general`.
+    public var unit: String?
+    /// The stable label (`from_notes`, `they_said`, `you_said`, `not_in_notes`) and its words in the UI language: what
+    /// the strip puts in front of the text. nil on `ask` and `general`.
+    public var label: String?
+    public var labelText: String?
     /// The caption seq the call's new window ended at.
     public var at: Int
     /// Seconds into the recording.
@@ -78,11 +85,15 @@ public struct LiveHint: Equatable, Identifiable {
 
     public var id: Int { seq }
 
-    public init(seq: Int, kind: LiveHintKind, text: String, src: LiveHintSource? = nil, at: Int = 0, t: Double = 0) {
+    public init(seq: Int, kind: LiveHintKind, text: String, src: LiveHintSource? = nil, unit: String? = nil,
+                label: String? = nil, labelText: String? = nil, at: Int = 0, t: Double = 0) {
         self.seq = seq
         self.kind = kind
         self.text = text
         self.src = src
+        self.unit = unit
+        self.label = label
+        self.labelText = labelText
         self.at = at
         self.t = t
     }
@@ -138,6 +149,8 @@ public struct LiveHintsAnswer: Equatable {
             guard let seq = row["seq"] as? Int, let kind = (row["kind"] as? String).flatMap(LiveHintKind.init(rawValue:)),
                   let text = (row["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
             return LiveHint(seq: seq, kind: kind, text: text, src: (row["src"] as? String).flatMap(LiveHintSource.init(rawValue:)),
+                            unit: row["id"] as? String, label: row["label"] as? String,
+                            labelText: (row["label_text"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                             at: row["at"] as? Int ?? 0, t: row["t"] as? Double ?? 0)
         }
         var state: LiveHintsState?

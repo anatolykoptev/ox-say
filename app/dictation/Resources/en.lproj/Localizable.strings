@@ -243,6 +243,10 @@
 "hints.failed" = "Hints are not available right now.";
 "hints.need_captions" = "Hints need live captions.";
 "hints.settings_off" = "Hints are switched off in the daemon's settings.";
+"hints.unverified" = "Unverified";
+"cuecard.hints" = "Live hints";
+"settings.hints" = "Hints during a call";
+"settings.hints.footer" = "The notes model on this Mac reads the call's live text and your cue-card notes. Nothing leaves this Mac. Needs live captions.";
 "meeting.audio_deleted" = "The audio was deleted after the keep period. The notes and the transcript are still here.";
 "meeting.speaker.you" = "You";
 "meeting.speaker.time" = "Speaking time: %@";

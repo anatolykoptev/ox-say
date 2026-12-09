@@ -167,7 +167,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var speakHotKey: HotKey?
     /// The cue card («Шпаргалка»): panel, store and toggle live in DictationCore; the
     /// app side holds the menu row, the global key and the empty card's way into the window.
-    private lazy var cueCard = CueCard(captions: liveCaptions, recordingID: { [unowned self] in self.meetings?.recordingID })
+    private lazy var cueCard = CueCard(captions: liveCaptions, recordingID: { [unowned self] in self.meetings?.recordingID },
+                                       hints: liveHints)
+    /// The live hints: one preference and one session with the daemon, shared by the card (and later the notch panel) and
+    /// the Settings switch. Off until the user turns it on; the call's text goes to the notes model only then.
+    private lazy var liveHints = LiveHints(
+        defaults: .standard, source: liveCaptions,
+        put: { [unowned self] id, notes, language in try await self.studioClient.putHints(id: id, notes: notes, language: language) },
+        delete: { [unowned self] id in try await self.studioClient.deleteHints(id: id) },
+        notes: { CueCardStore.text(.standard) },
+        // The hints and their labels are written in the language of the interface ("ru" or "en").
+        language: { L10nBundle.bundle.preferredLocalizations.first ?? "en" },
+        recordingID: { [unowned self] in self.meetings?.recordingID })
     /// The one reader of live captions: the main window and the cue card both state what they want of it.
     private lazy var liveCaptions = LiveCaptionsSource(read: { [unowned self] id, after, hintsAfter in
         try await self.studioClient.liveCaptions(id: id, after: after, hintsAfter: hintsAfter)
@@ -929,6 +940,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             cueCardChanged: { [unowned self] in self.cueCard.refresh() },
             setCueCardMode: { [unowned self] mode in self.cueCard.setMode(mode) },
             cueCardMode: cueCard.preference,
+            liveHints: liveHints,
             liveCaptions: liveCaptions,
             pickVoice: { [unowned self] slot, voice in
                 self.applyVoicePick(key: slot == .russian ? self.speakVoiceRUKey : self.speakVoiceENKey, voice: voice)

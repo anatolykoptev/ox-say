@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 /// What the cue card renders of the live hints: the newest lines, a quiet sentence when the worker says why it is not
@@ -16,7 +17,7 @@ public struct LiveHintsView: Equatable {
 /// daemon's session when that begins, sends the notes again when they change or the daemon forgot them, and ends the
 /// session when the demand ends.
 @MainActor
-public final class LiveHints {
+public final class LiveHints: ObservableObject {
     public enum Consumer: Hashable { case card, panel }
 
     public static let defaultsKey = "hints.on"
@@ -44,6 +45,9 @@ public final class LiveHints {
     /// A PUT sent because the daemon asked for the context again; the poll in flight may still say so once more.
     private var contextAnswered = false
     private var token: UUID?
+    /// The preference as an observable value, for the switch in the card's header and the one in Settings. The defaults
+    /// key stays the truth (`isOn`); this only says that it moved.
+    @Published public private(set) var enabled: Bool
 
     public init(defaults: UserDefaults, source: LiveCaptionsSource, put: @escaping Put, delete: @escaping Delete,
                 notes: @escaping () -> String, language: @escaping () -> String, recordingID: @escaping () -> String?,
@@ -56,6 +60,7 @@ public final class LiveHints {
         self.language = language
         self.recordingID = recordingID
         self.pause = pause
+        enabled = defaults.bool(forKey: Self.defaultsKey)
         token = source.addObserver { [weak self] event in
             if case .changed(let id) = event { self?.feedChanged(id) }
         }
@@ -66,6 +71,7 @@ public final class LiveHints {
 
     public func setOn(_ on: Bool) {
         defaults.set(on, forKey: Self.defaultsKey)
+        if enabled != on { enabled = on }
         reconcile()
     }
 
