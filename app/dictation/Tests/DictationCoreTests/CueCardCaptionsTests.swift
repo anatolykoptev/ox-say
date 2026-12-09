@@ -13,6 +13,8 @@ final class CueCardCaptionsTests: XCTestCase {
     /// A daemon that serves `/live` in pages of 500 and counts the requests it gets.
     @MainActor private final class Daemon {
         var captions: [LiveCaption] = []
+        /// Captions of one meeting; a meeting without an entry gets `captions`.
+        var perMeeting: [String: [LiveCaption]] = [:]
         var recording = true
         var failing = false
         private(set) var requests: [(id: String, after: Int)] = []
@@ -20,8 +22,15 @@ final class CueCardCaptionsTests: XCTestCase {
         func read(_ id: String, _ after: Int) async throws -> LiveAnswer {
             requests.append((id, after))
             if failing { throw StudioError.daemonUnreachable }
-            let page = Array(captions.filter { $0.seq > after }.prefix(500))
+            let page = Array((perMeeting[id] ?? captions).filter { $0.seq > after }.prefix(500))
             return LiveAnswer(captions: page, next: page.last?.seq ?? after, state: LiveCaptionState(recording: recording))
+        }
+
+        /// Caption numbers restart at 1 in every meeting.
+        func say(_ id: String, _ texts: [String]) {
+            perMeeting[id] = texts.enumerated().map {
+                LiveCaption(seq: $0.offset + 1, channel: .them, start: Double($0.offset), end: Double($0.offset) + 1, text: $0.element)
+            }
         }
 
         func add(_ range: ClosedRange<Int>, channel: LiveChannel = .them) {
@@ -323,15 +332,134 @@ final class CueCardCaptionsTests: XCTestCase {
     }
 
     /// The window drops a feed it no longer shows, but never the one the card follows or one being read.
+    /// Mutation: LiveCaptionsSource.prune, drop `card?.meeting == id ||` -> RED.
     func testTheWindowsRetentionNeverDropsTheCardsFeed() async {
         let daemon = Daemon()
         daemon.add(1...1)
         let hub = source(daemon, pause: fastPause)
         hub.setCard(.init(meeting: "m1", polling: true, recording: true))
         await until("the feed") { hub.feeds["m1"] != nil }
-        hub.windowRetains([])
+        hub.setWindowView(.init(meetings: [], selected: nil, withTranscript: []))
         XCTAssertNotNil(hub.feeds["m1"], "the card still follows it")
         hub.setCard(nil)
         XCTAssertNil(hub.feeds["m1"])
+    }
+
+    // MARK: review of #788
+
+    /// MAJOR 1 - caption numbers restart at 1 in every meeting: a second recording of the same length never shows the
+    /// first one's text, nor mixes into it.
+    /// Mutation: CueCardView.drawTranscript (CueCardPanel.swift), drop `sameMeeting,` from the append guard -> RED
+    /// "the first meeting's text is still on the card".
+    func testASecondMeetingNeverShowsTheFirstMeetingsText() async {
+        let daemon = Daemon()
+        daemon.say("m1", ["alpha one", "alpha two"])
+        daemon.say("m2", ["bravo one", "bravo two"])
+        let hub = source(daemon, pause: fastPause)
+        let defaults = suite()
+        CueCardStore.setMode(.transcript, defaults)
+        let h = Harness(defaults, source: hub, recordingID: "m1")
+        h.card.show()
+        defer { h.card.hide() }
+        await until("the first meeting") { h.bodyText.contains("alpha two") }
+        h.recordingID = "m2"
+        h.card.recordingChanged()
+        await until("the second meeting") { h.bodyText.contains("bravo two") }
+        XCTAssertFalse(h.bodyText.contains("alpha"), "the first meeting's text is still on the card")
+        XCTAssertTrue(h.bodyText.contains("bravo one"))
+    }
+
+    /// MAJOR 3 - the app's own recording state beats a window row that is only as fresh as the last list read: after the
+    /// recording stopped, a daemon that stays unreachable ends the poll at the failure budget.
+    /// Mutation: LiveCaptionsSource.isRecording, test the window's row before the card's meeting -> RED.
+    func testTheAppsRecordingStateBeatsAStaleWindowRow() async {
+        let daemon = Daemon()
+        daemon.failing = true
+        let hub = source(daemon, pause: fastPause)
+        let stale = MeetingInfo(id: "m1", status: .recording)
+        hub.setWindow(.init(visible: true, selected: stale, meetings: [stale], recordingID: "m1"))
+        hub.setCard(.init(meeting: "m1", polling: true, recording: false))
+        await until("the give-up") { hub.polling.isEmpty }
+        XCTAssertEqual(daemon.requests.count, LivePolling.drainFailureBudget, "a stale row kept the poll going past the failure budget")
+        hub.setWindow(nil)
+    }
+
+    /// MAJOR 2 + MINOR 6 - the window's preview of a call that just ended comes from the source through the window's own
+    /// observer, and survives the card being hidden before the next list read.
+    /// Mutation: LiveCaptionsSource.prune, keep only `card?.meeting == id || tasks[id] != nil` (drop `kept.contains(id)`)
+    /// -> RED "the card's closing erased the window's preview"; LiveWindowBinding.init, drop `self.publish()` -> RED
+    /// "the window never received the feed".
+    func testTheWindowsPreviewSurvivesTheCardHiding() async {
+        let daemon = Daemon()
+        daemon.add(1...3)
+        daemon.recording = false
+        let hub = source(daemon, pause: fastPause)
+        var shown: [String: LiveFeed] = [:]
+        var ended = 0
+        let binding = LiveWindowBinding(source: hub, show: { shown = $0 }, ended: { ended += 1 })
+        let row = MeetingInfo(id: "m1", status: .transcribing)
+        hub.setWindowView(.init(meetings: [row], selected: "m1", withTranscript: []))
+        hub.setCard(.init(meeting: "m1", polling: true, recording: false))
+        await until("the drain to end") { ended == 1 }
+        XCTAssertEqual(shown["m1"]?.captions.count, 3, "the window never received the feed")
+        hub.setCard(nil)
+        binding.publish()
+        XCTAssertEqual(hub.feeds["m1"]?.captions.count, 3, "the card's closing erased the window's preview")
+        XCTAssertEqual(shown["m1"]?.captions.count, 3, "the window's copy follows the source")
+        hub.setWindowView(.init(meetings: [MeetingInfo(id: "m1", status: .done, transcriptMD: "text")], selected: "m1",
+                                withTranscript: ["m1"]))
+        XCTAssertNil(hub.feeds["m1"], "a meeting with its transcript no longer needs the preview")
+    }
+
+    /// MINOR 4 - the card's header and the Settings picker read and write ONE preference: a change from either shows in
+    /// the other at once.
+    /// Mutation: CueCard.setMode, delete `preference.set(mode)` -> RED.
+    func testTheHeaderAndTheSettingsPickerShareOnePreference() throws {
+        let hub = source(Daemon(), pause: fastPause)
+        let defaults = suite()
+        let h = Harness(defaults, source: hub, recordingID: nil)
+        var seen: [CueCardMode] = []
+        let sink = h.card.preference.$mode.sink { seen.append($0) }
+        defer { sink.cancel() }
+        h.card.show()
+        let view = try XCTUnwrap(h.card.panel).card
+        view.modeControl.selectedSegment = 1
+        (view.modeControl.target as? NSObject)?.perform(view.modeControl.action, with: view.modeControl)
+        XCTAssertEqual(seen, [.notes, .transcript], "the picker hears the header's choice")
+        h.card.setMode(.notes)   // the Settings picker's path
+        XCTAssertEqual(seen, [.notes, .transcript, .notes])
+        XCTAssertEqual(view.modeControl.selectedSegment, 0, "the header hears the picker's choice")
+        XCTAssertEqual(CueCardStore.mode(defaults), .notes, "and the store is behind both")
+    }
+
+    /// MINOR 5 - a redraw of the same meeting (text size) leaves a reader who scrolled up where they were; a different
+    /// meeting, or a reader at the end, goes to the newest line.
+    /// Mutation: CueCardScroll.anchor, return `.bottom` always -> RED (both tests).
+    func testTheScrollAnchorRule() {
+        XCTAssertEqual(CueCardScroll.anchor(meetingChanged: false, wasFollowing: false), .keep)
+        XCTAssertEqual(CueCardScroll.anchor(meetingChanged: false, wasFollowing: true), .bottom)
+        XCTAssertEqual(CueCardScroll.anchor(meetingChanged: true, wasFollowing: false), .bottom)
+    }
+
+    func testChangingTheTextSizeKeepsAReadersPlace() async throws {
+        let daemon = Daemon()
+        daemon.say("m1", (1...300).map { "a line of the call number \($0)" })
+        let hub = source(daemon, pause: fastPause)
+        let defaults = suite()
+        CueCardStore.setMode(.transcript, defaults)
+        let h = Harness(defaults, source: hub, recordingID: "m1")
+        h.card.show()
+        defer { h.card.hide() }
+        await until("the lines") { h.card.transcript().captions.count == 300 }
+        let view = try XCTUnwrap(h.card.panel).card
+        view.layoutSubtreeIfNeeded()
+        view.scrollToBottom()
+        XCTAssertGreaterThan(view.text.frame.height, view.scroll.contentView.bounds.height, "the transcript is longer than the card")
+        view.scroll.contentView.scroll(to: .zero)
+        view.scroll.reflectScrolledClipView(view.scroll.contentView)
+        XCTAssertFalse(view.isAtBottom, "the reader has scrolled up")
+        h.card.changeTextStep(by: 1)
+        XCTAssertFalse(view.isAtBottom, "a text size change sent the reader to the newest line")
+        XCTAssertLessThan(view.scroll.contentView.bounds.origin.y, 5)
     }
 }

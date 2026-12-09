@@ -928,6 +928,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             showCueCard: { [unowned self] in self.cueCard.show() },
             cueCardChanged: { [unowned self] in self.cueCard.refresh() },
             setCueCardMode: { [unowned self] mode in self.cueCard.setMode(mode) },
+            cueCardMode: cueCard.preference,
             liveCaptions: liveCaptions,
             pickVoice: { [unowned self] slot, voice in
                 self.applyVoicePick(key: slot == .russian ? self.speakVoiceRUKey : self.speakVoiceENKey, voice: voice)

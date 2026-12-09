@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 
 /// What the card shows: the notes, or the live transcript of the call.
 public enum CueCardMode: String, CaseIterable, Equatable {
@@ -31,6 +32,46 @@ extension CueCardStore {
     public static func setMode(_ mode: CueCardMode, _ d: UserDefaults) { d.set(mode.rawValue, forKey: modeKey) }
 }
 
+/// The card's mode as ONE observable value, backed by `CueCardStore`: the card's header and the Settings picker both
+/// write through `set` and both read `mode`, so neither shows a stale choice.
+@MainActor
+public final class CueCardModePreference: ObservableObject {
+    @Published public private(set) var mode: CueCardMode
+    private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults) {
+        self.defaults = defaults
+        mode = CueCardStore.mode(defaults)
+    }
+
+    public func set(_ new: CueCardMode) {
+        CueCardStore.setMode(new, defaults)
+        if mode != new { mode = new }
+    }
+
+    /// The stored value is the truth: a change made behind this object's back is picked up.
+    public func reload() {
+        let stored = CueCardStore.mode(defaults)
+        if mode != stored { mode = stored }
+    }
+}
+
+/// How the card's text view is scrolled after the body is drawn again.
+public enum CueCardScroll {
+    public enum Anchor: Equatable {
+        /// Show the newest line.
+        case bottom
+        /// Leave the reader where they are.
+        case keep
+    }
+
+    /// A different meeting starts at its newest line, and so does a reader who was already following the end; a redraw of
+    /// the same meeting (the text size or a name changed) leaves one who scrolled up where they were.
+    public static func anchor(meetingChanged: Bool, wasFollowing: Bool) -> Anchor {
+        meetingChanged || wasFollowing ? .bottom : .keep
+    }
+}
+
 /// The meeting the card follows in Transcript mode: the app's own recording, kept after it ends (its captions stay with
 /// the preview footer) until the card is closed or another recording starts.
 public struct CueCardFollow: Equatable {
@@ -60,6 +101,9 @@ public struct CueCardTranscript: Equatable {
     }
 
     public var kind: Kind
+    /// The meeting the captions belong to: caption numbers restart at 1 in every meeting, so the card tells one meeting's
+    /// text from another's by this, never by the numbers.
+    public var meeting: String?
     public var captions: [LiveCaption]
     /// The feed's notice (behind, unavailable, unreadable) under the lines.
     public var notice: L10nKey?
@@ -68,16 +112,17 @@ public struct CueCardTranscript: Equatable {
 
     /// `feed`: what the source holds for the followed meeting; `followed`: the card follows one; `recording`: the app is
     /// recording it now; `captionsCopy`: the app's last copy of the captions switch, used until the daemon has answered.
-    public static func make(feed: LiveFeed?, followed: Bool, recording: Bool, captionsCopy: Bool?) -> CueCardTranscript {
+    public static func make(feed: LiveFeed?, meeting: String? = nil, followed: Bool, recording: Bool,
+                            captionsCopy: Bool?) -> CueCardTranscript {
         let captions = feed?.captions ?? []
         let notice = feed.flatMap(LiveNotice.key(for:))
         let enabled = feed?.state?.enabled ?? captionsCopy
         if !captions.isEmpty {
-            return CueCardTranscript(kind: .lines, captions: captions, notice: notice, ended: !recording)
+            return CueCardTranscript(kind: .lines, meeting: meeting, captions: captions, notice: notice, ended: !recording)
         }
-        if enabled == false { return CueCardTranscript(kind: .off, captions: [], notice: nil, ended: !recording) }
-        if !followed { return CueCardTranscript(kind: .idle, captions: [], notice: nil, ended: true) }
-        return CueCardTranscript(kind: .waiting, captions: [], notice: notice, ended: !recording)
+        if enabled == false { return CueCardTranscript(kind: .off, meeting: meeting, captions: [], notice: nil, ended: !recording) }
+        if !followed { return CueCardTranscript(kind: .idle, meeting: meeting, captions: [], notice: nil, ended: true) }
+        return CueCardTranscript(kind: .waiting, meeting: meeting, captions: [], notice: notice, ended: !recording)
     }
 
     /// The sentences under the lines: the feed's notice, then the preview footer.

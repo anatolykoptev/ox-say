@@ -151,6 +151,8 @@ public final class CueCard: NSObject {
     private let captions: LiveCaptionsSource?
     private let recordingID: () -> String?
     private var follow = CueCardFollow()
+    /// The mode as one observable value shared with Settings (`CueCardStore` stays the truth behind it).
+    public let preference: CueCardModePreference
     private var captionsObserver: UUID?
     /// How the panel goes on and off the screen. The app orders the real window; a test records the calls instead, so
     /// nothing is drawn on the screen of the person running it.
@@ -183,6 +185,7 @@ public final class CueCard: NSObject {
         self.displayKey = displayKey
         self.captions = captions
         self.recordingID = recordingID
+        self.preference = CueCardModePreference(defaults: defaults)
         super.init()
         captionsObserver = captions?.addObserver { [weak self] _ in self?.captionsChanged() }
     }
@@ -242,7 +245,7 @@ public final class CueCard: NSObject {
 
     /// The mode the card shows: the header's segmented control and the Settings picker both land here.
     public func setMode(_ mode: CueCardMode) {
-        CueCardStore.setMode(mode, defaults)
+        preference.set(mode)
         syncFollow()
         refresh()
         panel?.card.scrollToStart()
@@ -259,12 +262,12 @@ public final class CueCard: NSObject {
         let current = recordingID()
         follow.observe(recordingID: current)
         captions.setCard(follow.meeting.map {
-            .init(meeting: $0, polling: CueCardStore.mode(defaults) == .transcript, recording: $0 == current)
+            .init(meeting: $0, polling: currentMode == .transcript, recording: $0 == current)
         })
     }
 
     private func captionsChanged() {
-        guard isShown, CueCardStore.mode(defaults) == .transcript else { return }
+        guard isShown, currentMode == .transcript else { return }
         refresh()
     }
 
@@ -273,7 +276,7 @@ public final class CueCard: NSObject {
     public func refresh() {
         guard let panel else { return }
         let step = CueCardStore.textStep(defaults)
-        let mode = CueCardStore.mode(defaults)
+        let mode = currentMode
         panel.card.setMode(mode)
         switch mode {
         case .notes:
@@ -289,11 +292,17 @@ public final class CueCard: NSObject {
             reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency))
     }
 
+    /// The stored mode, read through the shared preference so Settings sees what the card shows.
+    private var currentMode: CueCardMode {
+        preference.reload()
+        return preference.mode
+    }
+
     /// The transcript model of the followed meeting, from the shared source.
     func transcript() -> CueCardTranscript {
         let id = follow.meeting
         let current = recordingID()
-        return CueCardTranscript.make(feed: id.flatMap { captions?.feeds[$0] }, followed: id != nil,
+        return CueCardTranscript.make(feed: id.flatMap { captions?.feeds[$0] }, meeting: id, followed: id != nil,
                                       recording: id != nil && id == current, captionsCopy: MeetingSettings.liveCaptionsCopy(defaults))
     }
 

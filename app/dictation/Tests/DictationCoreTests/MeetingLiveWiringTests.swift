@@ -44,7 +44,7 @@ final class MeetingLiveWiringTests: XCTestCase {
     /// One poll asks from the cursor the feed holds, applies the answer to the feed and stores it where the view reads.
     /// Mutation: LiveCaptionsSource.poll, `let cursor = feeds[id]?.cursor ?? 0` -> `0` -> RED (every poll repeats the whole call;
     /// CueCardCaptionsTests runs it for real); the app reads through the one `StudioClient.liveCaptions`; the window shows
-    /// what the source holds: delete `model.data.live[id] = feed` in `liveEvent` -> RED (the view never changes).
+    /// what the source holds through `LiveWindowBinding` (its behaviour is driven in CueCardCaptionsTests, not pinned here).
     func testAPollAsksFromTheCursorAndStoresTheFeed() throws {
         let hub = try source("DictationCore/LiveCaptionsSource.swift")
         let read = try body(hub, of: "private func poll(_ id: String) async -> Bool {")
@@ -57,10 +57,10 @@ final class MeetingLiveWiringTests: XCTestCase {
         XCTAssertTrue(hub.contains("LivePolling.delay(failures:"), "the poll slows down after repeated failures")
         let app = try source("OxSayDictation/AppDelegate.swift")
         XCTAssertTrue(app.contains("try await self.studioClient.liveCaptions(id: id, after: after)"), "the source reads the daemon's /live")
-        let window = try body(try source("OxSayDictation/MainWindowSource.swift"), of: "private func liveEvent(_ event: LiveCaptionsSource.Event) {")
-        XCTAssertTrue(window.contains("model.data.live[id] = feed"))
-        XCTAssertTrue(window.contains("case .ended:"))
-        XCTAssertTrue(window.contains("refresh()"), "a recording that ended moves its row on")
+        let window = try source("OxSayDictation/MainWindowSource.swift")
+        XCTAssertTrue(window.contains("LiveWindowBinding(source: host.liveCaptions,"), "the window listens through the one binding")
+        XCTAssertTrue(window.contains("ended: { [weak self] in self?.refresh() }"), "a recording that ended moves its row on")
+        XCTAssertFalse(window.contains("model.data.live["), "the window never writes a feed itself: it is a copy of the source's")
     }
 
     /// The window and the card are two readers of ONE source: both are handed the same instance.
@@ -89,11 +89,13 @@ final class MeetingLiveWiringTests: XCTestCase {
     }
 
     /// A list read keeps the captions of a meeting that is still waiting for its transcript.
-    /// Mutation: MainWindowSource.refresh, `LiveFeeds.retained(model.data.live, meetings: list)` -> the filter that keeps
+    /// Mutation: LiveCaptionsSource.windowFeeds, `LiveFeeds.retained(feeds, meetings: ...)` -> the filter that keeps
     /// only `.recording` rows -> RED (the preview is gone before it can be shown).
     func testTheListReadKeepsTheCaptionsOfAMeetingWaitingForItsTranscript() throws {
         let text = try source("OxSayDictation/MainWindowSource.swift")
-        XCTAssertTrue(text.contains("model.data.live = LiveFeeds.retained(host.liveCaptions.feeds, meetings: list, selected: model.selectedMeeting,"))
-        XCTAssertTrue(text.contains("host.liveCaptions.windowRetains(Set(model.data.live.keys))"), "the source keeps what the window keeps")
+        XCTAssertTrue(text.contains("host.liveCaptions.setWindowView(.init("), "the source is told what the window shows")
+        XCTAssertTrue(text.contains("meetings: model.data.meetings, selected: model.selectedMeeting,"))
+        XCTAssertTrue(text.contains("                    publishWindowView()"), "a list read publishes the window's view")
+        XCTAssertTrue(try source("DictationCore/LiveCaptionsSource.swift").contains("LiveFeeds.retained(feeds, meetings: v.meetings,"))
     }
 }

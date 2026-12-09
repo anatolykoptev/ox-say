@@ -36,6 +36,20 @@ public final class LiveCaptionsSource {
         }
     }
 
+    /// What the window shows of the meetings, so the source can apply `LiveFeeds.retained` itself: the feeds the window
+    /// keeps, and its view of them (`windowFeeds`), come from here and nowhere else.
+    public struct WindowView {
+        public var meetings: [MeetingInfo]
+        public var selected: String?
+        public var withTranscript: Set<String>
+
+        public init(meetings: [MeetingInfo], selected: String?, withTranscript: Set<String>) {
+            self.meetings = meetings
+            self.selected = selected
+            self.withTranscript = withTranscript
+        }
+    }
+
     public enum Event: Equatable {
         /// The feed of this meeting changed (a caption came, a poll failed, the feed was retried).
         case changed(String)
@@ -53,7 +67,7 @@ public final class LiveCaptionsSource {
     private let pause: (TimeInterval) async -> Void
     private var window: WindowDemand?
     private var card: CardDemand?
-    private var windowKeeps: Set<String> = []
+    private var windowView: WindowView?
     private var tasks: [String: Task<Void, Never>] = [:]
     private var observers: [UUID: (Event) -> Void] = [:]
 
@@ -88,10 +102,17 @@ public final class LiveCaptionsSource {
         prune()
     }
 
-    /// The feeds the window still shows (`LiveFeeds.retained`): the others are dropped, except the card's.
-    public func windowRetains(_ ids: Set<String>) {
-        windowKeeps = ids
+    /// The window read its list or changed its selection: what it keeps of the feeds is decided from this.
+    public func setWindowView(_ view: WindowView?) {
+        windowView = view
         prune()
+    }
+
+    /// The feeds the window shows: the source's feeds under `LiveFeeds.retained`. Empty while the window has told the
+    /// source nothing.
+    public var windowFeeds: [String: LiveFeed] {
+        guard let v = windowView else { return [:] }
+        return LiveFeeds.retained(feeds, meetings: v.meetings, selected: v.selected, withTranscript: v.withTranscript)
     }
 
     /// The meeting the window reads now, if any.
@@ -142,11 +163,12 @@ public final class LiveCaptionsSource {
         tasks[id] = nil
     }
 
-    /// Whether the meeting is still being recorded, as far as the poll can tell: the window's row first, then the card's
-    /// own recording, then what the daemon last said.
+    /// Whether the meeting is still being recorded, as far as the poll can tell: the app's own recording (the card's
+    /// meeting) first, because a list row is only as fresh as the last successful list read; then the window's row, then
+    /// what the daemon last said.
     private func isRecording(_ id: String) -> Bool {
-        if let row = window?.meetings.first(where: { $0.id == id }) { return row.status == .recording }
         if let card, card.meeting == id { return card.recording }
+        if let row = window?.meetings.first(where: { $0.id == id }) { return row.status == .recording }
         return feeds[id]?.state?.recording ?? true
     }
 
@@ -195,8 +217,36 @@ public final class LiveCaptionsSource {
         for observer in observers.values { observer(event) }
     }
 
-    /// Feeds nobody shows any more are dropped; one that is being read is kept.
+    /// Feeds nobody shows any more are dropped: what the window keeps (`windowFeeds`), the card's meeting and any meeting
+    /// being read stay.
     private func prune() {
-        feeds = feeds.filter { id, _ in windowKeeps.contains(id) || card?.meeting == id || tasks[id] != nil }
+        let kept = Set(windowFeeds.keys)
+        feeds = feeds.filter { id, _ in kept.contains(id) || card?.meeting == id || tasks[id] != nil }
     }
+}
+
+/// The window's side of the shared source: whatever the source says (a caption came, a recording ended), the window's
+/// copy of its feeds is replaced by the source's `windowFeeds`. The window owns no feeds of its own. Kept in
+/// DictationCore so the production observer is the thing the tests drive.
+@MainActor
+public final class LiveWindowBinding {
+    private let source: LiveCaptionsSource
+    private let show: ([String: LiveFeed]) -> Void
+    private let ended: () -> Void
+    private var token: UUID?
+
+    /// `show`: puts the feeds where the page reads them; `ended`: a recording is over, the meetings list is read again.
+    public init(source: LiveCaptionsSource, show: @escaping ([String: LiveFeed]) -> Void, ended: @escaping () -> Void) {
+        self.source = source
+        self.show = show
+        self.ended = ended
+        token = source.addObserver { [weak self] event in
+            guard let self else { return }
+            self.publish()
+            if case .ended = event { self.ended() }
+        }
+    }
+
+    /// The window's feeds as the source holds them now.
+    public func publish() { show(source.windowFeeds) }
 }

@@ -62,7 +62,7 @@ final class CueCardView: NSView {
     /// What the body shows now, so an unchanged text is not laid out again.
     private var shown: (text: String, size: CGFloat)?
     /// The transcript on screen: which captions, at which size and under which names, so a new caption is appended.
-    private var shownTranscript: (first: Int, count: Int, last: Int, size: CGFloat, me: String, them: String)?
+    private var shownTranscript: (meeting: String?, first: Int, count: Int, last: Int, size: CGFloat, me: String, them: String)?
 
     private enum Body { case notes, notesEmpty, transcript, quiet }
     private var body = Body.notesEmpty
@@ -220,7 +220,7 @@ final class CueCardView: NSView {
         case .lines:
             body = .transcript
             applyVisibility()
-            drawTranscript(transcript.captions, size: size, me: me, them: them)
+            drawTranscript(transcript.captions, meeting: transcript.meeting, size: size, me: me, them: them)
         case .idle, .off, .waiting:
             body = .quiet
             let line: L10nKey = transcript.kind == .idle ? .cueCardTranscriptIdle : transcript.kind == .off ? .meetingLiveOff : .meetingLiveWaiting
@@ -230,23 +230,35 @@ final class CueCardView: NSView {
         }
     }
 
-    private func drawTranscript(_ captions: [LiveCaption], size: CGFloat, me: String, them: String) {
+    private func drawTranscript(_ captions: [LiveCaption], meeting: String?, size: CGFloat, me: String, them: String) {
         guard let first = captions.first, let last = captions.last else { return }
         if shown != nil { shown = nil }
         let storage = text.textStorage
-        if let held = shownTranscript, held.first == first.seq, held.size == size, held.me == me, held.them == them,
+        let held = shownTranscript
+        // Caption numbers restart at 1 in every meeting: the text on screen is the same text only for the same meeting.
+        let sameMeeting = held?.meeting == meeting
+        if let held, sameMeeting, held.first == first.seq, held.size == size, held.me == me, held.them == them,
            held.count <= captions.count, captions[held.count - 1].seq == held.last {
             guard captions.count > held.count else { return }
             let following = isAtBottom
             storage?.append(CueCardTranscriptText.render(captions[held.count...], previous: captions[held.count - 1].channel,
                                                          startsText: false, size: size, me: me, them: them))
-            shownTranscript = (first.seq, captions.count, last.seq, size, me, them)
-            if following { scrollToBottom() }
+            shownTranscript = (meeting, first.seq, captions.count, last.seq, size, me, them)
+            if CueCardScroll.anchor(meetingChanged: false, wasFollowing: following) == .bottom { scrollToBottom() }
         } else {
+            // A whole redraw: a new meeting starts at its newest line; the same meeting drawn again (the size or a name
+            // changed) leaves a reader who scrolled up where they were.
+            let following = held == nil || isAtBottom
+            let origin = scroll.contentView.bounds.origin
             storage?.setAttributedString(CueCardTranscriptText.render(captions[...], previous: nil, startsText: true,
                                                                       size: size, me: me, them: them))
-            shownTranscript = (first.seq, captions.count, last.seq, size, me, them)
-            scrollToBottom()
+            shownTranscript = (meeting, first.seq, captions.count, last.seq, size, me, them)
+            if CueCardScroll.anchor(meetingChanged: !sameMeeting, wasFollowing: following) == .bottom {
+                scrollToBottom()
+            } else {
+                scroll.contentView.scroll(to: origin)
+                scroll.reflectScrolledClipView(scroll.contentView)
+            }
         }
     }
 
