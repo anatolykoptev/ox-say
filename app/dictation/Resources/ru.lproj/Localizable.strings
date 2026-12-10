@@ -239,9 +239,6 @@
 "hints.need_captions" = "Подсказкам нужны субтитры во время встречи.";
 "hints.settings_off" = "Не удалось прочитать настройку подсказок. Откройте настройки и проверьте её.";
 "hints.unverified" = "Не проверено";
-"hints.button" = "Подсказки";
-"hints.pending" = "Запускаю подсказки…";
-"hints.listening" = "Слушаю звонок. Подсказки появятся здесь.";
 "hints.title" = "Подсказки во время звонка";
 "hints.toggle" = "Показывать подсказки";
 "hints.footer.local" = "Во время записи модель на этом Mac читает субтитры звонка и вашу шпаргалку и подсказывает: ответ на вопрос собеседника, вопрос, который стоит задать, или что записать. Ничего не покидает этот Mac.";
@@ -256,8 +253,12 @@
 "hints.status.turn_on_captions" = "Включить субтитры";
 "hints.status.model_missing" = "Модель заметок ещё не скачана.";
 "hints.status.checking_captions" = "Проверяю субтитры…";
-"hints.status.model_unconfirmed" = "Модель заметок работает на отдельном сервере; OxSay не проверяет, отвечает ли он.";
+"hints.status.model_not_answering" = "Сервер модели заметок не отвечает.";
+"hints.status.model_not_served" = "Сервер модели заметок не отдаёт модель %@.";
+"hints.status.model_key_unreadable" = "Не удаётся прочитать ключ сервера модели заметок.";
+"hints.status.model_unconfirmed" = "Модель заметок работает на отдельном сервере. Не удалось подтвердить, что сервер отвечает.";
 "settings.llm_endpoint.section" = "Модель для других приложений";
+"cuecard.hints" = "Подсказки во время звонка";
 "meeting.audio_deleted" = "Звук удалён по истечении срока хранения. Заметки и расшифровка остались.";
 "meeting.speaker.you" = "Вы";
 "meeting.speaker.time" = "Время речи: %@";
@@ -286,7 +287,6 @@
 "settings.notes_writer.ready" = "Готов";
 "settings.notes_writer.missing" = "Ещё не скачан";
 "settings.notes_writer.download" = "Скачать";
-"settings.notes_writer.footer_external" = "Заметки пишет отдельный сервер моделей на этом Mac. OxSay не скачивает для него модель.";
 "settings.notes_writer.footer" = "Заметки пишет прямо на этом Mac модель, которую нужно скачать один раз.";
 "settings.notes_writer.engine_failed" = "Составитель заметок в прошлый раз не запустился. Он попробует снова при следующем составлении заметок.";
 "settings.notes_writer.download_failed.network" = "Не удалось скачать: нет связи с сервером. Проверьте сеть и скачайте снова.";

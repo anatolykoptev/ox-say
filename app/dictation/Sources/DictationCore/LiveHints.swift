@@ -11,12 +11,6 @@ public struct LiveHintsView: Equatable {
     public var session: String = ""
 
     public static let empty = LiveHintsView(lines: [], quiet: nil, cloud: nil)
-
-    /// The quiet line says hints cannot work until the user acts in Settings: the strip offers the way there.
-    public var blocked: Bool {
-        guard let quiet else { return false }
-        return [.hintsNeedCaptions, .hintsSettingsOff, .hintsFailed].contains(quiet)
-    }
 }
 
 /// The hints preference and the session the app keeps with the daemon. The daemon's worker runs only while somebody
@@ -204,22 +198,11 @@ public final class LiveHints: ObservableObject {
 
     /// What the card draws now.
     public func shown() -> LiveHintsView {
-        guard let id = active else { return .empty }
-        // Hints are wanted for a recording that runs but the daemon has not answered yet: a neutral pending line.
-        guard let feed = source.feeds[id] else { return LiveHintsView(lines: [], quiet: .hintsPending, cloud: nil) }
+        guard let id = active, let feed = source.feeds[id] else { return .empty }
         let lines = Array(feed.hints.suffix(Self.shownMax).reversed())
         let state = feed.hintsState
-        return LiveHintsView(lines: lines, quiet: Self.quiet(state) ?? Self.confirmation(state, failures: feed.failures, empty: lines.isEmpty), cloud: state.flatMap { $0.cloud ? $0.provider : nil },
+        return LiveHintsView(lines: lines, quiet: Self.quiet(state), cloud: state.flatMap { $0.cloud ? $0.provider : nil },
                              session: feed.hintsSession)
-    }
-
-    /// What an empty strip says when the worker has no quiet sentence: «listening» only after a successful reply that
-    /// says the worker is up (idle or thinking) with no failed poll since; pending until the first such reply; nothing
-    /// while the daemon is not answering (a held connection loss must not keep claiming it listens).
-    static func confirmation(_ state: LiveHintsState?, failures: Int, empty: Bool) -> L10nKey? {
-        guard empty, failures == 0 else { return nil }
-        guard let state else { return .hintsPending }
-        return state.status == .idle || state.status == .thinking ? .hintsListening : nil
     }
 
     /// The sentence for a state worth saying: a worker that is held or failed, or that is off with a reason the user can

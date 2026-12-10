@@ -47,16 +47,11 @@ final class CueCardView: NSView {
     private(set) var emptyButton: NSButton!
     /// The transcript's one quiet line (nothing recording, captions off, waiting) and the button that opens Settings.
     private(set) var settingsButton: NSButton!
-    /// The transcript says captions are off. With `stripBlocked` it is the only input to the captions Settings button.
-    private var captionsOff = false
     /// The live hints under the toolbar: the newest lines and the quiet line. Inside the card's body area, so a later
     /// merge of the plate and the card carries it along; hidden (and out of the layout) when there is nothing to say.
     let hintsStrip = CueCardTextView(frame: .zero)
     let hintsScroll = NSScrollView()
     private var hintsHeight: NSLayoutConstraint!
-    /// The strip's quiet line is one only the user can cure (captions off, the setting unreadable, hints failed).
-    private var stripBlocked = false
-    private static let stripButtonHeight: CGFloat = 24
     private var toolbarHeight: NSLayoutConstraint!
     /// The folded plate's peek: the newest hint as one line under the row, the strip's glyph and words.
     let peek = NSTextField(labelWithString: "")
@@ -76,10 +71,7 @@ final class CueCardView: NSView {
     var onLarger: (() -> Void)?
     var onOpenLive: (() -> Void)?
     var onOpenEditor: (() -> Void)?
-    /// The buttons that lead into Settings say which part: the page scrolls to it.
-    var onOpenSettings: ((SettingsAnchor) -> Void)?
-    /// The strip's «Open Settings», shown under a quiet line that only the user can cure.
-    private(set) var stripSettings: NSButton!
+    var onOpenSettings: (() -> Void)?
     var onMode: ((CueCardMode) -> Void)?
     var onHints: (() -> Void)?
 
@@ -119,8 +111,6 @@ final class CueCardView: NSView {
         empty.translatesAutoresizingMaskIntoConstraints = false
         addSubview(empty)
         configureQuietAndFooter()
-        stripSettings = PlateControls.button(L10nKey.cueCardTranscriptOffOpen.text) { [weak self] in self?.onOpenSettings?(.hints) }
-        stripSettings.isHidden = true
 
         hintsStrip.isEditable = false
         hintsStrip.isSelectable = false
@@ -140,8 +130,6 @@ final class CueCardView: NSView {
         hintsScroll.translatesAutoresizingMaskIntoConstraints = false
         hintsScroll.isHidden = true
         addSubview(hintsScroll)
-        // Above the strip in z-order: the button sits inside the scroll view's frame (its bottom inset) and must get the click.
-        addSubview(stripSettings)
         peek.lineBreakMode = .byTruncatingTail
         peek.maximumNumberOfLines = 1
         peek.cell?.usesSingleLineMode = true
@@ -206,8 +194,7 @@ final class CueCardView: NSView {
         spring.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         smaller = PlateControls.iconButton("textformat.size.smaller", L10nKey.cueCardSmaller.text) { [weak self] in self?.onSmaller?() }
         larger = PlateControls.iconButton("textformat.size.larger", L10nKey.cueCardLarger.text) { [weak self] in self?.onLarger?() }
-        hintsToggle = PlateControls.toggleButton(symbolOff: "lightbulb", symbolOn: "lightbulb.fill", title: L10nKey.hintsButton.text,
-                                                 label: L10nKey.hintsTitle.text) { [weak self] in self?.onHints?() }
+        hintsToggle = PlateControls.iconButton("lightbulb", L10nKey.cueCardHints.text) { [weak self] in self?.onHints?() }
         openLive = PlateControls.iconButton("macwindow", L10nKey.badgeOpenLive.text) { [weak self] in self?.onOpenLive?() }
         modeControl = PlateControls.segmented(CueCardMode.allCases.map { ($0.symbol, $0.title.text) }, selected: 0) { [weak self] index in
             self?.onMode?(CueCardMode.allCases[index])
@@ -218,12 +205,10 @@ final class CueCardView: NSView {
         toolbar.spacing = 4
         // 24 pt targets in a 28 pt row leave 2 pt above and below.
         toolbar.edgeInsets = NSEdgeInsets(top: 2, left: 12, bottom: 2, right: 8)
-        for button in [smaller, larger, openLive] as [NSButton] {
+        for button in [hintsToggle, smaller, larger, openLive] as [NSButton] {
             button.widthAnchor.constraint(equalToConstant: 24).isActive = true
             button.heightAnchor.constraint(equalToConstant: 24).isActive = true
         }
-        // The hints button has words: its width is its own, its height the same 24 pt target.
-        hintsToggle.heightAnchor.constraint(equalToConstant: 24).isActive = true
         toolbar.translatesAutoresizingMaskIntoConstraints = false
         addSubview(toolbar)
         return toolbar
@@ -232,7 +217,7 @@ final class CueCardView: NSView {
     private func configureQuietAndFooter() {
         quietLabel.textColor = .secondaryLabelColor
         quietLabel.alignment = .center
-        settingsButton = PlateControls.button(L10nKey.cueCardTranscriptOffOpen.text) { [weak self] in self?.onOpenSettings?(.captions) }
+        settingsButton = PlateControls.button(L10nKey.cueCardTranscriptOffOpen.text) { [weak self] in self?.onOpenSettings?() }
         quiet.orientation = .vertical
         quiet.spacing = 10
         quiet.setViews([quietLabel, settingsButton], in: .center)
@@ -274,9 +259,10 @@ final class CueCardView: NSView {
     /// The hints strip: the newest lines, then the quiet line. Hidden, and out of the layout, when there is nothing to say
     /// or the card is folded. The lightbulb shows whether the preference is on.
     func setHints(_ view: LiveHintsView, size: CGFloat, on: Bool) {
-        PlateControls.render(hintsToggle, on: on, title: L10nKey.hintsButton.text, label: L10nKey.hintsTitle.text)
+        let label = L10nKey.cueCardHints.text
+        hintsToggle.image = NSImage(systemSymbolName: on ? "lightbulb.fill" : "lightbulb", accessibilityDescription: label)
+        hintsToggle.state = on ? .on : .off
         hintsStrip.textStorage?.setAttributedString(on ? Self.renderHints(view, size: size) : NSAttributedString())
-        stripBlocked = on && view.blocked
         applyHintsVisibility()
         needsLayout = true
     }
@@ -315,23 +301,9 @@ final class CueCardView: NSView {
                     with: NSSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin]).height)
                 footerReserve = height + CueCardPlacement.footerInset + CueCardPlacement.footerGap
             }
-            let reserve = stripBlocked ? Self.stripButtonHeight : 0
-            hintsHeight.constant = CueCardPlacement.hintsHeight(content: content + reserve, card: bounds.height, footer: footerReserve)
-            hintsScroll.automaticallyAdjustsContentInsets = false
-            hintsScroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: reserve, right: 0)
+            hintsHeight.constant = CueCardPlacement.hintsHeight(content: content, card: bounds.height, footer: footerReserve)
         }
-        // Below 300 pt the hints button keeps its symbol and drops its word: the button stays, the room is the toolbar's.
-        hintsToggle.imagePosition = bounds.width < 300 ? .imageOnly : .imageLeading
         super.layout()
-        let showStripButton = stripBlocked && !hintsScroll.isHidden
-        stripSettings.isHidden = !showStripButton
-        // The captions Settings button, decided here and nowhere else: only while captions are off, and only when the
-        // strip has no Open Settings of its own (one at a time; the strip's wins).
-        settingsButton.isHidden = !(captionsOff && !showStripButton)
-        if showStripButton {
-            let size = stripSettings.fittingSize
-            stripSettings.frame = NSRect(x: 14, y: hintsScroll.frame.minY + 2, width: size.width, height: Self.stripButtonHeight - 4)
-        }
     }
 
     private func applyHintsVisibility() {
@@ -399,15 +371,13 @@ final class CueCardView: NSView {
         switch transcript.kind {
         case .lines:
             body = .transcript
-            captionsOff = false
             applyVisibility()
             drawTranscript(transcript.captions, meeting: transcript.meeting, size: size, me: me, them: them)
         case .idle, .off, .waiting:
             body = .quiet
             let line: L10nKey = transcript.kind == .idle ? .cueCardTranscriptIdle : transcript.kind == .off ? .meetingLiveOff : .meetingLiveWaiting
             quietLabel.stringValue = line.text
-            captionsOff = transcript.kind == .off
-            needsLayout = true
+            settingsButton.isHidden = transcript.kind != .off
             applyVisibility()
         }
     }

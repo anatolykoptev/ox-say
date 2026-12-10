@@ -16,8 +16,6 @@ final class CueCardHintsTests: XCTestCase {
         var reason: String?
         /// The daemon's hint session; a new one numbers its hints from 1 again and serves its items from the start.
         var session = "h-1"
-        /// The daemon does not answer: every read throws.
-        var failing = false
         private var served = "h-1"
         private(set) var reads: [(id: String, after: Int, hintsAfter: Int?)] = []
         private(set) var puts: [(id: String, notes: String, language: String, demand: String)] = []
@@ -25,7 +23,6 @@ final class CueCardHintsTests: XCTestCase {
 
         func read(_ id: String, _ after: Int, _ hintsAfter: Int?) async throws -> LiveAnswer {
             reads.append((id, after, hintsAfter))
-            if failing { throw URLError(.cannotConnectToHost) }
             var hints: LiveHintsAnswer?
             if let h = hintsAfter {
                 let from = session == served ? h : 0
@@ -159,141 +156,15 @@ final class CueCardHintsTests: XCTestCase {
         r.stop()
     }
 
-    /// Hints off: the strip is hidden and takes no room (the button's off state is the signal).
+    /// Nothing to say: the strip is hidden and takes no room.
     /// Mutation: CueCardView.setHints, never hide the strip -> RED.
-    func testTheStripIsHiddenWhenHintsAreOff() async {
-        let r = Rig(hintsOn: false)
-        r.card.show()
-        await settle()
-        XCTAssertTrue(r.stripHidden)
-        r.stop()
-    }
-
-    /// Hints on, a recording, nothing has arrived: the strip says it is listening, before and after the first poll.
-    /// Mutation: `LiveHints.confirmation`, never return `.hintsListening` -> RED; return it without a reply -> RED.
-    func testListeningLineWhileActiveWithNoHints() async {
+    func testTheStripIsHiddenWhenThereIsNothingToSay() async {
         let r = Rig(hintsOn: true)
         r.card.show()
-        XCTAssertTrue(r.strip.contains(L10nKey.hintsPending.text), "before the daemon has answered: \(r.strip)")
-        XCTAssertFalse(r.strip.contains(L10nKey.hintsListening.text))
         await until("poll") { !r.daemon.reads.isEmpty }
-        await until("confirmed") { r.strip.contains(L10nKey.hintsListening.text) }
-        XCTAssertFalse(r.stripHidden)
-        r.daemon.items = [note(1, "price is 40")]
-        r.poll.release()
-        await until("a hint") { r.strip.contains("price is 40") }
-        XCTAssertFalse(r.strip.contains(L10nKey.hintsListening.text), "a hint replaces the line")
-        r.stop()
-    }
-
-    /// The daemon stops answering: the strip stops claiming it listens, before the first good reply and after an idle one.
-    /// Mutation: `LiveHints.confirmation`, drop the `failures == 0` guard -> RED (both halves).
-    func testListeningIsNotClaimedWhileTheDaemonDoesNotAnswer() async {
-        // Before the first good poll.
-        let a = Rig(hintsOn: true)
-        a.daemon.failing = true
-        a.card.show()
-        await until("a failed poll") { (a.source.feeds["m1"]?.failures ?? 0) > 0 }
-        XCTAssertFalse(a.strip.contains(L10nKey.hintsListening.text), a.strip)
-        XCTAssertFalse(a.strip.contains(L10nKey.hintsPending.text), "no line at all while the daemon does not answer")
-        a.stop()
-        // After an idle reply: the connection is lost; then it comes back.
-        let r = Rig(hintsOn: true)
-        r.card.show()
-        await until("confirmed") { r.strip.contains(L10nKey.hintsListening.text) }
-        r.daemon.failing = true
-        r.poll.release()
-        await until("the line goes") { !r.strip.contains(L10nKey.hintsListening.text) }
-        r.daemon.failing = false
-        r.poll.release()
-        await until("listening again") { r.strip.contains(L10nKey.hintsListening.text) }
-        r.stop()
-    }
-
-    /// No recording behind the card: nothing is listening, so the strip says nothing.
-    /// Mutation: `LiveHints.shown`, return the listening line without an active demand -> RED.
-    func testNoListeningLineWithoutARecording() async {
-        let r = Rig(hintsOn: true)
-        r.recording = nil
-        r.card.show()
-        await settle()
-        XCTAssertEqual(r.hints.shown(), .empty)
         XCTAssertTrue(r.stripHidden)
         r.stop()
     }
-
-    /// The card's Settings buttons open the page at the part each is about.
-    /// Mutation: `CueCardView.init`, add `stripSettings` before `hintsScroll` -> RED (the hit); `layout`, drop
-    /// `settingsButton.isHidden = showStripButton` -> RED. Also: `CueCard.openEditor` anchor `.cueCard` -> `.hints` -> RED; the transcript button's `.captions` or the
-    /// strip button's `.hints` changed -> RED.
-    func testCardButtonsOpenSettingsAtTheirAnchor() async {
-        let r = Rig(hintsOn: true)
-        var anchors: [SettingsAnchor?] = []
-        r.card.onOpenSettings = { anchors.append($0) }
-        r.card.show()
-        let view = r.card.panel!.card
-        PlateCardRig.fire(view.settingsButton)
-        XCTAssertEqual(anchors, [.captions], "the transcript's «captions are off» button")
-        // A quiet line only the user can cure: the strip offers the way, under it.
-        r.daemon.status = .off
-        r.daemon.reason = "captions_off"
-        r.poll.release()
-        await until("the blocked line") { r.strip.contains(L10nKey.hintsNeedCaptions.text) }
-        view.layoutSubtreeIfNeeded()
-        XCTAssertFalse(view.stripSettings.isHidden, "the strip's Settings button")
-        XCTAssertTrue(view.settingsButton.isHidden, "one Open Settings at a time: the strip's wins")
-        // A real click reaches the button, not the strip's scroll view under it.
-        let centre = view.convert(NSPoint(x: view.stripSettings.frame.midX, y: view.stripSettings.frame.midY), to: view.superview)
-        XCTAssertTrue(view.superview?.hitTest(centre) === view.stripSettings, "the hit lands on \(String(describing: view.superview?.hitTest(centre)))")
-        PlateCardRig.fire(view.stripSettings)
-        XCTAssertEqual(anchors.last, .hints)
-        // The listening line is not a blocked one: no button.
-        r.daemon.status = .idle
-        r.daemon.reason = nil
-        r.poll.release()
-        await until("the blocked line is gone") { !r.strip.contains(L10nKey.hintsNeedCaptions.text) }
-        view.showTranscript(CueCardTranscript(kind: .off, meeting: nil, captions: [], notice: nil, ended: false),
-                            size: 13, me: "Me", them: "Them", canShrink: true, canGrow: true)
-        view.layoutSubtreeIfNeeded()
-        XCTAssertTrue(view.stripSettings.isHidden)
-        XCTAssertFalse(view.settingsButton.isHidden, "captions off and the strip has no action: the transcript's action shows")
-        // The empty card hides and opens the cue card section.
-        CueCardStore.setText("", r.defaults)
-        r.card.refresh()
-        PlateCardRig.fire(view.emptyButton)
-        XCTAssertEqual(anchors.last, .cueCard)
-        r.stop()
-    }
-
-    /// The captions Settings button is visible only when captions are off AND the strip has no action of its own.
-    /// Mutation: `CueCardView.layout`, `settingsButton.isHidden = showStripButton` (the old rule) -> RED (idle/waiting);
-    /// drop the `!showStripButton` term -> RED (off with a blocked strip).
-    func testCaptionsSettingsButtonNeedsCaptionsOffAndAFreeStrip() async {
-        let r = Rig(hintsOn: true)
-        r.card.show()
-        let view = r.card.panel!.card
-        func show(_ kind: CueCardTranscript.Kind) {
-            view.showTranscript(CueCardTranscript(kind: kind, meeting: nil, captions: [], notice: nil, ended: false),
-                                size: 13, me: "Me", them: "Them", canShrink: true, canGrow: true)
-            view.layoutSubtreeIfNeeded()
-        }
-        for kind in [CueCardTranscript.Kind.idle, .waiting] {
-            show(kind)
-            XCTAssertTrue(view.settingsButton.isHidden, "\(kind): captions are not off, so no captions button")
-        }
-        show(.off)
-        XCTAssertFalse(view.settingsButton.isHidden, "captions off, strip free")
-        r.daemon.status = .off
-        r.daemon.reason = "captions_off"
-        r.poll.release()
-        await until("the blocked line") { r.strip.contains(L10nKey.hintsNeedCaptions.text) }
-        show(.off)
-        XCTAssertFalse(view.stripSettings.isHidden)
-        XCTAssertTrue(view.settingsButton.isHidden, "captions off but the strip's action wins")
-        r.stop()
-    }
-
-    /// The strip lives in Transcript mode too, not only in Notes.
 
     /// The strip lives in Transcript mode too, not only in Notes.
     /// Mutation: CueCard.captionsChanged, restore the `currentMode == .transcript` guard -> RED (Notes mode).

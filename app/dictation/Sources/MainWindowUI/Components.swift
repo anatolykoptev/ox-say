@@ -129,14 +129,3 @@ struct NoticeBar: View {
         .background(tint.opacity(0.12))
     }
 }
-
-extension View {
-    /// A section footer as the grouped form draws the others: leading, callout size, secondary colour. Explicit for a
-    /// footer under rows whose trailing content (a status line) otherwise pulls it to the right at body size.
-    func sectionFooterStyle() -> some View {
-        font(.callout)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}

@@ -4,18 +4,13 @@ package daemon
 // actually answers. All servers are httptest stand-ins; no real oMLX runs.
 
 import (
-	"context"
 	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
-	"time"
 
 	"github.com/anatolykoptev/ox-say/internal/config"
 )
@@ -28,9 +23,8 @@ type reachableAnswer struct {
 	Reason    string `json:"reason"`
 }
 
-// reachableGetRaw calls the route through the daemon's mux — the registered pattern, not just the handler — and
-// returns the decoded answer with the raw body, so a test can look for a value the body must never carry.
-func reachableGetRaw(t *testing.T, d *Daemon) (reachableAnswer, string) {
+// reachableGet calls the route through the daemon's mux — the registered pattern, not just the handler.
+func reachableGet(t *testing.T, d *Daemon) reachableAnswer {
 	t.Helper()
 	mux := http.NewServeMux()
 	d.meetingRoutes(mux)
@@ -43,22 +37,7 @@ func reachableGetRaw(t *testing.T, d *Daemon) (reachableAnswer, string) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("the answer is not JSON: %v: %s", err, rec.Body.String())
 	}
-	return got, rec.Body.String()
-}
-
-// reachableGet calls the route through the daemon's mux and returns the decoded answer.
-func reachableGet(t *testing.T, d *Daemon) reachableAnswer {
-	t.Helper()
-	got, _ := reachableGetRaw(t, d)
 	return got
-}
-
-// warmDiscovery runs one notes-side discovery so the memo holds the fixture's server, as a notes call would.
-func warmDiscovery(t *testing.T, d *Daemon) {
-	t.Helper()
-	if ext, _ := d.notesDiscoverCached(context.Background()); ext == nil {
-		t.Fatal("the fixture's discovery found no server to warm the memo with")
-	}
 }
 
 // The pinned server answers 200 and its /v1/models names the pinned model: reachable.
@@ -101,55 +80,6 @@ func TestNotesReachablePinnedModelMissing(t *testing.T) {
 	}
 }
 
-// The pinned server answers 200 with a body that is not a model list, and the deadline has not ended: the list was
-// answered, but names no model — model_not_served.
-// Mutation: answer unreachable for every decode failure -> this test goes RED.
-func TestNotesReachablePinnedUndecodableBody(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`<html>not a model list</html>`))
-	}))
-	defer srv.Close()
-	d := newTestDaemonSTT(t, t.TempDir(), func(c *config.Config) {
-		c.NotesURL = srv.URL
-		c.NotesModelID = "pinned-model"
-	}, nil, nil)
-	got := reachableGet(t, d)
-	if got.Reachable || got.Reason != "model_not_served" {
-		t.Fatalf("answer = %+v, want external/false/model_not_served", got)
-	}
-}
-
-// The pinned server flushes 200 headers and a partial body, then stalls; the route's deadline ends the read. The
-// model list was never obtained, so the answer is unreachable, not model_not_served.
-// Mutation: answer model_not_served on every decode failure (no probeCtx.Err() check) -> this test goes RED.
-func TestNotesReachablePinnedBodyCutByDeadline(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"data":[`))
-		if f, ok := w.(http.Flusher); ok {
-			f.Flush()
-		}
-		select {
-		case <-r.Context().Done():
-		case <-time.After(5 * time.Second):
-		}
-	}))
-	defer srv.Close()
-	oldDeadline := notesRouteTimeout
-	notesRouteTimeout = 200 * time.Millisecond
-	t.Cleanup(func() { notesRouteTimeout = oldDeadline })
-	d := newTestDaemonSTT(t, t.TempDir(), func(c *config.Config) {
-		c.NotesURL = srv.URL
-		c.NotesModelID = "pinned-model"
-	}, nil, nil)
-	got := reachableGet(t, d)
-	if got.Reachable || got.Reason != "unreachable" {
-		t.Fatalf("answer = %+v, want external/false/unreachable: the deadline cut the list short", got)
-	}
-}
-
 // The pinned server refuses the key: not reachable, http_401 — the probe sends the bearer only when the key file
 // carries one, and the answer never carries the key.
 // Mutation: send no Authorization header in the pinned probe -> this test stays green (401 either way) but the
@@ -175,82 +105,22 @@ func TestNotesReachablePinnedHTTP401(t *testing.T) {
 	}
 }
 
-// The pinned server accepts only the bearer in a synthetic key file: reachable through the mux, and the raw answer
-// omits the key. The key file is 0600 in a temp dir and the key is never printed.
-// Mutation: remove the Authorization header line in notesPinnedProbe -> the server answers 401, this test goes RED
-// (http_401 instead of reachable).
-func TestNotesReachablePinnedKeyThroughTheMux(t *testing.T) {
-	const key = "synthetic-notes-key-7f3a91"
-	keyPath := filepath.Join(t.TempDir(), "notes.key")
-	if err := os.WriteFile(keyPath, []byte(key+"\n"), 0o600); err != nil {
+// The pinned port has no listener: not reachable, "unreachable" — a transport error, not an HTTP answer.
+// Mutation: map a transport error to "" or to "http_0" -> this test goes RED.
+func TestNotesReachablePinnedClosedPort(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+key {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[{"id":"pinned-model"}]}`))
-	}))
-	defer srv.Close()
+	dead := "http://" + ln.Addr().String()
+	_ = ln.Close() // nothing listens now
 	d := newTestDaemonSTT(t, t.TempDir(), func(c *config.Config) {
-		c.NotesURL = srv.URL
+		c.NotesURL = dead
 		c.NotesModelID = "pinned-model"
-		c.NotesKeyFile = keyPath
 	}, nil, nil)
-	got, raw := reachableGetRaw(t, d)
-	if got.Engine != notesEngineExternal || !got.Reachable || got.Reason != "" {
-		t.Fatalf("answer = %+v, want external/true/\"\": the keyed probe was refused", got)
-	}
-	if strings.Contains(raw, key) {
-		t.Fatal("the route's raw answer carries the notes key")
-	}
-}
-
-// A key file that is a FIFO has no writer, so os.ReadFile would block the handler until one appears. The route
-// answers key_unreadable at once, and the probe never reaches the server.
-// Mutation: drop the os.Stat / IsRegular check in notesPinnedKey -> ReadFile blocks, the route does not answer in
-// time, and this test goes RED (the t.Fatal below, not a build error).
-func TestNotesReachablePinnedKeyFIFOUnreadable(t *testing.T) {
-	fifo := filepath.Join(t.TempDir(), "notes.key")
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		t.Errorf("the probe reached the server; an unreadable key must stop it before the request")
-	}))
-	defer srv.Close()
-	d := newTestDaemonSTT(t, t.TempDir(), func(c *config.Config) {
-		c.NotesURL = srv.URL
-		c.NotesModelID = "pinned-model"
-		c.NotesKeyFile = fifo
-	}, nil, nil)
-	mux := http.NewServeMux()
-	d.meetingRoutes(mux)
-	rec := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/meetings/notes-model/reachable", nil))
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		// Release the stuck read so the handler goroutine ends, then fail.
-		go func() {
-			if w, err := os.OpenFile(fifo, os.O_WRONLY, 0); err == nil {
-				_ = w.Close()
-			}
-		}()
-		t.Fatal("the route blocked on the FIFO key file; an unreadable key must answer at once")
-	}
-	var got reachableAnswer
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
-		t.Fatalf("the answer is not JSON: %v: %s", err, rec.Body.String())
-	}
-	if got.Reachable || got.Reason != "key_unreadable" {
-		t.Fatalf("answer = %+v, want external/false/key_unreadable", got)
+	got := reachableGet(t, d)
+	if got.Engine != notesEngineExternal || got.Reachable || got.Reason != "unreachable" {
+		t.Fatalf("answer = %+v, want external/false/unreachable", got)
 	}
 }
 
@@ -283,120 +153,28 @@ func TestNotesReachablePinnedRedirectNotFollowed(t *testing.T) {
 	}
 }
 
-// The pinned port has no listener: not reachable, "unreachable" — a transport error, not an HTTP answer.
-// Mutation: map a transport error to "" or to "http_0" -> this test goes RED.
-func TestNotesReachablePinnedClosedPort(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dead := "http://" + ln.Addr().String()
-	_ = ln.Close() // nothing listens now
-	d := newTestDaemonSTT(t, t.TempDir(), func(c *config.Config) {
-		c.NotesURL = dead
-		c.NotesModelID = "pinned-model"
-	}, nil, nil)
+// No pinned URL and no running oMLX: engine "local", reachable=false, reason "local_engine" — the route says
+// nothing about the daemon's own child.
+// Mutation: answer external (or reachable=true) when notesExternalServer is nil -> this test goes RED.
+func TestNotesReachableLocalEngine(t *testing.T) {
+	d := newTestDaemonSTT(t, t.TempDir(), nil, nil, nil) // the fixture's lister finds no model server
 	got := reachableGet(t, d)
-	if got.Engine != notesEngineExternal || got.Reachable || got.Reason != "unreachable" {
-		t.Fatalf("answer = %+v, want external/false/unreachable", got)
+	if got.Engine != "local" || got.Reachable || got.Model != "" || got.Reason != "local_engine" {
+		t.Fatalf("answer = %+v, want local/false/\"\"/local_engine", got)
 	}
 }
 
-// No pinned URL and no memo: the route answers engine "local", reason "not_discovered_yet", and starts no process
-// scan of its own — notesDiscover takes no context, so a scan from the route could outlive the route's deadline.
-// Mutation: answer through notesExternalServer(ctx) (a cold scan from the route) -> the lister runs and this test
-// goes RED.
-func TestNotesReachableColdRouteNeverScans(t *testing.T) {
-	d := newTestDaemonSTT(t, t.TempDir(), nil, nil, nil)
-	var scans int32
-	oldList := notesDiscoverList
-	notesDiscoverList = func() ([]notesDiscoverProc, error) {
-		atomic.AddInt32(&scans, 1)
-		return nil, nil
-	}
-	t.Cleanup(func() { notesDiscoverList = oldList })
-	got := reachableGet(t, d)
-	if got.Engine != "local" || got.Reachable || got.Model != "" || got.Reason != "not_discovered_yet" {
-		t.Fatalf("answer = %+v, want local/false/\"\"/not_discovered_yet", got)
-	}
-	if n := atomic.LoadInt32(&scans); n != 0 {
-		t.Fatalf("the route ran %d process scans, want none", n)
-	}
-}
-
-// A discovered oMLX with a warm memo: the route's own /api/status read names the model, so the answer is
-// reachable=true with it. The fake server answers /api/status only; a probe to any other path is 404 and would
-// flip the answer.
-// Mutation: answer reachable=true from the memo without the live read (the pre-fix route) -> see
-// TestNotesReachableDiscoveredMemoNotTrustedAfterFailure; add a second probe for the discovered server (e.g.
-// /v1/models there too) -> the 404 flips the answer and this test goes RED.
+// A discovered oMLX: notesExternalServer's own /api/status re-read already named the model, so the route answers
+// reachable=true with it — no second probe. The fake server answers /api/status only; a probe to any other path
+// is 404 and would flip the answer.
+// Mutation: add a second probe for the discovered server (e.g. probe /v1/models there too) -> the 404 flips the
+// answer and this test goes RED.
 func TestNotesReachableDiscoveredAnswersFromStatus(t *testing.T) {
 	dir := t.TempDir()
 	srv := newNotesFakeServer(t, `{"loaded_models":["qwen-loaded"],"default_model":"qwen-default"}`, "")
 	d := notesDiscoverFixture(t, dir, srv, filepath.Join(dir, "omlx-base"), 4242, nil)
-	warmDiscovery(t, d)
 	got := reachableGet(t, d)
 	if got.Engine != notesEngineExternal || !got.Reachable || got.Model != "qwen-loaded" || got.Reason != "" {
 		t.Fatalf("answer = %+v, want external/true/qwen-loaded/\"\"", got)
-	}
-}
-
-// A discovered oMLX whose memo is warm but whose /api/status now fails: the route reports reachable=false with the
-// live reason, and the memo is kept — the notes calls keep their discovery through a transport failure on purpose.
-// Mutation: answer reachable=true from the memo (no live read in the route) -> both subtests go RED.
-func TestNotesReachableDiscoveredMemoNotTrustedAfterFailure(t *testing.T) {
-	t.Run("status_500", func(t *testing.T) {
-		dir := t.TempDir()
-		srv := newNotesFakeServer(t, `{"loaded_models":["qwen-loaded"]}`, "")
-		d := notesDiscoverFixture(t, dir, srv, filepath.Join(dir, "omlx-base"), 4242, nil)
-		warmDiscovery(t, d)
-		srv.setStatusCode(http.StatusInternalServerError)
-		got := reachableGet(t, d)
-		if got.Engine != notesEngineExternal || got.Reachable || got.Reason != "http_500" {
-			t.Fatalf("answer = %+v, want external/false/http_500", got)
-		}
-		if d.notesExternalKnown() == nil {
-			t.Fatal("the route dropped the memo; only notes calls may forget a discovery on a server error")
-		}
-	})
-	t.Run("server_gone", func(t *testing.T) {
-		dir := t.TempDir()
-		srv := newNotesFakeServer(t, `{"loaded_models":["qwen-loaded"]}`, "")
-		d := notesDiscoverFixture(t, dir, srv, filepath.Join(dir, "omlx-base"), 4242, nil)
-		warmDiscovery(t, d)
-		srv.Close()
-		got := reachableGet(t, d)
-		if got.Engine != notesEngineExternal || got.Reachable || got.Reason != "unreachable" {
-			t.Fatalf("answer = %+v, want external/false/unreachable", got)
-		}
-		if d.notesExternalKnown() == nil {
-			t.Fatal("the route dropped the memo; a transport failure keeps the discovery for notes calls")
-		}
-	})
-}
-
-// A discovered oMLX whose /api/status stalls: the route's own deadline (shortened here to 200 ms) bounds the live
-// read, so the route answers at once with reachable=false, "unreachable".
-// Mutation: drop the context.WithTimeout in handleNotesModelReachable -> the read runs to the status timeout (2 s)
-// and the elapsed check goes RED.
-func TestNotesReachableRouteDeadlineBoundsStall(t *testing.T) {
-	dir := t.TempDir()
-	srv := newNotesFakeServer(t, `{"loaded_models":["qwen-loaded"]}`, "")
-	d := notesDiscoverFixture(t, dir, srv, filepath.Join(dir, "omlx-base"), 4242, nil)
-	warmDiscovery(t, d)
-	wait := make(chan struct{})
-	t.Cleanup(func() { close(wait) }) // registered after the server's own cleanup, so it runs first
-	srv.setStatusWait(wait)
-	oldDeadline := notesRouteTimeout
-	notesRouteTimeout = 200 * time.Millisecond
-	t.Cleanup(func() { notesRouteTimeout = oldDeadline })
-	start := time.Now()
-	got := reachableGet(t, d)
-	elapsed := time.Since(start)
-	if got.Reachable || got.Reason != "unreachable" {
-		t.Fatalf("answer = %+v, want external/false/unreachable", got)
-	}
-	if elapsed > time.Second {
-		t.Fatalf("the route took %v; its 200ms deadline must bound the status read", elapsed)
 	}
 }

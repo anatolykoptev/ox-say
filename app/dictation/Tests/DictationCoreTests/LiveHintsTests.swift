@@ -517,19 +517,6 @@ final class LiveHintsTests: XCTestCase {
         stop(r)
     }
 
-    /// The empty strip's line: pending until a reply, listening only after a good idle/thinking reply with no failed poll.
-    /// Mutation: `confirmation` returns listening for a nil state -> RED; drop the `failures == 0` guard -> RED.
-    func testConfirmationPendingListeningOrNothing() {
-        let idle = LiveHintsState(status: .idle), thinking = LiveHintsState(status: .thinking)
-        XCTAssertEqual(LiveHints.confirmation(nil, failures: 0, empty: true), .hintsPending)
-        XCTAssertEqual(LiveHints.confirmation(idle, failures: 0, empty: true), .hintsListening)
-        XCTAssertEqual(LiveHints.confirmation(thinking, failures: 0, empty: true), .hintsListening)
-        XCTAssertNil(LiveHints.confirmation(nil, failures: 1, empty: true), "daemon not answering: no claim")
-        XCTAssertNil(LiveHints.confirmation(idle, failures: 2, empty: true))
-        XCTAssertNil(LiveHints.confirmation(idle, failures: 0, empty: false), "hints on screen: no line")
-        XCTAssertNil(LiveHints.confirmation(LiveHintsState(status: .held), failures: 0, empty: true))
-    }
-
     /// What the card renders: the newest three, newest first, the quiet line for a held worker, the provider for a cloud one.
     /// Mutation: LiveHints.shown, `suffix(shownMax)` -> `prefix(shownMax)` -> RED.
     func testTheViewShowsTheNewestThreeAndTheQuietLine() async {

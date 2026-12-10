@@ -124,7 +124,7 @@ struct SettingsPage: View {
             }
         } label: {
             Text(L10nKey.settingsNotesWriter.text)
-            Text(s.wrappedValue.notesWriterFooter.text)
+            Text(L10nKey.settingsNotesWriterFooter.text)
         }
     }
 
@@ -144,7 +144,7 @@ struct SettingsPage: View {
         } header: {
             Text(L10nKey.hintsTitle.text)
         } footer: {
-            Text(L10nKey.hintsFooterLocal.text).sectionFooterStyle()
+            Text(L10nKey.hintsFooterLocal.text)
         }
         .id(SettingsAnchor.hints)
     }
@@ -156,8 +156,8 @@ struct SettingsPage: View {
                     ProgressView(value: Double(percent), total: 100).frame(width: 110)
                     Text("\(percent)%").monospacedDigit().foregroundStyle(.secondary)
                 }
-            } else if let message = readiness.message {
-                Label(message.text, systemImage: readiness.symbol ?? "circle")
+            } else if let message = readiness.messageText {
+                Label(message, systemImage: readiness.symbol ?? "circle")
                     .labelStyle(.titleAndIcon).foregroundStyle(readiness.tone.color).multilineTextAlignment(.trailing)
             }
             if let action = readiness.action {

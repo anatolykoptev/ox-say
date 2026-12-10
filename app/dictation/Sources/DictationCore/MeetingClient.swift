@@ -102,6 +102,15 @@ extension StudioClient {
         return settings
     }
 
+    /// GET /v1/meetings/notes-model/reachable: whether the external notes model server answers. An older daemon without
+    /// the route (404) proves nothing, so it is `unknown`; any other failure throws and the caller keeps what it had.
+    public func notesModelReachability() async throws -> NotesReachability {
+        let (data, status) = try await perform(get("v1/meetings/notes-model/reachable", timeout: Self.quickTimeout))
+        if status == 404 { return .unknown }
+        guard (200..<300).contains(status) else { throw Self.refusal(status: status, body: data) }
+        return NotesReachability.decode(data)
+    }
+
     /// PUT /v1/meetings/settings: how long the daemon keeps audio (0 = forever).
     public func setMeetingRetention(days: Int) async throws {
         let body = try JSONSerialization.data(withJSONObject: ["retention_days": days])

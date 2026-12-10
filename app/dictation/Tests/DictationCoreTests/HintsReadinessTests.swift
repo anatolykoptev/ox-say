@@ -140,7 +140,7 @@ final class HintsReadinessTests: XCTestCase {
         let all: [HintsReadiness] = [.off, .needsMeetings, .captionsUnknown, .needsCaptions, .modelMissing,
                                      .modelDownloading(percent: 1), .modelDownloadFailed(.settingsNotesWriterDownloadNetwork),
                                      .modelUnavailable(.settingsNotesWriterDownloadOther), .checkingCaptions, .modelEngineFailed,
-                                     .modelUnconfirmed, .ready]
+                                     .modelUnconfirmed, .modelNotAnswering, .modelNotServed(model: "m"), .modelKeyUnreadable, .ready]
         for state in all where state != .modelDownloading(percent: 1) {
             let key = state.message
             XCTAssertNotNil(key, "\(state)")
@@ -302,8 +302,7 @@ final class HintsReadinessTests: XCTestCase {
     func testTheNotesRowFollowsTheStatusOfThePass() throws {
         let source = try windowSource()
         XCTAssertTrue(source.contains("await status.value\n                // The settings read may have finished before /status: the writer row follows the status of this pass.\n                applyNotesStatus(host.daemonStatus()?.notes)"))
-        XCTAssertTrue(source.contains("applyNotesStatus(notes)"), "the settings read applies it too")
-        XCTAssertTrue(source.contains("model.data.meetingSettings.notesExternal = notes?.engine == \"external\""))
+        XCTAssertTrue(source.contains("applyNotesStatus(notes, reach: keptReach)"), "the settings read applies it too, keeping the answer")
     }
 
     /// The daemon names an external model server in /status; the app reads it. Mutation: NotesStatus.decode drops `engine` -> RED.

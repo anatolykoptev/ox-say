@@ -244,9 +244,6 @@
 "hints.need_captions" = "Hints need live captions during a meeting.";
 "hints.settings_off" = "OxSay could not read the hints setting. Open Settings and check it.";
 "hints.unverified" = "Unverified";
-"hints.button" = "Hints";
-"hints.pending" = "Starting hints…";
-"hints.listening" = "Listening. Hints will appear here.";
 "hints.title" = "Hints during a call";
 "hints.toggle" = "Show hints";
 "hints.footer.local" = "While you record, a model on this Mac reads the call's captions and your cue card, and suggests an answer to the other side's question, a question to ask, or something to note. Nothing leaves this Mac.";
@@ -261,8 +258,12 @@
 "hints.status.turn_on_captions" = "Turn on captions";
 "hints.status.model_missing" = "The notes model is not downloaded yet.";
 "hints.status.checking_captions" = "Checking captions…";
-"hints.status.model_unconfirmed" = "The notes model runs on a separate server; OxSay does not check that it answers.";
+"hints.status.model_not_answering" = "The notes model server is not answering.";
+"hints.status.model_not_served" = "The notes model server does not serve model %@.";
+"hints.status.model_key_unreadable" = "Can't read the notes model server's key.";
+"hints.status.model_unconfirmed" = "The notes model runs on a separate server. Server reachability could not be confirmed.";
 "settings.llm_endpoint.section" = "Model for other apps";
+"cuecard.hints" = "Live hints";
 "meeting.audio_deleted" = "The audio was deleted after the keep period. The notes and the transcript are still here.";
 "meeting.speaker.you" = "You";
 "meeting.speaker.time" = "Speaking time: %@";
@@ -292,7 +293,6 @@
 "settings.notes_writer.ready" = "Ready";
 "settings.notes_writer.missing" = "Not downloaded yet";
 "settings.notes_writer.download" = "Download";
-"settings.notes_writer.footer_external" = "Notes are written by a separate model server on this Mac. OxSay downloads no model for it.";
 "settings.notes_writer.footer" = "Notes are written on this Mac by a model that is downloaded once.";
 "settings.notes_writer.engine_failed" = "The notes writer did not start last time. It will try again at the next notes run.";
 "settings.notes_writer.download_failed.network" = "The download failed: no connection to the server. Check your network and download again.";

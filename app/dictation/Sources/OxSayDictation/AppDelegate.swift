@@ -382,7 +382,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         buildMenu()
-        cueCard.onOpenSettings = { [weak self] anchor in self?.mainWindow.show(MainRoute(section: .settings, settingsAnchor: anchor)) }
+        cueCard.onOpenEditor = { [weak self] in self?.mainWindow.show(MainRoute(section: .settings)) }
+        cueCard.onOpenSettings = { [weak self] in self?.mainWindow.show(MainRoute(section: .settings)) }
         registerShortcut(shortcutPlan())
         registerSpeakShortcut(speakShortcutPlan())
         registerCueCardKey()
