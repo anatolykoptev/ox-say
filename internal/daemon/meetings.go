@@ -691,6 +691,7 @@ func readNotesKeyFile(cfg *config.Config) (string, error) {
 // meetings waiting on a missing STT model alone until the model lands.
 func (d *Daemon) initMeetings() {
 	d.live = newLiveManager(d)
+	d.hints = newHintManager(d)
 	d.Meet = meeting.NewRunner(meeting.Deps{
 		Store:    &meeting.Store{Root: filepath.Join(d.Cfg.Home, "meetings"), Log: d.log},
 		RosterMu: &d.rosterMu,
@@ -797,6 +798,7 @@ func (d *Daemon) StartMeetings() {
 // StopMeetings stops the runner. A job in flight is cancelled and stays
 // resumable: its meeting keeps its status and the next start picks it up.
 func (d *Daemon) StopMeetings() {
+	d.hints.stopAll()
 	d.live.stopAll()
 	if d.meetCancel == nil {
 		return

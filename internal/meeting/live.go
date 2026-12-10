@@ -266,7 +266,9 @@ type LiveDeps struct {
 	Decode func(ctx context.Context, wav []byte) (string, error)
 	// Correct is the user's glossary applied to a caption's text; nil: none.
 	Correct func(string) string
-	Log     *slog.Logger
+	// OnCaption is called with one segment right after it has been appended successfully; nil: none.
+	OnCaption func(LiveSegment)
+	Log       *slog.Logger
 	// Tick is how often the worker looks at the files when there is nothing to do; 0 means a second.
 	Tick time.Duration
 }
@@ -458,10 +460,14 @@ func (w *LiveWorker) decode(ctx context.Context, c liveCand) time.Duration {
 		text = w.d.Correct(text)
 	}
 	if text = strings.TrimSpace(text); text != "" {
-		if _, err := w.log.Append(c.ch.code, float64(c.span.From)/SampleRate, float64(c.span.To)/SampleRate, text); err != nil {
+		seg, err := w.log.Append(c.ch.code, float64(c.span.From)/SampleRate, float64(c.span.To)/SampleRate, text)
+		if err != nil {
 			w.d.Log.Warn("meeting: live captions cannot write", slog.Any("error", err))
 			w.setState(func(s *LiveState) { s.Problem = "disk" })
 			return w.back()
+		}
+		if w.d.OnCaption != nil {
+			w.d.OnCaption(seg)
 		}
 	}
 	c.ch.off = c.consumed
