@@ -52,6 +52,7 @@ final class CueCardView: NSView {
     let hintsStrip = CueCardTextView(frame: .zero)
     let hintsScroll = NSScrollView()
     private var hintsHeight: NSLayoutConstraint!
+    private var toolbarHeight: NSLayoutConstraint!
     let scroll = NSScrollView()
     let text = CueCardTextView(frame: .zero)
     let empty = NSStackView()
@@ -128,6 +129,9 @@ final class CueCardView: NSView {
         hintsScroll.isHidden = true
         addSubview(hintsScroll)
         hintsHeight = hintsScroll.heightAnchor.constraint(equalToConstant: 0)
+        // The toolbar takes room only with the body: a folded surface is the row alone, and the layout must not hold the
+        // window taller than that (a layout pass snaps a window to the content's constraints).
+        toolbarHeight = header.heightAnchor.constraint(equalToConstant: 0)
         scrollTopToToolbar = scroll.topAnchor.constraint(equalTo: header.bottomAnchor)
         scrollTopToStrip = scroll.topAnchor.constraint(equalTo: hintsScroll.bottomAnchor, constant: CueCardPlacement.stripGap)
         scrollBottomToCard = scroll.bottomAnchor.constraint(equalTo: bottomAnchor)
@@ -139,7 +143,7 @@ final class CueCardView: NSView {
             header.topAnchor.constraint(equalTo: rowView.bottomAnchor),
             header.leadingAnchor.constraint(equalTo: leadingAnchor),
             header.trailingAnchor.constraint(equalTo: trailingAnchor),
-            header.heightAnchor.constraint(equalToConstant: CueCardPlacement.toolbarHeight),
+            toolbarHeight,
             hintsScroll.topAnchor.constraint(equalTo: header.bottomAnchor),
             hintsScroll.leadingAnchor.constraint(equalTo: leadingAnchor),
             hintsScroll.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -421,6 +425,7 @@ final class CueCardView: NSView {
 
     func setBodyVisible(_ visible: Bool) {
         bodyVisible = visible
+        toolbarHeight.constant = visible ? CueCardPlacement.toolbarHeight : 0
         applyVisibility()
     }
 

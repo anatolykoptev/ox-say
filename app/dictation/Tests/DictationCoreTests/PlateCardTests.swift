@@ -214,6 +214,26 @@ final class PlateCardTests: XCTestCase {
         XCTAssertEqual(r.card.presentation, .plate)
     }
 
+    /// A layout pass snaps a window to its content's constraints: the folded surface stays as tall as its row, the card
+    /// is as tall as it was placed, and folding returns to the row.
+    /// Mutation: `CueCardView.setBodyVisible`, the toolbar's height always `toolbarHeight` -> RED.
+    func testALaidOutPlateStaysTheHeightOfItsRow() {
+        let r = rig()
+        r.plate.showRecording(auto: false, elapsed: 0)
+        r.panel.layoutIfNeeded()
+        XCTAssertEqual(r.panel.frame.height, r.plate.rowSize.height, "plate")
+        PlateCardRig.fire(r.plate.shrinkButton!)
+        r.panel.layoutIfNeeded()
+        XCTAssertEqual(r.panel.frame.height, r.plate.rowSize.height, "mini")
+        r.card.toggle()
+        let card = r.panel.frame.height
+        r.panel.layoutIfNeeded()
+        XCTAssertEqual(r.panel.frame.height, card, "card")
+        r.card.toggle()
+        r.panel.layoutIfNeeded()
+        XCTAssertEqual(r.panel.frame.height, r.plate.rowSize.height, "folded again")
+    }
+
     // MARK: window rules
 
     /// The one window honours «Hide overlays from screen sharing»: at build, after a flip with the card unfolded, and
