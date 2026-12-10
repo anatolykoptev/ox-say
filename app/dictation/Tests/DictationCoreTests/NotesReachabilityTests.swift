@@ -234,7 +234,7 @@ final class NotesReachabilityTests: XCTestCase {
     }
 
     /// A timer that was replaced or stopped exits before it probes or re-arms anything.
-    /// Mutation: delete the timer's generation guard before `probe()` -> RED; `stopRecheck`, drop the bump -> RED.
+    /// Mutation: delete the timer's generation guard before `probe()` -> RED; `stopRecheck`, drop the `cancel()` -> RED.
     @MainActor func testASupersededTimerExitsQuietly() async {
         let b = Box()
         b.status = notes("external")

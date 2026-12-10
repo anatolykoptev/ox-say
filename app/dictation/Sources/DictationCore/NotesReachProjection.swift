@@ -86,7 +86,6 @@ public final class NotesReachProjection {
     public func stopRecheck() {
         timer?.cancel()
         timer = nil
-        timerGeneration += 1
     }
 
     /// When the open page asks again: only while Settings is on screen and the engine is external.
