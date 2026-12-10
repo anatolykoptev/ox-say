@@ -48,6 +48,18 @@ const (
 	notesHowConfig      = "config"
 	notesHowDiscovered  = "discovered"
 	notesEngineExternal = "external"
+	// notesEngineLocal is the reachability route's answer for a Mac with no external notes server: the app keeps
+	// using /status for the local child; this route says nothing about it.
+	notesEngineLocal = "local"
+	// notesReachableTimeout bounds the pinned server's /v1/models probe.
+	notesReachableTimeout = 2 * time.Second
+	// The pinned probe's refusal reasons, in the words the app shows.
+	notesReachableUnreachable    = "unreachable"
+	notesReachableModelNotServed = "model_not_served"
+	notesReachableKeyUnreadable  = "key_unreadable"
+	// notesReachableNotDiscovered is the route's answer when its memo holds no discovery. The route never starts a
+	// process scan (notesDiscover takes no context), so a cold memo reads as "not yet", not as "no server".
+	notesReachableNotDiscovered = "not_discovered_yet"
 )
 
 // notesDiscoverProc is one candidate the process lister found: a process of this uid whose executable path names
@@ -77,6 +89,9 @@ var (
 	notesDiscoverReadSettings = notesDiscoverSettingsFile
 	// notesDiscoverStatusTimeout bounds the /api/status read of one discovery pass. A var so a test can shorten it.
 	notesDiscoverStatusTimeout = 2 * time.Second
+	// notesRouteTimeout bounds the whole reachability route: the pinned probe and the live status read both run
+	// inside it. A var so a test can shorten it.
+	notesRouteTimeout = 3 * time.Second
 )
 
 // notesExternal is a notes model server that is already running: a notes call goes to it and no child is spawned
@@ -131,6 +146,115 @@ func (d *Daemon) notesExternalServer(ctx context.Context) *notesExternal {
 		return ext
 	}
 	return d.notesRefreshDiscovered(ext)
+}
+
+// notesReachable is the answer of GET /v1/meetings/notes-model/reachable: whether the notes model server the
+// daemon would use actually answers. The key never rides in it.
+type notesReachable struct {
+	Engine    string `json:"engine"` // external | local
+	Reachable bool   `json:"reachable"`
+	Model     string `json:"model"`
+	Reason    string `json:"reason"` // "" when reachable; else a fixed token (see notesReachable* and http_<code>)
+}
+
+// notesModelReachable answers whether the notes model server answers, from live reads made inside ctx. The pinned
+// OX_SAY_NOTES_URL gets one /v1/models probe through notesExternalHTTP (redirects are answers, never followed). A
+// discovered oMLX gets one /api/status read here and is reachable only when that read succeeds: the discovery memo
+// supplies its port and key, never proof of life, because notes calls keep the memo through transport failures on
+// purpose. The route never starts a process scan, so a Mac whose memo is cold or expired answers engine "local",
+// reason "not_discovered_yet"; the next notes call or scan fills the memo.
+func (d *Daemon) notesModelReachable(ctx context.Context) notesReachable {
+	if ext := d.notesPinnedExternal(); ext != nil {
+		reachable, reason := notesPinnedProbe(ctx, ext)
+		return notesReachable{Engine: notesEngineExternal, Reachable: reachable, Model: ext.Model, Reason: reason}
+	}
+	ext := d.notesExternalKnown()
+	if ext == nil {
+		return notesReachable{Engine: notesEngineLocal, Reason: notesReachableNotDiscovered}
+	}
+	model, reason := notesDiscoveredProbe(ctx, ext)
+	if reason != "" {
+		return notesReachable{Engine: notesEngineExternal, Reachable: false, Model: ext.Model, Reason: reason}
+	}
+	return notesReachable{Engine: notesEngineExternal, Reachable: true, Model: model}
+}
+
+// notesDiscoveredProbe is the live read of a memoised oMLX: its /api/status, on the memo's port with the memo's key,
+// bounded by ctx. It returns the model the server names now, or a fixed reason: "key_unreadable"; "unreachable" for
+// a transport error, a timeout or an undecodable answer; "http_<code>" for a status other than 200;
+// "model_not_served" when the answer names no model. The key never leaves this function.
+func notesDiscoveredProbe(ctx context.Context, ext *notesExternal) (string, string) {
+	key, err := ext.Key()
+	if err != nil {
+		return "", notesReachableKeyUnreadable
+	}
+	model, err := notesLoadedModelCtx(ctx, ext.Port, key)
+	if err == nil {
+		return model, ""
+	}
+	var statusErr *notesStatusHTTPError
+	switch {
+	case errors.As(err, &statusErr):
+		return "", "http_" + strconv.Itoa(statusErr.code)
+	case errors.Is(err, errNotesStatusNoModel):
+		return "", notesReachableModelNotServed
+	default:
+		return "", notesReachableUnreachable
+	}
+}
+
+// notesPinnedProbe is the pinned server's one /v1/models GET: reachable only on HTTP 200 whose "data" list names
+// ext.Model. The reason is a fixed token — "unreachable" for a transport error or timeout, "http_<code>" for any
+// other status, "model_not_served" when the answer names no such model, "key_unreadable" when the key file cannot
+// be read — and never the key or any value derived from it.
+func notesPinnedProbe(ctx context.Context, ext *notesExternal) (bool, string) {
+	key, err := ext.Key()
+	if err != nil {
+		return false, notesReachableKeyUnreadable
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, notesReachableTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, ext.Base+"/v1/models", nil)
+	if err != nil {
+		return false, notesReachableUnreachable
+	}
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := notesExternalHTTP.Do(req)
+	if err != nil {
+		return false, notesReachableUnreachable
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return false, "http_" + strconv.Itoa(resp.StatusCode)
+	}
+	var models struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&models); err != nil {
+		if probeCtx.Err() != nil { // the deadline cut the body short: the model list was never obtained
+			return false, notesReachableUnreachable
+		}
+		return false, notesReachableModelNotServed
+	}
+	for _, m := range models.Data {
+		if m.ID == ext.Model {
+			return true, ""
+		}
+	}
+	return false, notesReachableModelNotServed
+}
+
+// handleNotesModelReachable answers GET /v1/meetings/notes-model/reachable for the app's Settings: one live probe of
+// the external server under a route deadline, never a process scan and never a start of the daemon's own child, and
+// the key never leaves the daemon.
+func (d *Daemon) handleNotesModelReachable(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), notesRouteTimeout)
+	defer cancel()
+	writeJSON(w, http.StatusOK, d.notesModelReachable(ctx))
 }
 
 // notesExternalKnown is the external server /status may report without any I/O: the pinned one, or the discovery
@@ -490,7 +614,12 @@ func notesDiscoverSettingsFile(base string) (notesDiscoverSettings, error) {
 // user's model; with nothing loaded, default_model. The error classifies why no answer was usable: transport,
 // HTTP status, undecodable body or a status naming no model at all.
 func notesLoadedModel(port int, apiKey string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), notesDiscoverStatusTimeout)
+	return notesLoadedModelCtx(context.Background(), port, apiKey)
+}
+
+// notesLoadedModelCtx is notesLoadedModel bounded by ctx as well as by notesDiscoverStatusTimeout.
+func notesLoadedModelCtx(ctx context.Context, port int, apiKey string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, notesDiscoverStatusTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/api/status", port), nil)
 	if err != nil {
@@ -621,6 +750,14 @@ func notesPinnedKey(path string) func() (string, error) {
 		return func() (string, error) { return "", nil }
 	}
 	return func() (string, error) {
+		// A FIFO or device would block ReadFile until a writer appears: only a regular file is read.
+		info, err := os.Stat(path)
+		if err != nil {
+			return "", fmt.Errorf("the notes key file %s could not be read: %w", path, err)
+		}
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("the notes key file %s is not a regular file", path)
+		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			return "", fmt.Errorf("the notes key file %s could not be read: %w", path, err)
