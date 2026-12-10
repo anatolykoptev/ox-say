@@ -114,8 +114,23 @@ final class NotesReachabilityTests: XCTestCase {
         var status: NotesStatus?
         var answer: Result<NotesReachability, Error> = .success(.reachable)
         var asked = 0
-        lazy var projection = NotesReachProjection(get: { self.values }, set: { self.values = $0 }, notes: { self.status },
-                                                   ask: { self.asked += 1; return try self.answer.get() })
+        /// When set, `ask` parks until `release` and answers what the test says (deterministic overlap).
+        var holdAsks = false
+        var heldAsks: [CheckedContinuation<Result<NotesReachability, Error>, Never>] = []
+        /// When set, the timer's sleep parks until `wake`.
+        var heldSleeps: [CheckedContinuation<Void, Never>] = []
+        var delay: TimeInterval? = 30
+        lazy var projection = NotesReachProjection(
+            get: { self.values }, set: { self.values = $0 }, notes: { self.status },
+            ask: {
+                self.asked += 1
+                if self.holdAsks { return try await withCheckedContinuation { self.heldAsks.append($0) }.get() }
+                return try self.answer.get()
+            },
+            recheckDelay: { self.delay },
+            sleep: { _ in await withCheckedContinuation { self.heldSleeps.append($0) } })
+
+        func settle(until done: () -> Bool) async { for _ in 0..<200 where !done() { await Task.yield() } }
     }
 
     /// The probe's answer reaches the Settings values.
@@ -171,6 +186,78 @@ final class NotesReachabilityTests: XCTestCase {
         XCTAssertEqual(b.asked, asked, "no probe for a local engine")
     }
 
+    /// An older probe that finishes after a newer one (or after a pass began) never overwrites it.
+    /// Mutation: `probe`, delete the `guard mine == generation` -> RED (old success restores green over the newer failure);
+    /// `beginPass`, drop `generation += 1` -> RED (the pass's clear is overwritten).
+    @MainActor func testAnOlderProbeCannotOverwriteANewerOne() async {
+        let b = Box()
+        b.status = notes("external")
+        b.holdAsks = true
+        b.projection.apply(b.status)
+        let old = Task { @MainActor in await b.projection.probe() }
+        await b.settle { b.heldAsks.count == 1 }
+        let newer = Task { @MainActor in await b.projection.probe() }
+        await b.settle { b.heldAsks.count == 2 }
+        b.heldAsks[1].resume(returning: .failure(URLError(.cannotConnectToHost)))
+        await newer.value
+        XCTAssertEqual(b.values.notesReach, .unknown)
+        b.heldAsks[0].resume(returning: .success(.reachable))
+        await old.value
+        XCTAssertEqual(b.values.notesReach, .unknown, "the older success is superseded")
+        XCTAssertEqual(HintsReadiness.resolve(on: true, b.values), .modelUnconfirmed)
+        // A pass that begins while a probe is in flight clears for good.
+        b.heldAsks = []
+        let inFlight = Task { @MainActor in await b.projection.probe() }
+        await b.settle { b.heldAsks.count == 1 }
+        b.projection.beginPass()
+        b.heldAsks[0].resume(returning: .success(.reachable))
+        await inFlight.value
+        XCTAssertEqual(b.values.notesReach, .unknown, "a probe begun before the pass cannot restore green")
+    }
+
+    /// The timer's tick is the same probe, and it re-arms.
+    /// Mutation: delete the timer's `await self.probe()` -> RED; the re-arm after it -> RED.
+    @MainActor func testTheRecheckTimerProbesAndRearms() async {
+        let b = Box()
+        b.status = notes("external")
+        b.projection.apply(b.status)
+        b.projection.armRecheck()
+        await b.settle { b.heldSleeps.count == 1 }
+        XCTAssertEqual(b.asked, 0, "nothing is asked before the tick")
+        b.heldSleeps.removeFirst().resume()
+        await b.settle { b.values.notesReach == .reachable }
+        XCTAssertEqual(b.asked, 1, "the tick probed")
+        XCTAssertEqual(b.values.notesReach, .reachable)
+        await b.settle { b.heldSleeps.count == 1 }
+        XCTAssertEqual(b.heldSleeps.count, 1, "and armed the next tick")
+        b.projection.stopRecheck()
+    }
+
+    /// A timer that was replaced or stopped exits before it probes or re-arms anything.
+    /// Mutation: delete the timer's generation guard before `probe()` -> RED; `stopRecheck`, drop the bump -> RED.
+    @MainActor func testASupersededTimerExitsQuietly() async {
+        let b = Box()
+        b.status = notes("external")
+        b.projection.apply(b.status)
+        b.projection.armRecheck()
+        await b.settle { b.heldSleeps.count == 1 }
+        b.projection.armRecheck()
+        await b.settle { b.heldSleeps.count == 2 }
+        b.heldSleeps.removeFirst().resume()
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(b.asked, 0, "the replaced timer does not probe")
+        XCTAssertEqual(b.heldSleeps.count, 1, "and did not arm another")
+        b.projection.stopRecheck()
+        b.heldSleeps.removeFirst().resume()
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(b.asked, 0, "a stopped timer does not probe either")
+        XCTAssertTrue(b.heldSleeps.isEmpty)
+        b.delay = nil
+        b.projection.armRecheck()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertTrue(b.heldSleeps.isEmpty, "no delay, no timer")
+    }
+
     /// The page asks again only while it is on screen with an external engine.
     /// Mutation: drop any of the three conditions -> RED.
     func testRecheckOnlyWhileSettingsShowsAnExternalServer() {
@@ -193,16 +280,16 @@ final class NotesReachabilityTests: XCTestCase {
         return MeetingWiringTests.stripComments(try String(contentsOf: root.appendingPathComponent("Sources/OxSayDictation/MainWindowSource.swift"), encoding: .utf8))
     }
 
-    /// The window calls the projection at the right moments (what the projection does is tested above).
-    /// Mutations: drop `beginPass()` from the pass, `notesReach.probe()` after the status, the `keptReach` carry-over, or
-    /// the timer's arm in `schedulePolling` / its cancel when the window hides -> RED.
+    /// The window calls the projection at the right moments (what the projection does is tested above, the timer included).
+    /// Mutations: drop `beginPass()` from the pass, `notesReach.probe()` after the status, the `keptReach` carry-over, the
+    /// re-arm in `schedulePolling` or the stop when the window hides -> RED.
     func testTheWindowDrivesTheProjection() throws {
         let source = try windowSource()
         XCTAssertTrue(source.contains("repeat {\n                notesReach.beginPass()"))
         XCTAssertTrue(source.contains("applyNotesStatus(host.daemonStatus()?.notes)\n                await notesReach.probe()"))
         XCTAssertTrue(source.contains("let keptReach = model.data.meetingSettings.notesReach"))
-        XCTAssertTrue(source.contains("pollTask = nil\n        scheduleReachRecheck()"))
-        XCTAssertTrue(source.contains("visible = false\n        reachTask?.cancel()"))
+        XCTAssertTrue(source.contains("pollTask = nil\n        scheduleReachRecheck()"), "every pass and section change re-arms")
+        XCTAssertTrue(source.contains("visible = false\n        notesReach.stopRecheck()"), "hiding stops it")
         XCTAssertEqual(source.components(separatedBy: "meetingSettings.notesReach = ").count - 1, 0, "only the projection writes notesReach")
     }
 }

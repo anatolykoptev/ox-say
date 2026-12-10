@@ -76,11 +76,13 @@ final class MainWindowSource {
     private let host: MainWindowHost
     private let service: MeetingWindowService
     private var visible = false
-    private var reachTask: Task<Void, Never>?
     /// The one writer of the notes engine's Settings row (see `NotesReachProjection`).
     private lazy var notesReach = NotesReachProjection(
         get: { [unowned self] in self.model.data.meetingSettings }, set: { [unowned self] in self.model.data.meetingSettings = $0 },
-        notes: { [unowned self] in self.host.daemonStatus()?.notes }, ask: { [unowned self] in try await self.host.client.notesModelReachability() })
+        notes: { [unowned self] in self.host.daemonStatus()?.notes }, ask: { [unowned self] in try await self.host.client.notesModelReachability() },
+        recheckDelay: { [unowned self] in
+            NotesReachProjection.recheckDelay(visible: self.visible, section: self.model.section, notes: self.host.daemonStatus()?.notes)
+        })
     private var pollTask: Task<Void, Never>?
     private var clockTimer: Timer?
     /// The code vocabulary switches: one save at a time, the latest choice last, the page shows the daemon's answer.
@@ -300,8 +302,7 @@ final class MainWindowSource {
 
     private func stopClocks() {
         visible = false
-        reachTask?.cancel()
-        reachTask = nil
+        notesReach.stopRecheck()
         stopLive()
         pollTask?.cancel()
         pollTask = nil
@@ -626,19 +627,9 @@ final class MainWindowSource {
     /// The notes model's row of Settings: one projection writes the writer state, the external flag and the server's answer.
     private func applyNotesStatus(_ notes: NotesStatus?, reach: NotesReachability? = nil) { notesReach.apply(notes, reach: reach) }
 
-    /// While Settings is on screen and the notes run on an external server, ask it again on a timer: green must not
-    /// outlive the server. Re-armed by every pass and section change (`schedulePolling`); stopped when the window hides.
-    private func scheduleReachRecheck() {
-        reachTask?.cancel()
-        reachTask = nil
-        guard let delay = NotesReachProjection.recheckDelay(visible: visible, section: model.section, notes: host.daemonStatus()?.notes) else { return }
-        reachTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard !Task.isCancelled, let self else { return }
-            await self.notesReach.probe()
-            self.scheduleReachRecheck()
-        }
-    }
+    /// While Settings is on screen and the notes run on an external server, the projection asks it again on a timer: green
+    /// must not outlive the server. Re-armed by every pass and section change (`schedulePolling`); stopped when the window hides.
+    private func scheduleReachRecheck() { notesReach.armRecheck() }
 
     /// Whether «Описать словами» can be used, from the daemon's last /status.
     private func updateDesignAvailability() {
