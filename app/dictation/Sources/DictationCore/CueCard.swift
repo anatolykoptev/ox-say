@@ -495,9 +495,9 @@ public final class CueCard: NSObject {
     /// The window server's truth about the surface, asked every few seconds while a row is up (the user changes Space
     /// after it was shown, which is when #517 hid it): a surface that should be up and is not is logged at fault and
     /// escalated by `PlateWatch`: configured and ordered front again; if it is still not there, the owner tells the user
-    /// another way (a notification shows over a full-screen Space). Not while the user has hidden it.
+    /// another way (a notification shows over a full-screen Space). Not while the panel is off the screen (the user hid it).
     private func verifyOnScreen() {
-        guard plate.mode != nil, panelUp, presentation != .hidden, let panel,
+        guard plate.mode != nil, panelUp, let panel,
               Date().timeIntervalSince(lastVerified) >= verifyEvery else { return }
         lastVerified = Date()
         let state = probe(panel)

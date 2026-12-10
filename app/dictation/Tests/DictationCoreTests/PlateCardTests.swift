@@ -133,7 +133,7 @@ final class PlateCardTests: XCTestCase {
     }
 
     /// While the user has hidden the surface nothing is probed: a miss would order it back and tell the user.
-    /// Mutation: `CueCard.verifyOnScreen`, drop `presentation != .hidden` -> RED.
+    /// Mutation: `CueCard.verifyOnScreen`, drop the `panelUp` guard -> RED.
     func testNothingIsProbedWhileTheUserHasHiddenTheSurface() {
         let r = rig(probe: { _ in (false, 0, true) })
         var told = 0
