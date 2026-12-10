@@ -73,14 +73,17 @@ public final class LiveHints: ObservableObject {
         self.language = language
         self.recordingID = recordingID
         self.pause = pause
-        enabled = defaults.bool(forKey: Self.defaultsKey)
+        enabled = Self.preference(defaults)
         token = source.addObserver { [weak self] event in
             if case .changed(let id) = event { self?.feedChanged(id) }
         }
     }
 
-    /// Hints are off until the user turns them on: they send the call's text to the notes model.
-    public var isOn: Bool { defaults.bool(forKey: Self.defaultsKey) }
+    /// Hints are on until the user turns them off (owner 12-10): the notes model that reads the call's text runs on this
+    /// Mac only, nothing leaves it. The one place the default is decided.
+    public static func preference(_ defaults: UserDefaults) -> Bool { (defaults.object(forKey: defaultsKey) as? Bool) ?? true }
+
+    public var isOn: Bool { Self.preference(defaults) }
 
     public func setOn(_ on: Bool) {
         defaults.set(on, forKey: Self.defaultsKey)

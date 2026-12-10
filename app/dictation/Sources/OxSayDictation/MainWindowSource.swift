@@ -31,10 +31,6 @@ struct MainWindowHost {
     var showCueCard: () -> Void
     /// The editor wrote the cue-card text or moved its background: a card that is up shows it in place.
     var cueCardChanged: () -> Void
-    /// The Settings picker chose what the card shows (its notes or the live transcript): the card follows at once.
-    var setCueCardMode: (CueCardMode) -> Void
-    /// What the card shows, as the one observable value the card's header and the Settings picker share.
-    var cueCardMode: CueCardModePreference
     /// The live hints: the preference the Settings switch and the card's lightbulb share.
     var liveHints: LiveHints
     /// The one source of live captions the window and the cue card share.
@@ -92,8 +88,6 @@ final class MainWindowSource {
     /// and which feeds are kept live there, shared with the cue card; the window states what it wants and shows what
     /// the source holds (`model.data.live` is only a copy of `windowFeeds`).
     private var liveBinding: LiveWindowBinding?
-    /// The card's mode, followed so the Settings picker never shows a stale choice.
-    private var cueModeSink: AnyCancellable?
     private var hintsSink: AnyCancellable?
     /// Saves of the live-captions switch: one at a time, newest intent last.
     private lazy var liveSaves = LiveCaptionsSaveQueue(
@@ -201,7 +195,6 @@ final class MainWindowSource {
                                             self.model.data.live = feeds
                                         },
                                         ended: { [weak self] in self?.refresh() })
-        cueModeSink = host.cueCardMode.$mode.sink { [weak self] in self?.model.data.cueCardMode = $0 }
         hintsSink = host.liveHints.$enabled.sink { [weak self] in self?.model.data.hintsOn = $0 }
         audio.onChange = { [weak self] values in self?.model.data.playback = values }
         audio.onFailure = { [weak self] in self?.model.data.notice = L10nKey.playFailed.text }
@@ -268,6 +261,7 @@ final class MainWindowSource {
         let route = route.resolved(visible: MainWindowSpec.sections(advanced: model.advanced))
         model.section = route.section
         model.selectedMeeting = route.selection(current: model.selectedMeeting)
+        if let anchor = route.settingsAnchor { model.settingsAnchor = anchor }
         if let id = route.speakID { speakSource.showProject(id) }
     }
 
@@ -482,7 +476,6 @@ final class MainWindowSource {
             self.host.cueCardChanged()
         }
         a.showCueCard = { [weak self] in self?.host.showCueCard() }
-        a.setCueCardMode = { [weak self] mode in self?.host.setCueCardMode(mode) }
         a.setHintsOn = { [weak self] on in self?.host.liveHints.setOn(on) }
         a.setCueCardBackground = { [weak self] value in
             guard let self else { return }
@@ -524,6 +517,8 @@ final class MainWindowSource {
                 await reloadSettingsAsync()
                 refreshSelectedDetail()
                 await status.value
+                // The settings read may have finished before /status: the writer row follows the status of this pass.
+                applyNotesStatus(host.daemonStatus()?.notes)
                 updateDesignAvailability()
                 speakSource.statusRead()
                 cleanSource.statusRead()
@@ -614,9 +609,15 @@ final class MainWindowSource {
         model.data.cueCardText = CueCardStore.text(d)
         model.data.cueCardKeyTitle = host.cueCardKeyTitle()
         model.data.cueCardBackground = CueCardStore.background(d)
-        model.data.cueCardMode = CueCardStore.mode(d)
         model.data.hintsOn = host.liveHints.isOn
         updateDesignAvailability()
+    }
+
+    /// The notes model's row of Settings from a daemon status: the writer state, and whether the notes run on a server that
+    /// was only configured or discovered (`engine == "external"`), whose reachability /status does not check.
+    private func applyNotesStatus(_ notes: NotesStatus?) {
+        model.data.meetingSettings.notesWriter = NotesWriterState.of(notes)
+        model.data.meetingSettings.notesExternal = notes?.engine == "external"
     }
 
     /// Whether «Описать словами» can be used, from the daemon's last /status.
@@ -659,6 +660,7 @@ final class MainWindowSource {
             liveCaptionsDefault: daemon?.liveCaptionsDefault, llmEndpoint: endpoint, notesWriter: NotesWriterState.of(notes),
             fullName: NSFullUserName())
         model.data.meetingSettings = stale ? MeetingSettingsModel.keepingPendingEdit(loaded, current: model.data.meetingSettings) : loaded
+        applyNotesStatus(notes)
         if shown.on, model.data.meetingSettings.llmEndpoint.on {
             model.data.meetingSettings.llmEndpoint.key = shown.key
             model.data.meetingSettings.llmEndpoint.keyUnavailable = shown.keyUnavailable
@@ -954,6 +956,8 @@ final class MainWindowSource {
         // Switching meetings off ends the audio at once, whatever the save then says.
         if case .enabled(false) = change { stopPlayback() }
         if case .liveCaptions(let on) = change {
+            // Until the daemon has taken the value, the hints status says so instead of "ready" on a value it may refuse.
+            model.captionsSaving = true
             liveSaves.submit(on)
             return
         }
@@ -980,12 +984,15 @@ final class MainWindowSource {
     /// The last save of the switch ended: the page shows what the daemon took last; a refused one is said, and the page reads
     /// the stored value again.
     private func liveSaveFinished(_ outcome: LiveCaptionsSaveQueue.Outcome) {
+        model.captionsSaving = false
         switch outcome {
         case .saved(let on):
             model.data.meetingSettings.liveCaptions = on
             model.data.meetingSettings.liveCaptionsVerified = true
         case .failed(let sentence):
             model.data.notice = sentence
+            // The optimistic value is not a fact any more: unverified until the read below says what the daemon holds.
+            model.data.meetingSettings.liveCaptionsVerified = false
             Task { @MainActor in await reloadSettingsAsync() }
         }
     }
@@ -1002,6 +1009,7 @@ final class MainWindowSource {
             dictation: DictationValues(keyTitle: nil, mode: DictationSettings.mode(host.defaults),
                                        sound: DictationSettings.sound(host.defaults), pillShown: DictationSettings.showPill(host.defaults), recent: []),
             voices: VoicesValues(voices: [], russianVoice: nil, englishVoice: nil),
-            about: AboutValues(version: AboutPanel.appVersion, engineRunning: false, startAtLogin: false))
+            about: AboutValues(version: AboutPanel.appVersion, engineRunning: false, startAtLogin: false),
+            hintsOn: host.liveHints.isOn)
     }
 }

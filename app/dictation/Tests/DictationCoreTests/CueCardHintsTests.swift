@@ -74,7 +74,7 @@ final class CueCardHintsTests: XCTestCase {
                               delete: { try await daemon.delete($0) }, notes: { [defaults] in CueCardStore.text(defaults) },
                               language: { "en" }, recordingID: { [box] in box.id },
                               pause: { await notesPause.sleep($0) })
-            if hintsOn { hints.setOn(true) }
+            hints.setOn(hintsOn)
             card = CueCard(defaults: defaults, present: { _ in }, dismiss: { _ in }, displayKey: { _ in "test-display" },
                            captions: source, recordingID: { [box] in box.id }, hints: hints)
         }

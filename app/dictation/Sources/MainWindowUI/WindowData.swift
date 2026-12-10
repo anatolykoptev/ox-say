@@ -171,8 +171,7 @@ public struct MainWindowData: Equatable {
     public var cueCardKeyTitle: String?
     /// «Фон шпаргалки»: how strongly the card's material is drawn, 0.4–1.
     public var cueCardBackground: Double
-    public var cueCardMode: CueCardMode
-    /// «Подсказки во время звонка» (Settings, cue-card section): the live-hints preference, off until turned on.
+    /// «Подсказки во время звонка» (Settings, cue-card section): the live-hints preference, on until turned off (the app sets it from `LiveHints`, the one source).
     public var hintsOn: Bool
 
     public init(meetings: [MeetingInfo], meetingsLoad: MeetingsLoad = .loaded, details: [String: MeetingDetail],
@@ -183,7 +182,7 @@ public struct MainWindowData: Equatable {
                 transcribe: TranscribeValues = TranscribeValues(), clean: CleanValues = CleanValues(),
                 live: [String: LiveFeed] = [:], codePacks: Set<CodePack> = [], hideOverlaysFromShare: Bool = true,
                 cueCardText: String = "", cueCardKeyTitle: String? = nil, cueCardBackground: Double = 1,
-                cueCardMode: CueCardMode = .notes, hintsOn: Bool = false) {
+                hintsOn: Bool) {
         self.meetings = meetings
         self.meetingsLoad = meetingsLoad
         self.details = details
@@ -207,7 +206,6 @@ public struct MainWindowData: Equatable {
         self.cueCardText = cueCardText
         self.cueCardKeyTitle = cueCardKeyTitle
         self.cueCardBackground = cueCardBackground
-        self.cueCardMode = cueCardMode
         self.hintsOn = hintsOn
     }
 }
@@ -268,8 +266,6 @@ public struct MainWindowActions {
     public var showCueCard: () -> Void = {}
     /// «Фон шпаргалки» moved: the app stores it and the card on screen redraws its material.
     public var setCueCardBackground: (Double) -> Void = { _ in }
-    /// What the card shows: its notes or the live transcript.
-    public var setCueCardMode: (CueCardMode) -> Void = { _ in }
     /// The live-hints switch moved: the app stores it and the card on screen follows.
     public var setHintsOn: (Bool) -> Void = { _ in }
     /// A code vocabulary switch: the pack and whether it is now on (the app tells the daemon).
