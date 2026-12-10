@@ -143,6 +143,9 @@ public enum CueCardPlacement {
     /// The preview footer's distance from the card's bottom edge, and from the body above it.
     public static let footerInset: CGFloat = 8
     public static let footerGap: CGFloat = 4
+    /// The line of the peek under the plate's row: one line of the strip's text at its own small size.
+    public static let peekHeight: CGFloat = 22
+    public static let peekTextSize: CGFloat = 12
 
     /// The hints strip's height: what its text needs, but never so much that the body is left under `minBodyHeight`
     /// once the row, the toolbar, the gap and the footer's reserve (its height, inset and gap) are taken out. What does not fit
@@ -207,6 +210,17 @@ public final class CueCard: NSObject {
     private var isPlacing = false
     /// A row change that came in during a frame animation: carried out when it ends (the clock ticks all the time).
     private var rowResizePending = false
+    /// The hint shown under the row now (the folded plate's peek), when the clock says it is still new.
+    private var peekLine: LiveHint?
+    private var peekState = HintPeek()
+    private var refreshingPeek = false
+    /// The peek's one deadline: armed for the hint that is showing, cancelled when it is replaced and when the plate
+    /// stops watching (unfold, mini, hide, the recording's end, hints off).
+    private var peekDeadline: (since: TimeInterval, cancel: () -> Void)?
+    /// The next time the card opens it starts at the top: true until a card has been opened since the surface last ended.
+    private var scrollPending = true
+    private let clock: () -> TimeInterval
+    private let schedule: (TimeInterval, @escaping @MainActor () -> Void) -> () -> Void
     /// The display the surface is on and where its top-left corner sits on it: what a fold returns to.
     private var placedOn: UInt32?
     private var anchorOffset: Double?
@@ -232,7 +246,11 @@ public final class CueCard: NSObject {
          animateFrame: @escaping (NSPanel, NSRect, Bool, @escaping () -> Void) -> Void = CueCard.animate,
          reduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion },
          probe: @escaping (NSPanel) -> PlateProbeState = { _ in (true, 1, true) }, verifyEvery: TimeInterval = 2,
-         captions: LiveCaptionsSource? = nil, recordingID: @escaping () -> String? = { nil }, hints: LiveHints? = nil) {
+         captions: LiveCaptionsSource? = nil, recordingID: @escaping () -> String? = { nil }, hints: LiveHints? = nil,
+         now: @escaping () -> TimeInterval = CueCard.monotonicNow,
+         schedule: @escaping (TimeInterval, @escaping @MainActor () -> Void) -> () -> Void = CueCard.systemSchedule) {
+        self.clock = now
+        self.schedule = schedule
         self.defaults = defaults
         self.plate = plate ?? PlateRow()
         self.present = present
@@ -252,7 +270,7 @@ public final class CueCard: NSObject {
         captionsObserver = captions?.addObserver { [weak self] _ in self?.captionsChanged() }
         // The switch is flipped from the toolbar or from Settings: the lightbulb and the strip follow either.
         hintsObserver = hints?.$enabled.dropFirst().sink { [weak self] _ in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.refreshHints() } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.syncFollow(); self?.refreshHints(); self?.refreshPeek() } }
         }
         let plate = self.plate
         plate.onChange = { [weak self] _ in self?.rowChanged() }
@@ -302,6 +320,7 @@ public final class CueCard: NSObject {
     /// call that just ended).
     public func recordingChanged() {
         hints?.recordingChanged()
+        refreshPeek()
         guard isShown else { return }
         syncFollow()
         refresh()
@@ -342,7 +361,7 @@ public final class CueCard: NSObject {
     private var placementGeneration = 0
 
     /// Puts the panel in the presentation the reducer says: the row, the card or nothing, at the right frame.
-    private func update(freshContent: Bool) {
+    private func update(freshContent: Bool, animateResize: Bool = false) {
         let previous = before
         let now = surface.presentation
         before = now
@@ -352,10 +371,7 @@ public final class CueCard: NSObject {
                 panelUp = false
             }
             watch = PlateWatch()
-            // An animation still running when the panel goes away must not touch the next placement.
-            placementGeneration += 1
-            isPlacing = false
-            rowResizePending = false
+            surfaceEnded()
             if previous == .card { follow.reset() }
             syncFollow()
             return
@@ -365,6 +381,9 @@ public final class CueCard: NSObject {
         let wasUp = panelUp
         plate.configure(presentation: now, controls: surface.controls, title: currentMode.title.text)
         panel.card.setBodyVisible(now == .card)
+        // Only the folded plate of a recording peeks; the peek's line is set before the frame is measured.
+        if !surface.peeks { peekLine = nil }
+        panel.card.setPeek(peekLine)
         panel.setAccessibilityLabel(plate.panelLabel ?? currentMode.title.text)
         if now == .card, previous != .card {
             syncFollow()
@@ -373,7 +392,8 @@ public final class CueCard: NSObject {
         let keep = wasUp && (!freshContent || now == .card)
         let target = frame(for: now, keepingPlace: keep, growingFrom: previous == .card && now == .card ? panel.frame.width : nil)
         if let target {
-            let unfolds = wasUp && ((previous == .plate || previous == .mini) && now == .card || previous == .card && (now == .plate || now == .mini))
+            let unfolds = wasUp && (((previous == .plate || previous == .mini) && now == .card || previous == .card && (now == .plate || now == .mini))
+                || animateResize)
             // Each placement has its own generation: only the newest one's completion may set the limits.
             placementGeneration += 1
             let generation = placementGeneration
@@ -389,8 +409,12 @@ public final class CueCard: NSObject {
                 finishPlacing(panel, now, target, generation: generation)
             }
         }
-        // A fresh open starts at the top; a fold and an unfold of the same content keep the place the user reads at.
-        if now == .card, previous == .hidden { panel.card.scrollToStart() }
+        // The first card after the surface ended starts at the top; a fold and an unfold of the same content keep the
+        // place the user reads at.
+        if now == .card, previous != .card, scrollPending {
+            scrollPending = false
+            panel.card.scrollToStart()
+        }
         if now != .card, previous == .card, now != .hidden, !isShown { follow.reset() }
         syncFollow()
         // Level and behaviour are asserted again at every presentation change, not only when the panel was built.
@@ -398,6 +422,58 @@ public final class CueCard: NSObject {
         if !wasUp {
             present(panel)
             panelUp = true
+        }
+        refreshPeek()
+    }
+
+    /// The one "surface ended" hook: the panel went away. Everything that belongs to the surface's life and not to a
+    /// presentation is dropped here: an animation still running must not touch the next placement, the peek (its line,
+    /// its baseline and its deadline) starts clean, and the next card opens at the top.
+    private func surfaceEnded() {
+        placementGeneration += 1
+        isPlacing = false
+        rowResizePending = false
+        peekLine = nil
+        peekState = HintPeek()
+        cancelPeekDeadline()
+        scrollPending = true
+    }
+
+    private func cancelPeekDeadline() {
+        peekDeadline?.cancel()
+        peekDeadline = nil
+    }
+
+    /// The folded plate's peek: the newest hint that arrived while the plate was watching shows under the row for
+    /// `HintPeek.duration`; the panel grows by that line (animated, or at once under Reduce Motion) and folds back when
+    /// it ends. Asked after every presentation change, every feed change and by its own timer; each time it only
+    /// compares the state with the clock.
+    private func refreshPeek() {
+        guard !refreshingPeek else { return }
+        refreshingPeek = true
+        defer { refreshingPeek = false }
+        let wants = panelUp && surface.peeks && (hints?.isOn ?? false)
+        let shown = wants ? hints?.shown() : nil
+        let newest = shown?.lines.first
+        let time = clock()
+        let key = newest.map { HintPeek.Key(session: shown?.session ?? "", seq: $0.seq) }
+        peekState.observe(wants: wants, newest: key, now: time)
+        let line = wants && peekState.isActive(now: time) ? newest : nil
+        let grew = (line != nil) != (peekLine != nil)
+        let changed = line != peekLine
+        peekLine = line
+        if grew {
+            update(freshContent: false, animateResize: true)
+        } else if changed, let panel {
+            panel.card.setPeek(line)
+        }
+        if let seconds = peekState.remaining(now: time), let since = peekState.since {
+            if peekDeadline?.since != since {
+                cancelPeekDeadline()
+                peekDeadline = (since, schedule(seconds) { [weak self] in self?.refreshPeek() })
+            }
+        } else {
+            cancelPeekDeadline()
         }
     }
 
@@ -434,6 +510,8 @@ public final class CueCard: NSObject {
     /// (the lid closed): the panel stays where it is until the next change.
     private func frame(for presentation: PlateSurface.Presentation, keepingPlace: Bool, growingFrom width: CGFloat?) -> NSRect? {
         let rowSize = plate.rowSize
+        // The peek's line hangs under the row: the folded surface is that much taller, the top-left corner stays.
+        let peek: CGFloat = presentation == .plate && peekLine != nil ? CueCardPlacement.peekHeight : 0
         let screens = self.screens()
         guard let spot = BadgePlacement.place(screens: screens, placedOn: keepingPlace ? placedOn : nil, main: mainScreen(),
                                               anchoredOffset: keepingPlace ? anchorOffset : nil,
@@ -447,7 +525,8 @@ public final class CueCard: NSObject {
         visible = Self.rect(screen)
         displayKey = screen.key
         guard presentation == .card else {
-            return NSRect(x: spot.x, y: spot.y, width: rowSize.width, height: rowSize.height)
+            return SurfaceGeometry.row(anchor: BadgePlacement.Saved(dx: spot.offset, topInset: spot.topInset), rowSize: rowSize,
+                                       extra: peek, visible: visible)
         }
         return SurfaceGeometry.card(anchor: BadgePlacement.Saved(dx: spot.offset, topInset: spot.topInset),
                                     storedSize: CueCardSizes.size(for: screen.key, defaults), rowSize: rowSize,
@@ -456,6 +535,15 @@ public final class CueCard: NSObject {
 
     static func rect(_ screen: BadgePlacement.Screen) -> NSRect {
         NSRect(x: screen.minX, y: screen.minY, width: screen.maxX - screen.minX, height: screen.maxY - screen.minY)
+    }
+
+    /// Seconds on the monotonic clock the deadline is scheduled with (a wall-clock jump moves neither).
+    nonisolated static func monotonicNow() -> TimeInterval { TimeInterval(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000 }
+
+    nonisolated static func systemSchedule(_ seconds: TimeInterval, _ work: @escaping @MainActor () -> Void) -> () -> Void {
+        let item = DispatchWorkItem { MainActor.assumeIsolated { work() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
+        return { item.cancel() }
     }
 
     nonisolated static func systemScreens() -> [BadgePlacement.Screen] {
@@ -536,7 +624,7 @@ public final class CueCard: NSObject {
     /// Tells the shared source what the card wants: the followed meeting, read only while the card is up in Transcript
     /// mode. A surface that is only the plate wants nothing: no hints, no captions.
     private func syncFollow() {
-        hints?.setConsumer(.card, wants: isShown)
+        hints?.setConsumers([.card: isShown, .peek: surface.peeks && (hints?.isOn ?? false)])
         guard let captions else { return }
         guard isShown else {
             captions.setCard(nil)
@@ -550,6 +638,7 @@ public final class CueCard: NSObject {
     }
 
     private func captionsChanged() {
+        refreshPeek()
         guard isShown else { return }
         if currentMode == .transcript { refresh() } else { refreshHints() }
     }

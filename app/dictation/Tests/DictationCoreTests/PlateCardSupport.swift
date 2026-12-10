@@ -10,7 +10,7 @@ enum PlateCardRig {
     static let key = display.key
 
     /// Records every call the surface makes on its window.
-    final class Spy {
+    @MainActor final class Spy {
         var presented: [NSPanel] = []
         var dismissed = 0
         var animated: [(frame: NSRect, reduceMotion: Bool)] = []
@@ -23,15 +23,35 @@ enum PlateCardRig {
         /// With this on, a frame animation moves the frame but its completion waits in `held` until a test delivers it.
         var holdCompletions = false
         var held: [() -> Void] = []
+        /// The monotonic clock the surface reads and the deadlines it asked for (a test advances the first and fires
+        /// the second; a cancelled deadline never fires).
+        var clock: TimeInterval = 1000
+        final class Timer {
+            let due: TimeInterval
+            let work: @MainActor () -> Void
+            var cancelled = false
+            init(due: TimeInterval, work: @escaping @MainActor () -> Void) { self.due = due; self.work = work }
+        }
+        var timers: [Timer] = []
+        var liveTimers: [Timer] { timers.filter { !$0.cancelled } }
+        func advance(_ seconds: TimeInterval) { clock += seconds }
+        /// Runs the deadlines whose time has come on the test clock, as a real timer would; the rest wait.
+        func fireTimers() {
+            let ready = timers.filter { !$0.cancelled && $0.due <= clock }
+            timers.removeAll { $0.cancelled || $0.due <= clock }
+            for timer in ready { timer.work() }
+        }
         var distinctPresented: Int { presented.reduce(into: [ObjectIdentifier]()) { if !$0.contains(ObjectIdentifier($1)) { $0.append(ObjectIdentifier($1)) } }.count }
     }
 
-    static func card(defaults: UserDefaults, spy: Spy = Spy(), plate: PlateRow? = nil,
+    static func card(defaults: UserDefaults, spy spyArg: Spy? = nil, plate: PlateRow? = nil,
                      screens: @escaping () -> [BadgePlacement.Screen] = { [PlateCardRig.display] },
                      probe: @escaping (NSPanel) -> PlateProbeState = { _ in (true, 1, true) },
                      captions: LiveCaptionsSource? = nil, recordingID: @escaping () -> String? = { nil },
                      hints: LiveHints? = nil) -> CueCard {
-        CueCard(defaults: defaults, plate: plate ?? PlateRow(), present: {
+        let spy = spyArg ?? Spy()
+        let now = { spy.clock }
+        return CueCard(defaults: defaults, plate: plate ?? PlateRow(), present: {
             spy.presented.append($0)
             spy.presentedLevels.append($0.level)
             spy.presentedBehaviors.append($0.collectionBehavior)
@@ -47,7 +67,12 @@ enum PlateCardRig {
                     let state = probe(panel)
                     spy.probes.append(state)
                     return state
-                }, verifyEvery: 0, captions: captions, recordingID: recordingID, hints: hints)
+                }, verifyEvery: 0, captions: captions, recordingID: recordingID, hints: hints,
+                now: now, schedule: { seconds, work in
+                    let timer = Spy.Timer(due: spy.clock + seconds, work: work)
+                    spy.timers.append(timer)
+                    return { timer.cancelled = true }
+                })
     }
 }
 
