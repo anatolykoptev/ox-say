@@ -24,12 +24,19 @@ public struct PlateSurface: Equatable {
         public var shrink: Bool
         /// The card row's × (hides the card): only while no meeting content is on the row.
         public var close: Bool
-        public init(toggle: Toggle, shrink: Bool, close: Bool) { self.toggle = toggle; self.shrink = shrink; self.close = close }
+        /// The mini plate's hide: nothing on screen while the recording runs.
+        public var hide: Bool
+        public init(toggle: Toggle, shrink: Bool, close: Bool, hide: Bool = false) {
+            self.toggle = toggle; self.shrink = shrink; self.close = close; self.hide = hide
+        }
     }
 
     public private(set) var row: RowKind?
     public private(set) var cardOpen = false
     public private(set) var mini = false
+    /// The user hid the mini plate: nothing is on screen while the recording runs. Any new row content, ⌃⌥K or the menu
+    /// brings the surface back.
+    public private(set) var concealed = false
 
     public init() {}
 
@@ -41,6 +48,7 @@ public struct PlateSurface: Equatable {
     public var canShrink: Bool { row == .recording }
 
     public var presentation: Presentation {
+        if concealed { return .hidden }
         if cardOpen { return .card }
         guard let row else { return .hidden }
         return row == .recording && mini ? .mini : .plate
@@ -48,8 +56,10 @@ public struct PlateSurface: Equatable {
 
     public var controls: Controls {
         switch presentation {
-        case .hidden, .mini:
+        case .hidden:
             return Controls(toggle: .none, shrink: false, close: false)
+        case .mini:
+            return Controls(toggle: .none, shrink: false, close: false, hide: true)
         case .plate:
             return Controls(toggle: isRecording ? .expand : .none, shrink: canShrink, close: false)
         case .card:
@@ -60,7 +70,10 @@ public struct PlateSurface: Equatable {
     /// The row's content changed. A recording starts as the plate (mini resets); the card's openness survives every row
     /// change, so a card opened before a call becomes the unfolded recording and a card open at the call's end stays.
     public mutating func setRow(_ new: RowKind?) {
-        if !(new == .recording && row == .recording) { mini = false }
+        if !(new == .recording && row == .recording) {
+            mini = false
+            concealed = false
+        }
         row = new
     }
 
@@ -73,10 +86,28 @@ public struct PlateSurface: Equatable {
     }
 
     /// ⌃⌥K and the status-menu row. Folds and unfolds; with no recording it also opens and hides.
-    public mutating func toggle() { cardOpen.toggle() }
+    public mutating func toggle() {
+        if concealed {
+            // Back from hidden: the plate, never the card and never mini.
+            concealed = false
+            mini = false
+            return
+        }
+        cardOpen.toggle()
+    }
 
     /// Settings' «Показать шпаргалку»: unfolds during a recording, opens the card otherwise.
-    public mutating func show() { cardOpen = true }
+    public mutating func show() {
+        concealed = false
+        cardOpen = true
+    }
+
+    /// The mini plate's hide (owner 12-09): only a plain recording, and the recording keeps running.
+    public mutating func conceal() {
+        guard canShrink else { return }
+        cardOpen = false
+        concealed = true
+    }
 
     /// The card's ×. During a recording there is no × and this only folds to the plate (D8).
     public mutating func hide() { cardOpen = false }
