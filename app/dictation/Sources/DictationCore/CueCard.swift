@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 
 /// The cue card («Шпаргалка»): notes the user wants in front of them during a call.
 /// The text lives in defaults under one key, the frame per display UUID the way the
@@ -99,6 +100,20 @@ public enum CueCardPlacement {
     public static let topGap: CGFloat = 56
     /// The header row: what a collapsed card folds to.
     public static let headerHeight: CGFloat = 28
+    /// The body keeps at least this much height under the header, whatever the hints strip wants.
+    public static let minBodyHeight: CGFloat = 60
+    /// The space between the strip and the body.
+    public static let stripGap: CGFloat = 2
+    /// The preview footer's distance from the card's bottom edge, and from the body above it.
+    public static let footerInset: CGFloat = 8
+    public static let footerGap: CGFloat = 4
+
+    /// The hints strip's height: what its text needs, but never so much that the body is left under `minBodyHeight`
+    /// once the header, the gap and the footer's reserve (its height, inset and gap) are taken out. What does not fit
+    /// scrolls inside the strip.
+    public static func hintsHeight(content: CGFloat, card: CGFloat, footer: CGFloat = 0) -> CGFloat {
+        min(content, max(0, card - headerHeight - stripGap - minBodyHeight - footer))
+    }
     /// How much of a remembered frame must still be visible to be taken back.
     static let minimumOverlap = 60.0
 
@@ -150,6 +165,11 @@ public final class CueCard: NSObject {
     /// The shared live-captions source and the app's own recording: what the card reads in Transcript mode.
     private let captions: LiveCaptionsSource?
     private let recordingID: () -> String?
+    /// The live hints: the card is a consumer while it is up, and draws their strip. nil: no hints in this build.
+    private let hints: LiveHints?
+    private var hintsObserver: AnyCancellable?
+    /// The notes last shown, so a refresh that changed them tells the hints session once.
+    private var lastNotes: String
     private var follow = CueCardFollow()
     /// The mode as one observable value shared with Settings (`CueCardStore` stays the truth behind it).
     public let preference: CueCardModePreference
@@ -171,23 +191,29 @@ public final class CueCard: NSObject {
     public private(set) var isShown = false
 
     public convenience init(defaults: UserDefaults = .standard, captions: LiveCaptionsSource? = nil,
-                            recordingID: @escaping () -> String? = { nil }) {
+                            recordingID: @escaping () -> String? = { nil }, hints: LiveHints? = nil) {
         self.init(defaults: defaults, present: { $0.orderFrontRegardless() }, dismiss: { $0.orderOut(nil) },
-                  captions: captions, recordingID: recordingID)
+                  captions: captions, recordingID: recordingID, hints: hints)
     }
 
     init(defaults: UserDefaults, present: @escaping (NSPanel) -> Void, dismiss: @escaping (NSPanel) -> Void,
          displayKey: @escaping (NSPanel) -> String? = { ($0.screen ?? NSScreen.main).flatMap(PlateDisplay.key) },
-         captions: LiveCaptionsSource? = nil, recordingID: @escaping () -> String? = { nil }) {
+         captions: LiveCaptionsSource? = nil, recordingID: @escaping () -> String? = { nil }, hints: LiveHints? = nil) {
         self.defaults = defaults
         self.present = present
         self.dismiss = dismiss
         self.displayKey = displayKey
         self.captions = captions
         self.recordingID = recordingID
+        self.hints = hints
+        self.lastNotes = CueCardStore.text(defaults)
         self.preference = CueCardModePreference(defaults: defaults)
         super.init()
         captionsObserver = captions?.addObserver { [weak self] _ in self?.captionsChanged() }
+        // The switch is flipped from the header or from Settings: the lightbulb and the strip follow either.
+        hintsObserver = hints?.$enabled.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.refreshHints() } }
+        }
     }
 
     deinit {
@@ -238,6 +264,7 @@ public final class CueCard: NSObject {
     /// The app's recording started or ended: a card that follows the transcript picks it up (or keeps the captions of the
     /// call that just ended).
     public func recordingChanged() {
+        hints?.recordingChanged()
         guard isShown else { return }
         syncFollow()
         refresh()
@@ -254,6 +281,8 @@ public final class CueCard: NSObject {
     /// Tells the shared source what the card wants: the followed meeting, read only while the card is up in Transcript
     /// mode. A hidden card wants nothing.
     private func syncFollow() {
+        // A folded card hides the strip: it asks for no hints either.
+        hints?.setConsumer(.card, wants: isShown && !isCollapsed)
         guard let captions else { return }
         guard isShown else {
             captions.setCard(nil)
@@ -267,8 +296,15 @@ public final class CueCard: NSObject {
     }
 
     private func captionsChanged() {
-        guard isShown, currentMode == .transcript else { return }
-        refresh()
+        guard isShown else { return }
+        if currentMode == .transcript { refresh() } else { refreshHints() }
+    }
+
+    /// The strip and the lightbulb, from what the hints hold now. Cheap: nothing else on the card is touched.
+    private func refreshHints() {
+        guard let panel, isShown else { return }
+        let step = CueCardStore.textStep(defaults)
+        panel.card.setHints(hints?.shown() ?? .empty, size: CueCardStore.textSizes[step], on: hints?.isOn ?? false)
     }
 
     /// The notes, the text size or the background changed: the card on screen shows them in place. The views are the
@@ -286,6 +322,12 @@ public final class CueCard: NSObject {
             panel.card.showTranscript(transcript(), size: CueCardStore.textSizes[step], me: ownerName,
                                       them: L10nKey.meetingLiveThem.text,
                                       canShrink: step > 0, canGrow: step < CueCardStore.textSizes.count - 1)
+        }
+        refreshHints()
+        let notes = CueCardStore.text(defaults)
+        if notes != lastNotes {
+            lastNotes = notes
+            hints?.notesChanged()
         }
         panel.card.setMaterialAlpha(CueCardStore.materialAlpha(
             stored: CueCardStore.background(defaults),
@@ -339,6 +381,8 @@ public final class CueCard: NSObject {
                 ?? NSSize(width: CueCardPlacement.maxWidth, height: CGFloat.greatestFiniteMagnitude)
             panel.setFrame(CueCardPlacement.expanded(strip: panel.frame, size: size), display: true)
         }
+        syncFollow()
+        refreshHints()
     }
 
     var isCollapsed: Bool { unfoldedSize != nil }
@@ -356,6 +400,10 @@ public final class CueCard: NSObject {
         card.onOpenEditor = { [weak self] in self?.openEditor() }
         card.onOpenSettings = { [weak self] in self?.openSettings() }
         card.onMode = { [weak self] in self?.setMode($0) }
+        card.onHints = { [weak self] in
+            guard let hints = self?.hints else { return }
+            hints.setOn(!hints.isOn)
+        }
         let centre = NotificationCenter.default
         for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
             observers.append(centre.addObserver(forName: name, object: panel, queue: .main) { [weak self] _ in

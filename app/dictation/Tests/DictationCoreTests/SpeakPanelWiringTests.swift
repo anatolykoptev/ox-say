@@ -252,6 +252,7 @@ final class SpeakPanelWiringTests: XCTestCase {
             ("var cueCardText: Binding<String> {", "self.actions.setCueCardText(self.data.cueCardText)"),
             ("var cueCardBackground: Binding<Double> {", "self.actions.setCueCardBackground($0)"),
             ("var cueCardMode: Binding<CueCardMode> {", "self.actions.setCueCardMode($0)"),
+            ("var hintsOn: Binding<Bool> {", "self.actions.setHintsOn($0)"),
         ]
         for (signature, setter) in bindings {
             let start = try XCTUnwrap(model.range(of: signature), "\(signature) not found")
