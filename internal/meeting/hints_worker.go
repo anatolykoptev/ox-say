@@ -166,6 +166,12 @@ func (w *HintWorker) Run(ctx context.Context) {
 				delay = 0
 			}
 			timer = w.deps.After(delay)
+			// The delay was measured from the Now sampled above; After measures it from the clock's own reading at
+			// registration. A clock that moved in between (a test advancing a fake one, a long stall) would park the
+			// timer past the real deadline, so the deadline is judged again against a fresh reading.
+			if !w.deps.Now().Before(at) {
+				continue
+			}
 		}
 		select {
 		case <-ctx.Done():
