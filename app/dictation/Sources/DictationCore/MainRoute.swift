@@ -9,13 +9,24 @@ public struct MainRoute: Equatable {
     public var speakID: String?
     /// The list with no meeting chosen. A route without a meeting otherwise leaves the open one alone; this one says "none".
     public var clearsSelection: Bool
+    /// Where on Settings the page scrolls to: a deep link from a button elsewhere. One-shot: the window clears it once used
+    /// (`withoutAnchor`), and it is never saved with the restored route.
+    public var settingsAnchor: SettingsAnchor?
 
     public init(section: MainSection = MainWindowSpec.firstRunSection, meetingID: String? = nil, speakID: String? = nil,
-                clearsSelection: Bool = false) {
+                clearsSelection: Bool = false, settingsAnchor: SettingsAnchor? = nil) {
         self.section = section
         self.meetingID = meetingID
         self.speakID = speakID
         self.clearsSelection = clearsSelection
+        self.settingsAnchor = settingsAnchor
+    }
+
+    /// The route once its anchor has been used.
+    public func withoutAnchor() -> MainRoute {
+        var copy = self
+        copy.settingsAnchor = nil
+        return copy
     }
 
     /// The chosen meeting after this route: cleared, the route's own, or the one already open.
@@ -32,7 +43,8 @@ public struct MainRoute: Equatable {
     public func resolved(visible: [MainSection] = MainWindowSpec.sections(advanced: true)) -> MainRoute {
         guard visible.contains(section) else { return .default }
         return MainRoute(section: section, meetingID: meetingID.flatMap { $0.isEmpty ? nil : $0 },
-                         speakID: speakID.flatMap { $0.isEmpty ? nil : $0 }, clearsSelection: clearsSelection)
+                         speakID: speakID.flatMap { $0.isEmpty ? nil : $0 }, clearsSelection: clearsSelection,
+                         settingsAnchor: section == .settings ? settingsAnchor : nil)
     }
 
     /// The route against the meetings that exist: an id that is not among them is dropped, so the list shows
@@ -40,14 +52,14 @@ public struct MainRoute: Equatable {
     /// up — so it is left for a list with rows to judge.
     public func pruned(knownMeetingIDs: [String]) -> MainRoute {
         guard let id = meetingID, !knownMeetingIDs.isEmpty, !knownMeetingIDs.contains(id) else { return self }
-        return MainRoute(section: section, meetingID: nil, speakID: speakID, clearsSelection: clearsSelection)
+        return MainRoute(section: section, meetingID: nil, speakID: speakID, clearsSelection: clearsSelection, settingsAnchor: settingsAnchor)
     }
 
     /// The same for the voiceover: a project the daemon no longer lists is dropped, so the page shows its list. An empty
     /// list says nothing yet and keeps the id.
     public func pruned(knownSpeakIDs: [String]) -> MainRoute {
         guard let id = speakID, !knownSpeakIDs.isEmpty, !knownSpeakIDs.contains(id) else { return self }
-        return MainRoute(section: section, meetingID: meetingID, speakID: nil, clearsSelection: clearsSelection)
+        return MainRoute(section: section, meetingID: meetingID, speakID: nil, clearsSelection: clearsSelection, settingsAnchor: settingsAnchor)
     }
 }
 

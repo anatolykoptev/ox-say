@@ -195,8 +195,7 @@ final class HideFromShareTests: XCTestCase {
         XCTAssertTrue(window.contains("model.data.hideOverlaysFromShare = DictationSettings.hideFromShare(d)"), "the page shows the stored value")
         XCTAssertFalse(window.contains("hideOverlaysFromShare\""), "no direct write of the key from the window")
         let page = try source("MainWindowUI/SettingsPage.swift")
-        XCTAssertTrue(page.contains("title: L10nKey.settingsHideShare.text, hint: L10nKey.settingsHideShareFooter.text"))
-        XCTAssertTrue(page.contains("isOn: model.hideOverlaysFromShare"))
+        XCTAssertTrue(page.contains("Toggle(isOn: model.hideOverlaysFromShare) {\n                Text(L10nKey.settingsHideShare.text)\n                Text(L10nKey.settingsHideShareFooter.text)"))
     }
 
     /// The copy says best effort, in both languages, and never promises hiding.

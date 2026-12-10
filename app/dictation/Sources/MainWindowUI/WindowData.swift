@@ -172,7 +172,7 @@ public struct MainWindowData: Equatable {
     /// «Фон шпаргалки»: how strongly the card's material is drawn, 0.4–1.
     public var cueCardBackground: Double
     public var cueCardMode: CueCardMode
-    /// «Подсказки во время звонка» (Settings, cue-card section): the live-hints preference, off until turned on.
+    /// «Подсказки во время звонка» (Settings, cue-card section): the live-hints preference, on until turned off (the app sets it from `LiveHints`, the one source).
     public var hintsOn: Bool
 
     public init(meetings: [MeetingInfo], meetingsLoad: MeetingsLoad = .loaded, details: [String: MeetingDetail],
@@ -183,7 +183,7 @@ public struct MainWindowData: Equatable {
                 transcribe: TranscribeValues = TranscribeValues(), clean: CleanValues = CleanValues(),
                 live: [String: LiveFeed] = [:], codePacks: Set<CodePack> = [], hideOverlaysFromShare: Bool = true,
                 cueCardText: String = "", cueCardKeyTitle: String? = nil, cueCardBackground: Double = 1,
-                cueCardMode: CueCardMode = .notes, hintsOn: Bool = false) {
+                cueCardMode: CueCardMode = .notes, hintsOn: Bool = true) {
         self.meetings = meetings
         self.meetingsLoad = meetingsLoad
         self.details = details

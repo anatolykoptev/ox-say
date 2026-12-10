@@ -9,51 +9,74 @@ struct SettingsPage: View {
     private var s: Binding<MeetingSettingsValues> { model.meetingSettings }
 
     var body: some View {
-        Form {
-            meetings
-            if model.data.meetingSettings.enabled { callApps }
-            cueCard
-            llmEndpoint
-            permissions
-            codeVocabulary
-            general
+        ScrollViewReader { proxy in
+            Form {
+                meetings
+                if model.data.meetingSettings.enabled { callApps }
+                hints
+                cueCard
+                permissions
+                codeVocabulary
+                llmEndpoint
+                general
+            }
+            .formStyle(.grouped)
+            // A deep link (`MainRoute.settingsAnchor`) scrolls to its section once, on arrival or while the page is open.
+            .onAppear { scrollToAnchor(proxy) }
+            .onChange(of: model.settingsAnchor) { _ in scrollToAnchor(proxy) }
         }
-        .formStyle(.grouped)
+    }
+
+    /// Scrolls to the pending anchor and clears it. Deferred one turn so the form has laid its sections out.
+    private func scrollToAnchor(_ proxy: ScrollViewProxy) {
+        guard let anchor = model.settingsAnchor else { return }
+        DispatchQueue.main.async {
+            proxy.scrollTo(anchor, anchor: .top)
+            model.settingsAnchor = nil
+        }
     }
 
     // MARK: Meetings
 
     private var meetings: some View {
         Section {
-            ToggleRow(title: L10nKey.settingsMeetingsToggle.text, hint: L10nKey.settingsMeetingsToggleFooter.text,
-                      isOn: s.enabled)
+            Toggle(isOn: s.enabled) {
+                Text(L10nKey.settingsMeetingsToggle.text)
+                Text(L10nKey.settingsMeetingsToggleFooter.text)
+            }
             if s.wrappedValue.enabled {
-                HintedRow(title: L10nKey.settingsWhenCall.text, hint: L10nKey.settingsAutoFooter.text) {
-                    Picker("", selection: s.callMode) {
-                        ForEach(CallGlobalMode.allCases, id: \.self) { Text($0.titleKey.text).tag($0) }
-                    }
-                    .labelsHidden().fixedSize()
+                Picker(selection: s.callMode) {
+                    ForEach(CallGlobalMode.allCases, id: \.self) { Text($0.titleKey.text).tag($0) }
+                } label: {
+                    Text(L10nKey.settingsWhenCall.text)
+                    Text(L10nKey.settingsAutoFooter.text)
                 }
-                HintedRow(title: L10nKey.settingsFolder.text, hint: (s.wrappedValue.folderPath as NSString).abbreviatingWithTildeInPath) {
+                LabeledContent {
                     Button(L10nKey.commonChoose.text) { model.actions.chooseNotesFolder() }
                     Button(L10nKey.commonOpen.text) { model.actions.openNotesFolder() }
+                } label: {
+                    Text(L10nKey.settingsFolder.text)
+                    Text((s.wrappedValue.folderPath as NSString).abbreviatingWithTildeInPath)
                 }
                 if s.wrappedValue.folderSyncsICloud {
                     Label(L10nKey.settingsFolderICloud.text, systemImage: "exclamationmark.triangle.fill")
                         .font(.callout).foregroundStyle(.orange).labelStyle(.titleAndIcon)
                 }
-                HintedRow(title: L10nKey.settingsKeep.text,
-                          hint: s.wrappedValue.retentionVerified ? L10nKey.settingsKeepFooter.text : L10nKey.settingsKeepUnchecked.text) {
-                    Picker("", selection: s.retention) {
-                        ForEach(MeetingRetention.allCases, id: \.self) { Text($0.titleKey.text).tag($0) }
-                    }
-                    .labelsHidden().fixedSize()
+                Picker(selection: s.retention) {
+                    ForEach(MeetingRetention.allCases, id: \.self) { Text($0.titleKey.text).tag($0) }
+                } label: {
+                    Text(L10nKey.settingsKeep.text)
+                    Text(s.wrappedValue.retentionVerified ? L10nKey.settingsKeepFooter.text : L10nKey.settingsKeepUnchecked.text)
                 }
                 // A refused save is said here, on the page that made it (the notice bar of the other pages is not on Settings).
                 if let notice = model.data.notice { NoticeBar(text: notice) { model.actions.dismissNotice() } }
-                ToggleRow(title: L10nKey.settingsLiveCaptions.text, hint: liveCaptionsHint, isOn: s.liveCaptions)
-                    .disabled(!s.wrappedValue.liveCaptionsVerified)
-                HintedRow(title: L10nKey.settingsName.text) {
+                Toggle(isOn: s.liveCaptions) {
+                    Text(L10nKey.settingsLiveCaptions.text)
+                    Text(liveCaptionsHint)
+                }
+                .disabled(!s.wrappedValue.liveCaptionsVerified)
+                .id(SettingsAnchor.captions)
+                LabeledContent(L10nKey.settingsName.text) {
                     NameField(saved: s.wrappedValue.yourName, fallback: s.wrappedValue.yourNameFallback) { s.yourName.wrappedValue = $0 }
                 }
                 notesWriter
@@ -61,6 +84,7 @@ struct SettingsPage: View {
         } header: {
             Text(L10nKey.sectionMeetings.text)
         }
+        .id(SettingsAnchor.meetings)
     }
 
     /// The footer, with what this Mac does by default when the daemon said; the unchecked sentence when it could not be asked.
@@ -73,7 +97,7 @@ struct SettingsPage: View {
     }
 
     private var notesWriter: some View {
-        HintedRow(title: L10nKey.settingsNotesWriter.text, hint: L10nKey.settingsNotesWriterFooter.text) {
+        LabeledContent {
             switch s.wrappedValue.notesWriter {
             case .ready:
                 Label(L10nKey.settingsNotesWriterReady.text, systemImage: "checkmark.circle.fill")
@@ -98,6 +122,55 @@ struct SettingsPage: View {
             case .unavailable(let why):
                 Text(why.text).font(.callout).foregroundStyle(.secondary)
             }
+        } label: {
+            Text(L10nKey.settingsNotesWriter.text)
+            Text(L10nKey.settingsNotesWriterFooter.text)
+        }
+    }
+
+    // MARK: Hints during a call
+
+    /// «Подсказки во время звонка»: always shown, so a person scanning the headers finds it with Meetings off too. The
+    /// status line is one pure function (`HintsReadiness`) over the values this page already holds.
+    private var hints: some View {
+        let on = model.data.hintsOn
+        let readiness = HintsReadiness.resolve(on: on, model.data.meetingSettings)
+        return Section {
+            Toggle(L10nKey.hintsToggle.text, isOn: model.hintsOn)
+            // Read-only until the daemon offers a provider choice: no disabled "coming soon" row.
+            LabeledContent(L10nKey.hintsModel.text, value: L10nKey.hintsModelLocal.text).disabled(!on)
+            LabeledContent(L10nKey.hintsStatus.text) { hintsStatus(readiness) }
+            Button(L10nKey.cueCardShow.text) { model.actions.showCueCard() }
+        } header: {
+            Text(L10nKey.hintsTitle.text)
+        } footer: {
+            Text(L10nKey.hintsFooterLocal.text)
+        }
+        .id(SettingsAnchor.hints)
+    }
+
+    private func hintsStatus(_ readiness: HintsReadiness) -> some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            if case .modelDownloading(let percent) = readiness {
+                HStack {
+                    ProgressView(value: Double(percent), total: 100).frame(width: 110)
+                    Text("\(percent)%").monospacedDigit().foregroundStyle(.secondary)
+                }
+            } else if let message = readiness.message {
+                Label(message.text, systemImage: readiness.symbol ?? "circle")
+                    .labelStyle(.titleAndIcon).foregroundStyle(readiness.tone.color).multilineTextAlignment(.trailing)
+            }
+            if let action = readiness.action {
+                Button(action.title.text) { perform(action) }
+            }
+        }
+    }
+
+    private func perform(_ action: HintsReadiness.Action) {
+        switch action {
+        case .goToMeetings: model.settingsAnchor = HintsReadiness.anchor(of: action)
+        case .turnOnCaptions: model.setMeetingSettings(HintsReadiness.turningOnCaptions(model.data.meetingSettings))
+        case .downloadModel: model.actions.downloadNotesWriter()
         }
     }
 
@@ -114,19 +187,18 @@ struct SettingsPage: View {
         return Section {
             DisclosureGroup(isExpanded: $model.appsExpanded) {
                 ForEach(s.apps) { $app in
-                    HintedRow(title: app.name, hint: app.noteKey?.text) {
-                        Picker("", selection: $app.mode) {
-                            Text(String(format: L10nKey.settingsAppsDefault.text,
-                                        CallPolicy.effectiveMode(for: app.id, global: global, picked: nil).titleKey.text))
-                                .tag(CallAppMode?.none)
-                            ForEach(CallAppMode.allCases, id: \.self) { m in Text(m.titleKey.text).tag(CallAppMode?.some(m)) }
-                        }
-                        .labelsHidden()
-                        .fixedSize()
+                    Picker(selection: $app.mode) {
+                        Text(String(format: L10nKey.settingsAppsDefault.text,
+                                    CallPolicy.effectiveMode(for: app.id, global: global, picked: nil).titleKey.text))
+                            .tag(CallAppMode?.none)
+                        ForEach(CallAppMode.allCases, id: \.self) { m in Text(m.titleKey.text).tag(CallAppMode?.some(m)) }
+                    } label: {
+                        Text(app.name)
+                        if let note = app.noteKey { Text(note.text) }
                     }
                 }
             } label: {
-                HintedRow(title: L10nKey.settingsAppsHeader.text, hint: summary) { EmptyView() }
+                LabeledContent(L10nKey.settingsAppsHeader.text, value: summary)
             }
         }
         .disabled(model.data.meetingSettings.callMode == .off)
@@ -141,22 +213,15 @@ struct SettingsPage: View {
             TextEditor(text: model.cueCardText)
                 .font(.body)
                 .frame(minHeight: 140, maxHeight: 280)
+                .accessibilityLabel(L10nKey.cueCardSection.text)
             // The cap says itself, so a paste or an insert cut at the limit is never silent.
             if model.data.cueCardText.count >= CueCardStore.textLimit {
                 Text(L10nKey.cueCardLimit.text).font(.caption).foregroundStyle(.orange)
             }
-            HintedRow(title: L10nKey.cueCardHotkey.text) {
-                Text(model.data.cueCardKeyTitle ?? "—").foregroundStyle(.secondary)
-            }
-            HintedRow(title: L10nKey.cueCardMode.text) {
-                Picker(L10nKey.cueCardMode.text, selection: model.cueCardMode) {
-                    ForEach(CueCardMode.allCases, id: \.self) { Text($0.title.text).tag($0) }
-                }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 220)
-            }
-            ToggleRow(title: L10nKey.settingsHints.text, hint: L10nKey.settingsHintsFooter.text, isOn: model.hintsOn)
-            HintedRow(title: L10nKey.cueCardBackground.text) {
-                Slider(value: model.cueCardBackground, in: CueCardStore.backgroundRange).frame(width: 160)
+            LabeledContent(L10nKey.cueCardHotkey.text, value: model.data.cueCardKeyTitle ?? "—")
+            LabeledContent(L10nKey.cueCardBackground.text) {
+                Slider(value: model.cueCardBackground, in: CueCardStore.backgroundRange) { Text(L10nKey.cueCardBackground.text) }
+                    .labelsHidden().frame(width: 160)
                 Text(model.data.cueCardBackground.formatted(.percent.precision(.fractionLength(0))))
                     .monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 40, alignment: .trailing)
             }
@@ -170,6 +235,7 @@ struct SettingsPage: View {
         } footer: {
             Text(L10nKey.cueCardFooter.text)
         }
+        .id(SettingsAnchor.cueCard)
     }
 
     // MARK: Model for other apps
@@ -180,22 +246,31 @@ struct SettingsPage: View {
     private var llmEndpoint: some View {
         let ep = s.wrappedValue.llmEndpoint
         return Section {
-            ToggleRow(title: L10nKey.settingsLLMEndpoint.text, hint: L10nKey.settingsLLMEndpointFooter.text,
-                      isOn: s.llmEndpoint.on)
+            Toggle(isOn: s.llmEndpoint.on) {
+                Text(L10nKey.settingsLLMEndpoint.text)
+                Text(L10nKey.settingsLLMEndpointFooter.text)
+            }
             .disabled(!ep.verified)
             if ep.on && ep.verified {
-                HintedRow(title: L10nKey.settingsLLMEndpointURL.text, hint: ep.url) {
+                LabeledContent {
                     Button(L10nKey.settingsLLMEndpointCopyEndpoint.text) { model.actions.copyText(ep.url) }
+                } label: {
+                    Text(L10nKey.settingsLLMEndpointURL.text)
+                    Text(ep.url)
                 }
-                HintedRow(title: L10nKey.settingsLLMEndpointKey.text,
-                          hint: ep.keyUnavailable ? L10nKey.settingsLLMEndpointKeyUnavailable.text : ep.key) {
+                LabeledContent {
                     Button(L10nKey.settingsLLMEndpointCopyKey.text) { model.actions.copyText(ep.key) }
                         .disabled(ep.key.isEmpty)
                     Button(L10nKey.settingsLLMEndpointRegen.text) { model.actions.regenerateLLMKey() }
+                } label: {
+                    Text(L10nKey.settingsLLMEndpointKey.text)
+                    Text(ep.keyUnavailable ? L10nKey.settingsLLMEndpointKeyUnavailable.text : ep.key)
                 }
                 Text(ep.contextLine())
                     .font(.callout).foregroundStyle(.secondary)
             }
+        } header: {
+            Text(L10nKey.settingsLLMEndpointSection.text)
         }
     }
 
@@ -211,6 +286,7 @@ struct SettingsPage: View {
         } footer: {
             Text(L10nKey.settingsPermissionsFooter.text)
         }
+        .id(SettingsAnchor.permissions)
     }
 
     // MARK: Code vocabulary
@@ -232,9 +308,11 @@ struct SettingsPage: View {
     private var general: some View {
         Section {
             Toggle(L10nKey.settingsLogin.text, isOn: model.startAtLogin)
-            ToggleRow(title: L10nKey.settingsHideShare.text, hint: L10nKey.settingsHideShareFooter.text,
-                      isOn: model.hideOverlaysFromShare)
-            HintedRow(title: L10nKey.settingsEngine.text) {
+            Toggle(isOn: model.hideOverlaysFromShare) {
+                Text(L10nKey.settingsHideShare.text)
+                Text(L10nKey.settingsHideShareFooter.text)
+            }
+            LabeledContent(L10nKey.settingsEngine.text) {
                 if model.data.about.engineRunning {
                     Label(L10nKey.settingsEngineRunning.text, systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
@@ -243,7 +321,7 @@ struct SettingsPage: View {
                         .foregroundStyle(.orange)
                 }
             }
-            HintedRow(title: L10nKey.settingsVersion.text(model.data.about.version)) {
+            LabeledContent(L10nKey.settingsVersion.text(model.data.about.version)) {
                 Button(L10nKey.settingsCheckUpdates.text) { model.actions.checkForUpdates() }
             }
         } header: {
@@ -254,20 +332,12 @@ struct SettingsPage: View {
     }
 }
 
-/// A switch with a line under its title.
-private struct ToggleRow: View {
-    let title: String
-    let hint: String
-    @Binding var isOn: Bool
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(hint).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 12)
-            Toggle("", isOn: $isOn).labelsHidden().accessibilityLabel(title).accessibilityHint(hint)
+private extension HintsReadiness.Tone {
+    var color: Color {
+        switch self {
+        case .secondary: return .secondary
+        case .orange: return .orange
+        case .green: return .green
         }
     }
 }
@@ -318,7 +388,7 @@ private struct NameField: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        TextField("", text: $draft, prompt: Text(fallback))
+        TextField(L10nKey.settingsName.text, text: $draft, prompt: Text(fallback))
             .labelsHidden().multilineTextAlignment(.trailing).frame(width: 220)
             .focused($focused)
             .onAppear { draft = saved }

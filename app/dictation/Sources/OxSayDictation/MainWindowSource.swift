@@ -268,6 +268,7 @@ final class MainWindowSource {
         let route = route.resolved(visible: MainWindowSpec.sections(advanced: model.advanced))
         model.section = route.section
         model.selectedMeeting = route.selection(current: model.selectedMeeting)
+        if let anchor = route.settingsAnchor { model.settingsAnchor = anchor }
         if let id = route.speakID { speakSource.showProject(id) }
     }
 

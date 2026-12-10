@@ -45,6 +45,8 @@ public final class MainWindowModel: ObservableObject {
     public var initialFind: String?
     /// Whether Settings shows the per-app list; it starts folded, because most people never open it.
     @Published public var appsExpanded = false
+    /// The Settings section a deep link points at (`MainRoute.settingsAnchor`); the page scrolls to it and clears it.
+    @Published public var settingsAnchor: SettingsAnchor?
     /// "Now", for the day headings; a test or the harness pins it.
     public var clock: () -> Date = { Date() }
 
