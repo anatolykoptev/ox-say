@@ -487,18 +487,20 @@ func TestNotesReachablePinnedAliasServed(t *testing.T) {
 }
 
 // aliasReplyOK is a one-token completion cut by max_tokens, as a real server answers the ping.
-const aliasReplyOK = `{"choices":[{"index":0,"message":{"role":"assistant","content":"p"},"finish_reason":"length"}]}`
+// It mirrors the local reasoning server: the one token went to reasoning_content, so content is empty.
+const aliasReplyOK = `{"choices":[{"index":0,"message":{"role":"assistant","content":"","reasoning_content":"p"},"finish_reason":"length"}]}`
 
 // A 200 whose body is an error object (oMLX commits 200 headers on a long request, then writes the refusal) or has
 // no choice is not proof the model answers: http_200, not reachable.
 // Mutation: answer reachable on the 200 status alone (skip the body check) -> this test goes RED.
 func TestNotesReachablePinnedAliasErrorUnder200(t *testing.T) {
 	for name, body := range map[string]string{
-		"error object": `{"error":{"message":"Prefill aborted: memory pressure","type":"server_error"}}`,
-		"no choice":    `{"choices":[]}`,
-		"null choice":  `{"choices":[null]}`,
-		"empty choice": `{"choices":[{}]}`,
-		"not json":     `<html>busy</html>`,
+		"error object":   `{"error":{"message":"Prefill aborted: memory pressure","type":"server_error"}}`,
+		"no choice":      `{"choices":[]}`,
+		"null choice":    `{"choices":[null]}`,
+		"empty choice":   `{"choices":[{}]}`,
+		"number content": `{"choices":[{"message":{"role":"assistant","content":7}}]}`,
+		"not json":       `<html>busy</html>`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			var rec chatRecord

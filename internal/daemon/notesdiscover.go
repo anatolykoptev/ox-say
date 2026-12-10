@@ -300,8 +300,11 @@ func notesPinnedChatConfirm(ctx context.Context, ext *notesExternal, key string)
 		// (internal/meeting/chat.go): only a completed body with at least one choice proves the model answers.
 		var reply struct {
 			Choices []*struct {
+				// The notes client's own shape (meeting.chatMessage): a content that is not a string fails the decode.
+				// Content may be empty: a reasoning model spends the one-token ping on reasoning_content.
 				Message *struct {
-					Role string `json:"role"`
+					Role    string `json:"role"`
+					Content string `json:"content"`
 				} `json:"message"`
 			} `json:"choices"`
 			Error json.RawMessage `json:"error"`
