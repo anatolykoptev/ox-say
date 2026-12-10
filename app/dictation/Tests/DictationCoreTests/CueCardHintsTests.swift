@@ -252,14 +252,44 @@ final class CueCardHintsTests: XCTestCase {
         r.daemon.reason = nil
         r.poll.release()
         await until("the blocked line is gone") { !r.strip.contains(L10nKey.hintsNeedCaptions.text) }
+        view.showTranscript(CueCardTranscript(kind: .off, meeting: nil, captions: [], notice: nil, ended: false),
+                            size: 13, me: "Me", them: "Them", canShrink: true, canGrow: true)
         view.layoutSubtreeIfNeeded()
         XCTAssertTrue(view.stripSettings.isHidden)
-        XCTAssertFalse(view.settingsButton.isHidden, "the transcript's action is back when the strip has none")
+        XCTAssertFalse(view.settingsButton.isHidden, "captions off and the strip has no action: the transcript's action shows")
         // The empty card hides and opens the cue card section.
         CueCardStore.setText("", r.defaults)
         r.card.refresh()
         PlateCardRig.fire(view.emptyButton)
         XCTAssertEqual(anchors.last, .cueCard)
+        r.stop()
+    }
+
+    /// The captions Settings button is visible only when captions are off AND the strip has no action of its own.
+    /// Mutation: `CueCardView.layout`, `settingsButton.isHidden = showStripButton` (the old rule) -> RED (idle/waiting);
+    /// drop the `!showStripButton` term -> RED (off with a blocked strip).
+    func testCaptionsSettingsButtonNeedsCaptionsOffAndAFreeStrip() async {
+        let r = Rig(hintsOn: true)
+        r.card.show()
+        let view = r.card.panel!.card
+        func show(_ kind: CueCardTranscript.Kind) {
+            view.showTranscript(CueCardTranscript(kind: kind, meeting: nil, captions: [], notice: nil, ended: false),
+                                size: 13, me: "Me", them: "Them", canShrink: true, canGrow: true)
+            view.layoutSubtreeIfNeeded()
+        }
+        for kind in [CueCardTranscript.Kind.idle, .waiting] {
+            show(kind)
+            XCTAssertTrue(view.settingsButton.isHidden, "\(kind): captions are not off, so no captions button")
+        }
+        show(.off)
+        XCTAssertFalse(view.settingsButton.isHidden, "captions off, strip free")
+        r.daemon.status = .off
+        r.daemon.reason = "captions_off"
+        r.poll.release()
+        await until("the blocked line") { r.strip.contains(L10nKey.hintsNeedCaptions.text) }
+        show(.off)
+        XCTAssertFalse(view.stripSettings.isHidden)
+        XCTAssertTrue(view.settingsButton.isHidden, "captions off but the strip's action wins")
         r.stop()
     }
 

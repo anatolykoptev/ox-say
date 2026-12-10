@@ -47,6 +47,8 @@ final class CueCardView: NSView {
     private(set) var emptyButton: NSButton!
     /// The transcript's one quiet line (nothing recording, captions off, waiting) and the button that opens Settings.
     private(set) var settingsButton: NSButton!
+    /// The transcript says captions are off. With `stripBlocked` it is the only input to the captions Settings button.
+    private var captionsOff = false
     /// The live hints under the toolbar: the newest lines and the quiet line. Inside the card's body area, so a later
     /// merge of the plate and the card carries it along; hidden (and out of the layout) when there is nothing to say.
     let hintsStrip = CueCardTextView(frame: .zero)
@@ -323,8 +325,9 @@ final class CueCardView: NSView {
         super.layout()
         let showStripButton = stripBlocked && !hintsScroll.isHidden
         stripSettings.isHidden = !showStripButton
-        // One Open Settings at a time: the strip's action wins while the strip is blocked, the transcript's otherwise.
-        settingsButton.isHidden = showStripButton
+        // The captions Settings button, decided here and nowhere else: only while captions are off, and only when the
+        // strip has no Open Settings of its own (one at a time; the strip's wins).
+        settingsButton.isHidden = !(captionsOff && !showStripButton)
         if showStripButton {
             let size = stripSettings.fittingSize
             stripSettings.frame = NSRect(x: 14, y: hintsScroll.frame.minY + 2, width: size.width, height: Self.stripButtonHeight - 4)
@@ -396,13 +399,15 @@ final class CueCardView: NSView {
         switch transcript.kind {
         case .lines:
             body = .transcript
+            captionsOff = false
             applyVisibility()
             drawTranscript(transcript.captions, meeting: transcript.meeting, size: size, me: me, them: them)
         case .idle, .off, .waiting:
             body = .quiet
             let line: L10nKey = transcript.kind == .idle ? .cueCardTranscriptIdle : transcript.kind == .off ? .meetingLiveOff : .meetingLiveWaiting
             quietLabel.stringValue = line.text
-            settingsButton.isHidden = transcript.kind != .off
+            captionsOff = transcript.kind == .off
+            needsLayout = true
             applyVisibility()
         }
     }
