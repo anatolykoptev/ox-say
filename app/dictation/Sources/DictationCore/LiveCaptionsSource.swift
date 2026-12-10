@@ -130,7 +130,15 @@ public final class LiveCaptionsSource {
 
     /// Whether hints may still be asked for `id`: the daemon has not said the recording is over. LiveHints stops sending
     /// notes with the same answer.
-    public func hintsEligible(_ id: String) -> Bool { feeds[id]?.state?.recording ?? true }
+    /// The daemon's word outlives the feed: a pruned feed (card hidden, window closed) must not make an ended recording
+    /// eligible again, so a meeting seen as not recording stays in `endedRecordings`. A meeting never seen is eligible: a
+    /// fresh recording has no feed until its first poll.
+    public func hintsEligible(_ id: String) -> Bool {
+        !endedRecordings.contains(id) && !targeting.stopped.contains(id) && (feeds[id]?.state?.recording ?? true)
+    }
+
+    /// Meetings the daemon has said are not recording. Never pruned with the feeds.
+    private var endedRecordings = Set<String>()
 
     private func dropHints(_ id: String) {
         guard var feed = feeds[id] else { return }
@@ -180,14 +188,14 @@ public final class LiveCaptionsSource {
     private var hintsEpoch = 0
 
     private var hintsTarget: String? {
-        guard let hints, hints.recording, !targeting.stopped.contains(hints.meeting), !targeting.gaveUp.contains(hints.meeting) else { return nil }
+        guard let hints, hints.recording, hintsEligible(hints.meeting), !targeting.stopped.contains(hints.meeting), !targeting.gaveUp.contains(hints.meeting) else { return nil }
         return hints.meeting
     }
 
     /// The hints cursor to send with the poll of `id`, nil when the hints do not want it (so the request asks nothing of
     /// the hint worker): they want this meeting, this app records it, and the daemon has not said it is over.
     private func hintsAfter(_ id: String) -> Int? {
-        guard hintsTarget == id, feeds[id]?.state?.recording ?? true else { return nil }
+        guard hintsTarget == id, hintsEligible(id) else { return nil }
         return feeds[id]?.hintsCursor ?? 0
     }
 
@@ -265,6 +273,7 @@ public final class LiveCaptionsSource {
     }
 
     private func store(_ feed: LiveFeed, for id: String) {
+        if feed.state?.recording == false { endedRecordings.insert(id) }
         guard feeds[id] != feed else { return }
         feeds[id] = feed
         notify(.changed(id))

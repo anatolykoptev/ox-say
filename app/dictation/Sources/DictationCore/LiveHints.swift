@@ -50,6 +50,10 @@ public final class LiveHints: ObservableObject {
     private enum Op: Equatable { case put(String), delete(String) }
     private var queue: [Op] = []
     private var draining = false
+    /// Whether the daemon's session for `active` is settled: every DELETE and PUT queued when the demand began has
+    /// finished. Until then the source is told the hints are not wanted (captions keep polling), or a read could renew the
+    /// session that is about to be ended and its hints would pass the new epoch's check.
+    private var settled = false
     /// The preference as an observable value, for the switch in the card's header and the one in Settings. The defaults
     /// key stays the truth (`isOn`); this only says that it moved.
     @Published public private(set) var enabled: Bool
@@ -114,9 +118,15 @@ public final class LiveHints: ObservableObject {
         let previous = active
         active = wanted
         contextAnswered = false
-        source.setHints(wanted.map { .init(meeting: $0, recording: true) })
+        settled = false
+        publishDemand()
         if let previous { end(previous) }
         if let wanted { send(wanted) }
+    }
+
+    /// Tells the source what the hints want: the meeting, and `recording` only once its session is settled.
+    private func publishDemand() {
+        source.setHints(active.map { .init(meeting: $0, recording: settled) })
     }
 
     /// Asks for the context to be sent. Updates queued behind each other are one: the text is read when the PUT leaves.
@@ -149,7 +159,10 @@ public final class LiveHints: ObservableObject {
                     try? await self.delete(id)
                 }
             }
-            self?.draining = false
+            guard let self else { return }
+            self.draining = false
+            // Everything owed is done (or failed and will be asked again): the hints may be read now.
+            if self.active != nil, !self.settled { self.settled = true; self.publishDemand() }
         }
     }
 
