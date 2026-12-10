@@ -260,3 +260,39 @@ func TestRecycleReturnsOnCancelWhileKilling(t *testing.T) {
 	}
 	t.Fatal("the old child survived: the kill must continue after the cancel")
 }
+
+// The waiter closes c.done before onExit takes s.mu to clear s.child, and a
+// stop returns on c.done. In that gap Status must not report the dead child:
+// the notes-model trial reads the resident engines right after its stop, and
+// a PID here made its memory gate count a model that was already freed (CI
+// run 48510299919, ~1 in 600 under load). The gap is held open
+// deterministically: the test owns s.mu, so onExit cannot run.
+// Mutation: supervisor.go statusLocked, drop `&& !childExited(c)` -> RED.
+func TestStatusDoesNotReportAnExitedChildBeforeItIsReaped(t *testing.T) {
+	sup := recycleSup(t, 5*time.Second)
+	if _, err := sup.EnsureReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	sup.mu.Lock()
+	c := sup.child
+	c.userStop = true
+	if err := c.cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		sup.mu.Unlock()
+		t.Fatal(err)
+	}
+	select {
+	case <-c.done: // exited; onExit is parked on s.mu, s.child still set
+	case <-time.After(5 * time.Second):
+		sup.mu.Unlock()
+		t.Fatal("the child did not exit")
+	}
+	if sup.child != c {
+		sup.mu.Unlock()
+		t.Fatal("test premise broken: the child was reaped under the lock")
+	}
+	st := sup.statusLocked()
+	sup.mu.Unlock()
+	if st.PID != 0 || st.BaseURL != "" {
+		t.Fatalf("Status reports pid %d url %q for an exited child", st.PID, st.BaseURL)
+	}
+}

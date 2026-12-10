@@ -944,8 +944,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             cueCardKeyTitle: { [unowned self] in self.cueCardKey != nil ? CueCardShortcut.title : nil },
             showCueCard: { [unowned self] in self.cueCard.show() },
             cueCardChanged: { [unowned self] in self.cueCard.refresh() },
-            setCueCardMode: { [unowned self] mode in self.cueCard.setMode(mode) },
-            cueCardMode: cueCard.preference,
             liveHints: liveHints,
             liveCaptions: liveCaptions,
             pickVoice: { [unowned self] slot, voice in
