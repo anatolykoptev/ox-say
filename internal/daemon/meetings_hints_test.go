@@ -514,28 +514,49 @@ func TestHintReplyInTheRecordingEndWindowIsDropped(t *testing.T) {
 func TestHintLeaseWatcherSurvivesARenewalRace(t *testing.T) {
 	r := newHintDaemonRig(t, "[skip]\n", false)
 	orig := r.clock.Now
-	var armed atomic.Bool
+	var armed, renewed atomic.Bool
 	r.d.hints.now = func() time.Time {
-		if armed.Load() && fromWatchLease() && r.d.hints.mu.TryLock() {
-			if sess := r.d.hints.sessions[r.id]; sess != nil && armed.CompareAndSwap(true, false) {
-				sess.leaseUntil = orig().Add(meeting.HintLease)
+		if armed.Load() && fromWatchLease() {
+			// The unlocked read of the old watcher: take the lock for real (retrying against the test's own polling).
+			// A watcher that reads the clock under the lock itself never gets here, and the retries give up.
+			for range 200 {
+				if r.d.hints.mu.TryLock() {
+					if sess := r.d.hints.sessions[r.id]; sess != nil && armed.CompareAndSwap(true, false) {
+						sess.leaseUntil = orig().Add(meeting.HintLease)
+						renewed.Store(true)
+					}
+					r.d.hints.mu.Unlock()
+					break
+				}
+				time.Sleep(time.Millisecond)
 			}
-			r.d.hints.mu.Unlock()
 		}
 		return orig()
+	}
+	sessionsEmpty := func() bool {
+		r.d.hints.mu.Lock()
+		defer r.d.hints.mu.Unlock()
+		return len(r.d.hints.sessions) == 0
 	}
 	if _, code := putHintSession(t, r.mux, r.id, "synthetic notes"); code != http.StatusOK {
 		t.Fatalf("PUT = %d", code)
 	}
 	waitUntil(t, 5*time.Second, "the lease watcher's first timer", func() bool { return r.clock.timerCount() == 1 })
 	armed.Store(true)
-	r.clock.Advance(meeting.HintLease) // the watcher wakes on the old deadline; the hook renews under it
-	r.clock.Advance(meeting.HintLease + time.Second)
-	waitUntil(t, 5*time.Second, "the idle session to be reaped (no poll renewed it)", func() bool {
-		r.d.hints.mu.Lock()
-		defer r.d.hints.mu.Unlock()
-		return len(r.d.hints.sessions) == 0
+	r.clock.Advance(meeting.HintLease) // the watcher wakes on the old deadline
+	waitUntil(t, 5*time.Second, "the watcher's decision (a renewal under it, or the reap)", func() bool {
+		return renewed.Load() || sessionsEmpty()
 	})
+	if renewed.Load() {
+		// Move to the renewed deadline only once the watcher is waiting for it. A watcher that gave up never
+		// registers that timer: the wait times out and the assertion below fails on the leaked session.
+		deadline := time.Now().Add(time.Second)
+		for r.clock.timerCount() != 1 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		r.clock.Advance(meeting.HintLease + time.Second)
+	}
+	waitUntil(t, 5*time.Second, "the idle session to be reaped (no poll renewed it)", sessionsEmpty)
 }
 
 func fromWatchLease() bool {

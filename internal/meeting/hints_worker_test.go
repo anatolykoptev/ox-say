@@ -778,7 +778,11 @@ func TestHintWorkerLaterCaptionsStayPendingForTheNextCall(t *testing.T) {
 	}
 	waitFor(t, "the follow-up timer", func() bool { return r.clock.hasTimerWithin(hintQuestionGap + time.Second) })
 	r.clock.Advance(hintQuestionGap)
-	waitFor(t, "the second call", func() bool { return r.provider.count() == 2 })
+	waitFor(t, "the second prompt to be published", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(prompts) >= 2
+	})
 	mu.Lock()
 	second := prompts[1]
 	mu.Unlock()
