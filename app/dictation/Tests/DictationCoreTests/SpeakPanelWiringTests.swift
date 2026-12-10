@@ -251,7 +251,6 @@ final class SpeakPanelWiringTests: XCTestCase {
             ("func codePack(_ pack: CodePack) -> Binding<Bool> {", "self.actions.setCodePack(pack, $0)"),
             ("var cueCardText: Binding<String> {", "self.actions.setCueCardText(self.data.cueCardText)"),
             ("var cueCardBackground: Binding<Double> {", "self.actions.setCueCardBackground($0)"),
-            ("var cueCardMode: Binding<CueCardMode> {", "self.actions.setCueCardMode($0)"),
             ("var hintsOn: Binding<Bool> {", "self.actions.setHintsOn($0)"),
         ]
         for (signature, setter) in bindings {

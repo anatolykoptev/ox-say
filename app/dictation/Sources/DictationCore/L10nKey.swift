@@ -255,6 +255,8 @@ public enum L10nKey: String, CaseIterable {
     case hintsStatusGoMeetings = "hints.status.go_meetings"
     case hintsStatusTurnOnCaptions = "hints.status.turn_on_captions"
     case hintsStatusModelMissing = "hints.status.model_missing"
+    case hintsStatusCheckingCaptions = "hints.status.checking_captions"
+    case hintsStatusModelUnconfirmed = "hints.status.model_unconfirmed"
     case settingsLLMEndpointSection = "settings.llm_endpoint.section"
     case meetingAudioDeleted = "meeting.audio_deleted"
     case meetingSpeakerYou = "meeting.speaker.you"

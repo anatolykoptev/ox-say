@@ -69,7 +69,8 @@ public enum PreviewData {
                     VoiceEntry(id: "warm-narrator", label: ru ? "Тёплый рассказчик" : "Warm narrator",
                                kind: .designed(ru ? "тёплый голос рассказчика" : "a warm storyteller's voice")),
                 ]),
-            about: AboutValues(version: "0.2.0", engineRunning: true, startAtLogin: true))
+            about: AboutValues(version: "0.2.0", engineRunning: true, startAtLogin: true),
+            hintsOn: true)
     }
 
     /// The same data with a recording running now.

@@ -134,12 +134,12 @@ struct SettingsPage: View {
     /// status line is one pure function (`HintsReadiness`) over the values this page already holds.
     private var hints: some View {
         let on = model.data.hintsOn
-        let readiness = HintsReadiness.resolve(on: on, model.data.meetingSettings)
+        let readiness = HintsReadiness.resolve(on: on, model.data.meetingSettings, captionsSaving: model.captionsSaving)
         return Section {
             Toggle(L10nKey.hintsToggle.text, isOn: model.hintsOn)
             // Read-only until the daemon offers a provider choice: no disabled "coming soon" row.
             LabeledContent(L10nKey.hintsModel.text, value: L10nKey.hintsModelLocal.text).disabled(!on)
-            LabeledContent(L10nKey.hintsStatus.text) { hintsStatus(readiness) }
+            LabeledContent(L10nKey.hintsStatus.text) { hintsStatus(readiness) }.disabled(!on)
             Button(L10nKey.cueCardShow.text) { model.actions.showCueCard() }
         } header: {
             Text(L10nKey.hintsTitle.text)

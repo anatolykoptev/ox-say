@@ -171,10 +171,12 @@ public struct NotesStatus: Equatable {
     /// What the upgrade would download, in bytes, as the daemon counts it (the MLX default's files and the engine pack
     /// while it is missing); nil when the daemon names no upgrade. The app holds no catalog: this is its only size.
     public var installBytes: Int64?
+    /// "external" when the notes run on a model server that is already up (configured or discovered); nil otherwise.
+    public var engine: String?
 
     public init(available: Bool = false, reasonCode: String? = nil, installing: Bool = false,
                 progressPercent: Int = 0, installError: String? = nil, installErrorCode: String? = nil,
-                fallback: String? = nil, installBytes: Int64? = nil) {
+                fallback: String? = nil, installBytes: Int64? = nil, engine: String? = nil) {
         self.available = available
         self.reasonCode = reasonCode
         self.installing = installing
@@ -183,6 +185,7 @@ public struct NotesStatus: Equatable {
         self.installErrorCode = installErrorCode
         self.fallback = fallback
         self.installBytes = installBytes
+        self.engine = engine
     }
 
     /// The download is what the daemon says would fix it.
@@ -211,6 +214,6 @@ public struct NotesStatus: Equatable {
         return NotesStatus(available: obj["available"] as? Bool ?? false, reasonCode: text("reason_code"),
                            installing: obj["installing"] as? Bool ?? false,
                            progressPercent: obj["progress_pct"] as? Int ?? 0, installError: text("install_error"), installErrorCode: text("install_error_code"),
-                           fallback: text("fallback"), installBytes: (obj["install_bytes"] as? NSNumber)?.int64Value)
+                           fallback: text("fallback"), installBytes: (obj["install_bytes"] as? NSNumber)?.int64Value, engine: text("engine"))
     }
 }

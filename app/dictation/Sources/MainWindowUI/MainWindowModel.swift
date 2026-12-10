@@ -47,6 +47,8 @@ public final class MainWindowModel: ObservableObject {
     @Published public var appsExpanded = false
     /// The Settings section a deep link points at (`MainRoute.settingsAnchor`); the page scrolls to it and clears it.
     @Published public var settingsAnchor: SettingsAnchor?
+    /// A live-captions save is in flight (the app sets it): the hints status waits for the daemon's answer.
+    @Published public var captionsSaving = false
     /// "Now", for the day headings; a test or the harness pins it.
     public var clock: () -> Date = { Date() }
 
@@ -187,11 +189,6 @@ public final class MainWindowModel: ObservableObject {
     var cueCardText: Binding<String> {
         Binding(get: { self.data.cueCardText },
                 set: { self.data.cueCardText = CueCardStore.cap($0); self.actions.setCueCardText(self.data.cueCardText) })
-    }
-
-    var cueCardMode: Binding<CueCardMode> {
-        Binding(get: { self.data.cueCardMode },
-                set: { self.data.cueCardMode = $0; self.actions.setCueCardMode($0) })
     }
 
     var hintsOn: Binding<Bool> {

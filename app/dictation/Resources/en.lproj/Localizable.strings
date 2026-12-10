@@ -242,7 +242,7 @@
 "hints.held" = "Hints are paused for a moment.";
 "hints.failed" = "Hints are not available right now.";
 "hints.need_captions" = "Hints need live captions during a meeting.";
-"hints.settings_off" = "OxSay could not read which model gives hints. Choose it again in Settings.";
+"hints.settings_off" = "OxSay could not read the hints setting. Open Settings and check it.";
 "hints.unverified" = "Unverified";
 "hints.title" = "Hints during a call";
 "hints.toggle" = "Show hints";
@@ -257,6 +257,8 @@
 "hints.status.go_meetings" = "Go to call recording";
 "hints.status.turn_on_captions" = "Turn on captions";
 "hints.status.model_missing" = "The notes model is not downloaded yet.";
+"hints.status.checking_captions" = "Checking captions…";
+"hints.status.model_unconfirmed" = "The notes model runs on a separate server; OxSay does not check that it answers.";
 "settings.llm_endpoint.section" = "Model for other apps";
 "cuecard.hints" = "Live hints";
 "meeting.audio_deleted" = "The audio was deleted after the keep period. The notes and the transcript are still here.";

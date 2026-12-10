@@ -6,8 +6,9 @@ import XCTest
 /// and the page's wiring. Each test names the call site whose revert turns it RED.
 final class HintsReadinessTests: XCTestCase {
     private func resolve(on: Bool = true, meetings: Bool = true, captions: Bool = true, verified: Bool = true,
-                         writer: NotesWriterState = .ready) -> HintsReadiness {
-        HintsReadiness.resolve(on: on, meetingsEnabled: meetings, captionsOn: captions, captionsVerified: verified, notesWriter: writer)
+                         saving: Bool = false, writer: NotesWriterState = .ready, external: Bool = false) -> HintsReadiness {
+        HintsReadiness.resolve(on: on, meetingsEnabled: meetings, captionsOn: captions, captionsVerified: verified,
+                               captionsSaving: saving, notesWriter: writer, notesExternal: external)
     }
 
     private func values(_ configure: (inout MeetingSettingsValues) -> Void = { _ in }) -> MeetingSettingsValues {
@@ -87,15 +88,46 @@ final class HintsReadinessTests: XCTestCase {
         XCTAssertNil(unavailable.action)
     }
 
-    func testRow9ReadyIncludingAFailedEngineThatStillWritesNotes() {
-        for writer in [NotesWriterState.ready, .engineFailed(.settingsNotesWriterEngineFailed)] {
-            let r = resolve(writer: writer)
-            XCTAssertEqual(r, .ready)
-            XCTAssertEqual(r.symbol, "checkmark.circle.fill")
-            XCTAssertEqual(r.tone, .green)
-            XCTAssertEqual(r.message, .hintsStatusReady)
+    func testRow9ReadyOnlyForTheDaemonsOwnHealthyModel() {
+        let r = resolve(writer: .ready)
+        XCTAssertEqual(r, .ready)
+        XCTAssertEqual(r.symbol, "checkmark.circle.fill")
+        XCTAssertEqual(r.tone, .green)
+        XCTAssertEqual(r.message, .hintsStatusReady)
+        XCTAssertNil(r.action)
+    }
+
+    /// The last start of the notes model was refused: a warning, not a green line.
+    func testAFailedEngineStartIsAWarningNotReady() {
+        let r = resolve(writer: .engineFailed(.settingsNotesWriterEngineFailed))
+        XCTAssertEqual(r, .modelEngineFailed)
+        XCTAssertEqual(r.tone, .orange)
+        XCTAssertEqual(r.symbol, "exclamationmark.triangle.fill")
+        XCTAssertEqual(r.message, .settingsNotesWriterEngineFailed)
+        XCTAssertNil(r.action)
+    }
+
+    /// A model server that is configured or discovered is "available" by /status without being asked: neutral, never green.
+    func testAnExternalModelServerIsNeutralUntilConfirmed() {
+        let r = resolve(writer: .ready, external: true)
+        XCTAssertEqual(r, .modelUnconfirmed)
+        XCTAssertEqual(r.tone, .secondary)
+        XCTAssertEqual(r.message, .hintsStatusModelUnconfirmed)
+        XCTAssertNil(r.action)
+        XCTAssertEqual(resolve(writer: .missing, external: true), .modelMissing, "a missing model is still said first")
+    }
+
+    /// While a captions save runs the status is neutral; it is neither ready nor "captions off".
+    func testWhileCaptionsAreSavingTheStatusWaits() {
+        for captions in [true, false] {
+            let r = resolve(captions: captions, saving: true)
+            XCTAssertEqual(r, .checkingCaptions)
+            XCTAssertEqual(r.tone, .secondary)
+            XCTAssertEqual(r.message, .hintsStatusCheckingCaptions)
             XCTAssertNil(r.action)
         }
+        XCTAssertEqual(resolve(meetings: false, saving: true), .needsMeetings, "Meetings off still wins")
+        XCTAssertEqual(resolve(on: false, saving: true), .off)
     }
 
     func testPrecedenceIsTheTableOrder() {
@@ -107,7 +139,8 @@ final class HintsReadinessTests: XCTestCase {
     func testNoRowCarriesMoreThanOneActionAndEveryStateHasWords() {
         let all: [HintsReadiness] = [.off, .needsMeetings, .captionsUnknown, .needsCaptions, .modelMissing,
                                      .modelDownloading(percent: 1), .modelDownloadFailed(.settingsNotesWriterDownloadNetwork),
-                                     .modelUnavailable(.settingsNotesWriterDownloadOther), .ready]
+                                     .modelUnavailable(.settingsNotesWriterDownloadOther), .checkingCaptions, .modelEngineFailed,
+                                     .modelUnconfirmed, .ready]
         for state in all where state != .modelDownloading(percent: 1) {
             let key = state.message
             XCTAssertNotNil(key, "\(state)")
@@ -125,6 +158,8 @@ final class HintsReadinessTests: XCTestCase {
         XCTAssertEqual(HintsReadiness.resolve(on: true, values { $0.liveCaptions = false; $0.liveCaptionsVerified = false }), .captionsUnknown)
         XCTAssertEqual(HintsReadiness.resolve(on: true, values { $0.liveCaptions = true; $0.notesWriter = .missing }), .modelMissing)
         XCTAssertEqual(HintsReadiness.resolve(on: true, values { $0.liveCaptions = true }), .ready)
+        XCTAssertEqual(HintsReadiness.resolve(on: true, values { $0.liveCaptions = true; $0.notesExternal = true }), .modelUnconfirmed)
+        XCTAssertEqual(HintsReadiness.resolve(on: true, values { $0.liveCaptions = true }, captionsSaving: true), .checkingCaptions)
     }
 
     // MARK: the captions action
@@ -166,18 +201,29 @@ final class HintsReadinessTests: XCTestCase {
 
     // MARK: the default
 
-    /// Call site: `LiveHints.preference`. Reverting it to `defaults.bool(forKey:)` makes the first assertion RED.
+    /// A fresh install: nothing written, the observable value Settings and the card start from AND the key read both say on.
+    /// Call site: `LiveHints.init` and `LiveHints.preference`. Reverting `enabled = Self.preference(defaults)` to
+    /// `defaults.bool(forKey:)` makes the first assertion RED.
     @MainActor func testHintsAreOnWhenTheKeyWasNeverWritten() {
-        let d = UserDefaults(suiteName: "hints-default-\(UUID().uuidString)")!
-        XCTAssertTrue(LiveHints.preference(d))
+        let hints = makeHints(UserDefaults(suiteName: "hints-default-\(UUID().uuidString)")!)
+        XCTAssertTrue(hints.enabled, "the observable value starts on")
+        XCTAssertTrue(hints.isOn, "the key read says on")
     }
 
     @MainActor func testAnExplicitOffStaysOff() {
         let d = UserDefaults(suiteName: "hints-default-\(UUID().uuidString)")!
         d.set(false, forKey: LiveHints.defaultsKey)
-        XCTAssertFalse(LiveHints.preference(d))
+        let hints = makeHints(d)
+        XCTAssertFalse(hints.enabled)
+        XCTAssertFalse(hints.isOn)
         d.set(true, forKey: LiveHints.defaultsKey)
-        XCTAssertTrue(LiveHints.preference(d))
+        XCTAssertTrue(makeHints(d).enabled)
+    }
+
+    @MainActor private func makeHints(_ defaults: UserDefaults) -> LiveHints {
+        let source = LiveCaptionsSource(read: { _, _, _ in throw URLError(.cancelled) }, pause: { _ in })
+        return LiveHints(defaults: defaults, source: source, put: { _, _, _, _ in "" }, delete: { _ in },
+                         notes: { "" }, language: { "" }, recordingID: { nil })
     }
 
     // MARK: the page (source pins; update with the page)
@@ -225,13 +271,56 @@ final class HintsReadinessTests: XCTestCase {
         XCTAssertTrue(text.contains("case .turnOnCaptions: model.setMeetingSettings(HintsReadiness.turningOnCaptions(model.data.meetingSettings))"))
         XCTAssertTrue(text.contains("case .downloadModel: model.actions.downloadNotesWriter()"))
         XCTAssertTrue(text.contains("case .goToMeetings: model.settingsAnchor = HintsReadiness.anchor(of: action)"))
-        XCTAssertTrue(text.contains("HintsReadiness.resolve(on: on, model.data.meetingSettings)"))
+        XCTAssertTrue(text.contains("HintsReadiness.resolve(on: on, model.data.meetingSettings, captionsSaving: model.captionsSaving)"))
+        XCTAssertTrue(text.contains("LabeledContent(L10nKey.hintsStatus.text) { hintsStatus(readiness) }.disabled(!on)"),
+                      "the whole status row dims with the hints off")
+    }
+
+    private func windowSource() throws -> String {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: root.appendingPathComponent("Sources/OxSayDictation/MainWindowSource.swift"), encoding: .utf8)
     }
 
     /// Mutation: MainWindowSource.apply, drop the anchor line -> RED.
     func testTheWindowPassesTheRouteAnchorToThePage() throws {
+        XCTAssertTrue(try windowSource().contains("if let anchor = route.settingsAnchor { model.settingsAnchor = anchor }"))
+    }
+
+    /// The captions save marks the status as waiting and always lets go; a refused save leaves the value unverified.
+    /// Mutations: drop `model.captionsSaving = true`, or the `= false` in liveSaveFinished, or the unverified line -> RED.
+    func testACaptionsSaveHoldsTheStatusUntilTheDaemonAnswers() throws {
+        let source = try windowSource()
+        XCTAssertTrue(source.contains("model.captionsSaving = true\n            liveSaves.submit(on)"))
+        let finished = try XCTUnwrap(source.range(of: "private func liveSaveFinished("))
+        let body = String(source[finished.upperBound...].prefix(700))
+        XCTAssertTrue(body.contains("model.captionsSaving = false"))
+        XCTAssertTrue(body.contains("model.data.meetingSettings.liveCaptionsVerified = false"), "a failed save leaves no green status")
+    }
+
+    /// The writer row follows the /status of the same pass (the settings read can finish first).
+    /// Mutations: drop either `applyNotesStatus` call, or `notesExternal = ...` -> RED.
+    func testTheNotesRowFollowsTheStatusOfThePass() throws {
+        let source = try windowSource()
+        XCTAssertTrue(source.contains("await status.value\n                // The settings read may have finished before /status: the writer row follows the status of this pass.\n                applyNotesStatus(host.daemonStatus()?.notes)"))
+        XCTAssertTrue(source.contains("applyNotesStatus(notes)"), "the settings read applies it too")
+        XCTAssertTrue(source.contains("model.data.meetingSettings.notesExternal = notes?.engine == \"external\""))
+    }
+
+    /// The daemon names an external model server in /status; the app reads it. Mutation: NotesStatus.decode drops `engine` -> RED.
+    func testNotesStatusCarriesTheEngine() {
+        XCTAssertEqual(NotesStatus.decode(["available": true, "engine": "external"]).engine, "external")
+        XCTAssertNil(NotesStatus.decode(["available": true]).engine)
+    }
+
+    /// The window data has no second default of the hints preference, and no card-mode copy.
+    /// Mutations: restore `hintsOn: Bool = true`, or `cueCardMode` in WindowData -> RED.
+    func testTheWindowDataHoldsNoOwnDefaultAndNoCardMode() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let source = try String(contentsOf: root.appendingPathComponent("Sources/OxSayDictation/MainWindowSource.swift"), encoding: .utf8)
-        XCTAssertTrue(source.contains("if let anchor = route.settingsAnchor { model.settingsAnchor = anchor }"))
+        let data = try String(contentsOf: root.appendingPathComponent("Sources/MainWindowUI/WindowData.swift"), encoding: .utf8)
+        XCTAssertTrue(data.contains("hintsOn: Bool) {"))
+        XCTAssertFalse(data.contains("cueCardMode"))
+        let source = try windowSource()
+        XCTAssertTrue(source.contains("hintsOn: host.liveHints.isOn)"), "the first values come from the one preference")
+        XCTAssertFalse(source.contains("cueCardMode"))
     }
 }
