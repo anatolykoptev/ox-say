@@ -497,7 +497,8 @@ final class LiveHintsTests: XCTestCase {
     // MARK: review fixes (PR #795)
 
     /// A PUT queued by a demand that ended before the task ran is never sent.
-    /// Mutation: LiveHints.drain, delete the `active == id` check before the PUT -> RED.
+    /// Mutation: LiveHints.end, delete `queue.removeAll { $0 == .put(id) }` AND the `active == id` check in drain -> RED
+    /// (either guard alone is enough, so they are deliberately redundant).
     func testAQueuedPutIsNotSentAfterTheDemandEnded() async {
         let r = rig()
         r.hints.setConsumer(.card, wants: true)

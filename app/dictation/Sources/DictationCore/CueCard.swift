@@ -104,11 +104,15 @@ public enum CueCardPlacement {
     public static let minBodyHeight: CGFloat = 60
     /// The space between the strip and the body.
     public static let stripGap: CGFloat = 2
+    /// The preview footer's distance from the card's bottom edge, and from the body above it.
+    public static let footerInset: CGFloat = 8
+    public static let footerGap: CGFloat = 4
 
-    /// The hints strip's height: what its text needs, but never so much that the body is left under `minBodyHeight`.
-    /// What does not fit scrolls inside the strip.
-    public static func hintsHeight(content: CGFloat, card: CGFloat) -> CGFloat {
-        min(content, max(0, card - headerHeight - minBodyHeight - stripGap))
+    /// The hints strip's height: what its text needs, but never so much that the body is left under `minBodyHeight`
+    /// once the header, the gap and the footer's reserve (its height, inset and gap) are taken out. What does not fit
+    /// scrolls inside the strip.
+    public static func hintsHeight(content: CGFloat, card: CGFloat, footer: CGFloat = 0) -> CGFloat {
+        min(content, max(0, card - headerHeight - stripGap - minBodyHeight - footer))
     }
     /// How much of a remembered frame must still be visible to be taken back.
     static let minimumOverlap = 60.0

@@ -125,7 +125,7 @@ final class CueCardView: NSView {
         scrollTopToHeader = scroll.topAnchor.constraint(equalTo: header.bottomAnchor)
         scrollTopToStrip = scroll.topAnchor.constraint(equalTo: hintsScroll.bottomAnchor, constant: CueCardPlacement.stripGap)
         scrollBottomToCard = scroll.bottomAnchor.constraint(equalTo: bottomAnchor)
-        scrollBottomToFooter = scroll.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -4)
+        scrollBottomToFooter = scroll.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -CueCardPlacement.footerGap)
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: topAnchor),
             header.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -147,7 +147,7 @@ final class CueCardView: NSView {
             quiet.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -20),
             footer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
             footer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            footer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            footer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -CueCardPlacement.footerInset),
         ])
     }
 
@@ -242,13 +242,26 @@ final class CueCardView: NSView {
     }
 
     /// The strip is as tall as its text, up to what leaves the body its minimum; the rest scrolls inside it.
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsLayout = true
+    }
+
     override func layout() {
         if !hintsScroll.isHidden, let container = hintsStrip.textContainer, let manager = hintsStrip.layoutManager {
             hintsStrip.frame.size.width = bounds.width
             container.containerSize = NSSize(width: max(0, bounds.width - 28), height: .greatestFiniteMagnitude)
             manager.ensureLayout(for: container)
             let content = ceil(manager.usedRect(for: container).height) + 2
-            hintsHeight.constant = CueCardPlacement.hintsHeight(content: content, card: bounds.height)
+            // The body's real bottom anchor: the card edge, or the footer above it with its inset and its gap.
+            var footerReserve: CGFloat = 0
+            if !footer.isHidden {
+                let width = max(0, bounds.width - 28)
+                let height = ceil(footer.attributedStringValue.boundingRect(
+                    with: NSSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin]).height)
+                footerReserve = height + CueCardPlacement.footerInset + CueCardPlacement.footerGap
+            }
+            hintsHeight.constant = CueCardPlacement.hintsHeight(content: content, card: bounds.height, footer: footerReserve)
         }
         super.layout()
     }
@@ -362,7 +375,7 @@ final class CueCardView: NSView {
     }
 
     /// The footer's lines; none hides it and gives the body the room.
-    private func setFooter(_ lines: [String]) {
+    func setFooter(_ lines: [String]) {
         footer.stringValue = lines.joined(separator: "\n")
         let has = !lines.isEmpty
         footer.isHidden = !has || isCollapsed

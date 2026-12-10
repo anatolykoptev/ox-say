@@ -171,17 +171,24 @@ final class CueCardHintsTests: XCTestCase {
         r.card.show()
         await until("hints") { r.source.feeds["m1"]?.hints.count == 3 }
         let card = r.card.panel!.card
-        card.frame = NSRect(x: 0, y: 0, width: 280, height: 160)
+        // In the panel, as in the app: the window pins the card's size (a bare view would let its constraints grow it).
+        r.card.panel!.setContentSize(NSSize(width: 280, height: 160))
         card.layoutSubtreeIfNeeded()
         XCTAssertFalse(card.hintsScroll.isHidden)
         XCTAssertLessThanOrEqual(card.hintsScroll.frame.height, 160 - CueCardPlacement.headerHeight - CueCardPlacement.minBodyHeight - CueCardPlacement.stripGap)
         XCTAssertGreaterThanOrEqual(card.scroll.frame.height, CueCardPlacement.minBodyHeight)
+        // The preview footer sits under the body: its height, inset and gap come out of the strip too, never the body.
+        card.setFooter(["The call is still being processed.", "Preview text, the final one replaces it."])
+        r.card.panel!.setContentSize(NSSize(width: 280, height: CueCardPlacement.minSize.height + 60))
+        card.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThanOrEqual(card.scroll.frame.height, CueCardPlacement.minBodyHeight, "the footer must not eat the body")
         r.stop()
     }
 
-    func testTheHintsHeightIsBoundedByTheCard() {
+    func testTheHintsHeightIsBoundedByTheCardAndTheFooter() {
         XCTAssertEqual(CueCardPlacement.hintsHeight(content: 30, card: 260), 30)
-        XCTAssertEqual(CueCardPlacement.hintsHeight(content: 400, card: 260), 260 - 28 - 60 - 2)
+        XCTAssertEqual(CueCardPlacement.hintsHeight(content: 400, card: 260), 260 - 28 - 2 - 60)
+        XCTAssertEqual(CueCardPlacement.hintsHeight(content: 400, card: 260, footer: 40), 260 - 28 - 2 - 60 - 40)
         XCTAssertEqual(CueCardPlacement.hintsHeight(content: 400, card: 50), 0)
     }
 
