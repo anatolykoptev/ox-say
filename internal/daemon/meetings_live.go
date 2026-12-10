@@ -140,6 +140,8 @@ type liveManager struct {
 	settingsWarned atomic.Bool
 	// decodeMu is the one decode in flight across every recording (decoder).
 	decodeMu sync.Mutex
+	// tick overrides the worker idle tick in tests; zero uses LiveWorker's default.
+	tick time.Duration
 	// lowPower and powerAt cache the Low Power Mode read (liveLowPower), under powerMu.
 	powerMu  sync.Mutex
 	lowPower bool
@@ -200,10 +202,12 @@ func (m *liveManager) ensure(id string) {
 			// a read that failed for another reason than "gone" says nothing about the recording: keep going
 			return err == nil && cur.Status == meeting.StatusRecording || err != nil && !errors.Is(err, meeting.ErrNotFound)
 		},
-		Hold:    d.liveHold,
-		Decode:  m.decoder(),
-		Correct: func(s string) string { return d.corrector()(s) }, // pairs are cached by file mtime: a pair filed mid-call applies
-		Log:     d.log,
+		Hold:      d.liveHold,
+		Decode:    m.decoder(),
+		Correct:   func(s string) string { return d.corrector()(s) }, // pairs are cached by file mtime: a pair filed mid-call applies
+		OnCaption: func(seg meeting.LiveSegment) { d.hints.caption(id, seg) },
+		Log:       d.log,
+		Tick:      m.tick,
 	})
 	if err != nil {
 		d.log.Warn("meeting: live captions did not start", slog.Any("error", err))
@@ -216,6 +220,7 @@ func (m *liveManager) ensure(id string) {
 	go func() {
 		defer m.wg.Done()
 		w.Run(ctx)
+		d.hints.revokeInflight(id)
 		m.mu.Lock()
 		if m.workers[id] == e {
 			delete(m.workers, id)
@@ -303,6 +308,8 @@ type liveAnswer struct {
 	// Next is the cursor: ask again with after=Next.
 	Next  int       `json:"next"`
 	State liveState `json:"state"`
+	// Hints is present only when the request carried hints_after; meeting_live's output type does not expose it.
+	Hints *hintsAnswer `json:"hints,omitempty"`
 	// highest is the largest seq in the meeting's captions, and ahead that the cursor asked for was above it
 	// (set by meeting_live); neither is on the wire.
 	highest int
@@ -362,10 +369,27 @@ func (d *Daemon) handleMeetingLive(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = min(n, liveMaxLimit)
 	}
-	out, err := d.Live(r.PathValue("id"), after, limit)
+	hintsAfter := 0
+	_, withHints := r.URL.Query()["hints_after"]
+	if withHints {
+		if v := r.URL.Query().Get("hints_after"); v != "" {
+			n, err := strconv.Atoi(strings.TrimSpace(v))
+			if err != nil || n < 0 {
+				writeErr(w, http.StatusBadRequest, "hints_after must be a whole number, 0 or more")
+				return
+			}
+			hintsAfter = n
+		}
+	}
+	id := r.PathValue("id")
+	out, err := d.Live(id, after, limit)
 	if err != nil {
 		d.writeMeetingErr(w, err)
 		return
+	}
+	if withHints {
+		hints, _ := d.hints.read(id, hintsAfter)
+		out.Hints = &hints
 	}
 	w.Header().Set("Cache-Control", "no-store") // a call's text is not for a cache
 	writeJSON(w, http.StatusOK, out)

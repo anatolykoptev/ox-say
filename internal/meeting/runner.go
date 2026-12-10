@@ -100,6 +100,11 @@ type Deps struct {
 	// RosterMu serializes the recording-end status write with roster observation writes; the daemon shares its
 	// roster mutex here so no observation can commit after the recording ended. Nil: the runner uses its own.
 	RosterMu *sync.Mutex
+	// BeforeRecordingEnd is called with the meeting id while RosterMu is held, BEFORE Finish writes the recording ->
+	// queued status (it also runs for a Finish that turns out to change nothing, which is harmless). Whatever must not
+	// act on a finished recording (live-hint dispatch and reply commits) is closed here first, so no effect can pass
+	// between the status write and the cleanup: close first, then publish. Nil: none.
+	BeforeRecordingEnd func(id string)
 }
 
 // Runner takes finished meetings through transcription and notes, one at a
@@ -287,6 +292,9 @@ func (r *Runner) Finish(id string, ended time.Time) (*Manifest, error) {
 		return nil, err
 	}
 	r.RosterMu.Lock()
+	if r.BeforeRecordingEnd != nil {
+		r.BeforeRecordingEnd(id)
+	}
 	m, err := r.Store.Update(id, func(m *Manifest) {
 		switch {
 		case m.Status == StatusRecording:

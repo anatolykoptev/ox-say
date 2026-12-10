@@ -192,6 +192,11 @@ public final class MainWindowModel: ObservableObject {
                 set: { self.data.cueCardMode = $0; self.actions.setCueCardMode($0) })
     }
 
+    var hintsOn: Binding<Bool> {
+        Binding(get: { self.data.hintsOn },
+                set: { self.data.hintsOn = $0; self.actions.setHintsOn($0) })
+    }
+
     var cueCardBackground: Binding<Double> {
         Binding(get: { self.data.cueCardBackground },
                 set: { self.data.cueCardBackground = $0; self.actions.setCueCardBackground($0) })

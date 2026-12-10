@@ -154,6 +154,7 @@ struct SettingsPage: View {
                 }
                 .pickerStyle(.segmented).labelsHidden().frame(width: 220)
             }
+            ToggleRow(title: L10nKey.settingsHints.text, hint: L10nKey.settingsHintsFooter.text, isOn: model.hintsOn)
             HintedRow(title: L10nKey.cueCardBackground.text) {
                 Slider(value: model.cueCardBackground, in: CueCardStore.backgroundRange).frame(width: 160)
                 Text(model.data.cueCardBackground.formatted(.percent.precision(.fractionLength(0))))

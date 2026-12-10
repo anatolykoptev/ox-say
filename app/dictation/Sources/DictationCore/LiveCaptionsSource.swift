@@ -36,6 +36,19 @@ public final class LiveCaptionsSource {
         }
     }
 
+    /// What the hints want: the meeting whose hints are read, and whether this app is recording it. Hints ride the same
+    /// poll as the captions (`hints_after`), so a meeting with a hints demand is read whatever the card's mode; while
+    /// `recording` is false nothing is read for it and no hint is asked for (the daemon's lease is not renewed).
+    public struct HintsDemand: Equatable {
+        public var meeting: String
+        public var recording: Bool
+
+        public init(meeting: String, recording: Bool) {
+            self.meeting = meeting
+            self.recording = recording
+        }
+    }
+
     /// What the window shows of the meetings, so the source can apply `LiveFeeds.retained` itself: the feeds the window
     /// keeps, and its view of them (`windowFeeds`), come from here and nowhere else.
     public struct WindowView {
@@ -57,7 +70,8 @@ public final class LiveCaptionsSource {
         case ended(String)
     }
 
-    public typealias Read = (_ id: String, _ after: Int) async throws -> LiveAnswer
+    /// `hintsAfter` is nil unless the hints want this meeting now: then it is the hints cursor.
+    public typealias Read = (_ id: String, _ after: Int, _ hintsAfter: Int?) async throws -> LiveAnswer
 
     /// The captions held, per meeting. Fed only by this class's polls.
     public private(set) var feeds: [String: LiveFeed] = [:]
@@ -67,6 +81,7 @@ public final class LiveCaptionsSource {
     private let pause: (TimeInterval) async -> Void
     private var window: WindowDemand?
     private var card: CardDemand?
+    private var hints: HintsDemand?
     private var windowView: WindowView?
     private var tasks: [String: Task<Void, Never>] = [:]
     private var observers: [UUID: (Event) -> Void] = [:]
@@ -100,6 +115,35 @@ public final class LiveCaptionsSource {
         card = demand
         reconcile()
         prune()
+    }
+
+    /// The hints' demand, or nil when they want nothing. Ending it forgets the hints held, so a later session starts clean.
+    public func setHints(_ demand: HintsDemand?) {
+        let before = hints
+        // Every change of the demand is a new epoch: a reply asked for in an earlier one must not land in this one.
+        if before != demand { hintsEpoch += 1 }
+        hints = demand
+        if let before, before.meeting != demand?.meeting { dropHints(before.meeting) }
+        reconcile()
+        prune()
+    }
+
+    /// Whether hints may still be asked for `id`: the daemon has not said the recording is over. LiveHints stops sending
+    /// notes with the same answer.
+    /// The daemon's word outlives the feed: a pruned feed (card hidden, window closed) must not make an ended recording
+    /// eligible again, so a meeting seen as not recording stays in `endedRecordings`. A meeting never seen is eligible: a
+    /// fresh recording has no feed until its first poll.
+    public func hintsEligible(_ id: String) -> Bool {
+        !endedRecordings.contains(id) && !targeting.stopped.contains(id) && (feeds[id]?.state?.recording ?? true)
+    }
+
+    /// Meetings the daemon has said are not recording. Never pruned with the feeds.
+    private var endedRecordings = Set<String>()
+
+    private func dropHints(_ id: String) {
+        guard var feed = feeds[id] else { return }
+        feed.dropHints()
+        store(feed, for: id)
     }
 
     /// The window read its list or changed its selection: what it keeps of the feeds is decided from this.
@@ -140,11 +184,27 @@ public final class LiveCaptionsSource {
         return card.meeting
     }
 
+    /// Bumped whenever the hints' demand changes; a read remembers the one it was sent in.
+    private var hintsEpoch = 0
+
+    private var hintsTarget: String? {
+        guard let hints, hints.recording, hintsEligible(hints.meeting), !targeting.stopped.contains(hints.meeting), !targeting.gaveUp.contains(hints.meeting) else { return nil }
+        return hints.meeting
+    }
+
+    /// The hints cursor to send with the poll of `id`, nil when the hints do not want it (so the request asks nothing of
+    /// the hint worker): they want this meeting, this app records it, and the daemon has not said it is over.
+    private func hintsAfter(_ id: String) -> Int? {
+        guard hintsTarget == id, hintsEligible(id) else { return nil }
+        return feeds[id]?.hintsCursor ?? 0
+    }
+
     /// Starts the poll of every meeting somebody wants and stops the rest. One task per meeting, whoever asks.
     private func reconcile() {
         var wanted = Set<String>()
         if let id = windowTarget { wanted.insert(id) }
         if let id = cardTarget { wanted.insert(id) }
+        if let id = hintsTarget { wanted.insert(id) }
         for id in tasks.keys where !wanted.contains(id) { stop(id) }
         for id in wanted where tasks[id] == nil { start(id) }
     }
@@ -176,9 +236,14 @@ public final class LiveCaptionsSource {
     /// poll keeps what is held and is tried again; the cursor only moves with a caption that was added.
     private func poll(_ id: String) async -> Bool {
         let cursor = feeds[id]?.cursor ?? 0
+        let asked = hintsAfter(id)
+        let epoch = hintsEpoch
         do {
-            let answer = try await read(id, cursor)
+            var answer = try await read(id, cursor, asked)
             guard !Task.isCancelled else { return false }
+            // The hints stopped being wanted while the request was out: its hints are not shown, and not held for a
+            // later session (the captions in the same answer still count).
+            if asked != nil, epoch != hintsEpoch || hintsAfter(id) == nil { answer.hints = nil }
             var feed = feeds[id] ?? LiveFeed()
             let cursorBefore = feed.cursor
             feed.apply(answer)
@@ -208,6 +273,7 @@ public final class LiveCaptionsSource {
     }
 
     private func store(_ feed: LiveFeed, for id: String) {
+        if feed.state?.recording == false { endedRecordings.insert(id) }
         guard feeds[id] != feed else { return }
         feeds[id] = feed
         notify(.changed(id))

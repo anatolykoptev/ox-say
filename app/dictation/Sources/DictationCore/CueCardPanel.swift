@@ -37,10 +37,17 @@ final class CueCardView: NSView {
     private(set) var smaller: NSButton!
     private(set) var larger: NSButton!
     private(set) var collapse: NSButton!
+    /// The header's lightbulb, the live-hints switch: `onHints` flips the preference.
+    private(set) var hintsToggle: NSButton!
     private(set) var close: NSButton!
     private(set) var emptyButton: NSButton!
     /// The transcript's one quiet line (nothing recording, captions off, waiting) and the button that opens Settings.
     private(set) var settingsButton: NSButton!
+    /// The live hints under the header: the newest lines and the quiet line. Inside the card's body area, so a later
+    /// merge of the plate and the card carries it along; hidden (and out of the layout) when there is nothing to say.
+    let hintsStrip = CueCardTextView(frame: .zero)
+    let hintsScroll = NSScrollView()
+    private var hintsHeight: NSLayoutConstraint!
     let scroll = NSScrollView()
     let text = CueCardTextView(frame: .zero)
     let empty = NSStackView()
@@ -48,6 +55,8 @@ final class CueCardView: NSView {
     private let quietLabel = NSTextField(wrappingLabelWithString: "")
     /// The sentences under the transcript: the feed's notice and the preview footer.
     private let footer = NSTextField(wrappingLabelWithString: "")
+    private var scrollTopToHeader: NSLayoutConstraint!
+    private var scrollTopToStrip: NSLayoutConstraint!
     private var scrollBottomToCard: NSLayoutConstraint!
     private var scrollBottomToFooter: NSLayoutConstraint!
 
@@ -58,6 +67,7 @@ final class CueCardView: NSView {
     var onOpenEditor: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     var onMode: ((CueCardMode) -> Void)?
+    var onHints: (() -> Void)?
 
     /// What the body shows now, so an unchanged text is not laid out again.
     private var shown: (text: String, size: CGFloat)?
@@ -93,14 +103,39 @@ final class CueCardView: NSView {
         addSubview(empty)
         configureQuietAndFooter()
 
+        hintsStrip.isEditable = false
+        hintsStrip.isSelectable = false
+        hintsStrip.drawsBackground = false
+        hintsStrip.isVerticallyResizable = true
+        hintsStrip.isHorizontallyResizable = false
+        hintsStrip.autoresizingMask = [.width]
+        hintsStrip.textContainerInset = NSSize(width: 14, height: 0)
+        hintsStrip.textContainer?.lineFragmentPadding = 0
+        hintsStrip.textContainer?.widthTracksTextView = true
+        hintsScroll.documentView = hintsStrip
+        hintsScroll.hasVerticalScroller = true
+        hintsScroll.scrollerStyle = .overlay
+        hintsScroll.autohidesScrollers = true
+        hintsScroll.drawsBackground = false
+        hintsScroll.contentView.drawsBackground = false
+        hintsScroll.translatesAutoresizingMaskIntoConstraints = false
+        hintsScroll.isHidden = true
+        addSubview(hintsScroll)
+        hintsHeight = hintsScroll.heightAnchor.constraint(equalToConstant: 0)
+        scrollTopToHeader = scroll.topAnchor.constraint(equalTo: header.bottomAnchor)
+        scrollTopToStrip = scroll.topAnchor.constraint(equalTo: hintsScroll.bottomAnchor, constant: CueCardPlacement.stripGap)
         scrollBottomToCard = scroll.bottomAnchor.constraint(equalTo: bottomAnchor)
-        scrollBottomToFooter = scroll.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -4)
+        scrollBottomToFooter = scroll.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -CueCardPlacement.footerGap)
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: topAnchor),
             header.leadingAnchor.constraint(equalTo: leadingAnchor),
             header.trailingAnchor.constraint(equalTo: trailingAnchor),
             header.heightAnchor.constraint(equalToConstant: CueCardPlacement.headerHeight),
-            scroll.topAnchor.constraint(equalTo: header.bottomAnchor),
+            hintsScroll.topAnchor.constraint(equalTo: header.bottomAnchor),
+            hintsScroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+            hintsScroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+            hintsHeight,
+            scrollTopToHeader,
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
             scrollBottomToCard,
@@ -112,7 +147,7 @@ final class CueCardView: NSView {
             quiet.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -20),
             footer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
             footer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            footer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            footer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -CueCardPlacement.footerInset),
         ])
     }
 
@@ -132,18 +167,19 @@ final class CueCardView: NSView {
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         smaller = PlateControls.iconButton("textformat.size.smaller", L10nKey.cueCardSmaller.text) { [weak self] in self?.onSmaller?() }
         larger = PlateControls.iconButton("textformat.size.larger", L10nKey.cueCardLarger.text) { [weak self] in self?.onLarger?() }
+        hintsToggle = PlateControls.iconButton("lightbulb", L10nKey.cueCardHints.text) { [weak self] in self?.onHints?() }
         collapse = PlateControls.iconButton("chevron.up", L10nKey.cueCardCollapse.text) { [weak self] in self?.onCollapse?() }
         close = PlateControls.iconButton("xmark", L10nKey.cueCardClose.text) { [weak self] in self?.onClose?() }
         modeControl = PlateControls.segmented(CueCardMode.allCases.map { ($0.symbol, $0.title.text) }, selected: 0) { [weak self] index in
             self?.onMode?(CueCardMode.allCases[index])
         }
-        let header = NSStackView(views: [title, modeControl, smaller, larger, collapse, close])
+        let header = NSStackView(views: [title, modeControl, hintsToggle, smaller, larger, collapse, close])
         header.orientation = .horizontal
         header.distribution = .fill
         header.spacing = 4
         // 24 pt targets in a 28 pt row leave 2 pt above and below.
         header.edgeInsets = NSEdgeInsets(top: 2, left: 12, bottom: 2, right: 8)
-        for button in [smaller, larger, collapse, close] as [NSButton] {
+        for button in [hintsToggle, smaller, larger, collapse, close] as [NSButton] {
             button.widthAnchor.constraint(equalToConstant: 24).isActive = true
             button.heightAnchor.constraint(equalToConstant: 24).isActive = true
         }
@@ -192,6 +228,82 @@ final class CueCardView: NSView {
         scroll.contentView.drawsBackground = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
         addSubview(scroll)
+    }
+
+    /// The hints strip: the newest lines, then the quiet line. Hidden, and out of the layout, when there is nothing to say
+    /// or the card is folded. The lightbulb shows whether the preference is on.
+    func setHints(_ view: LiveHintsView, size: CGFloat, on: Bool) {
+        let label = L10nKey.cueCardHints.text
+        hintsToggle.image = NSImage(systemSymbolName: on ? "lightbulb.fill" : "lightbulb", accessibilityDescription: label)
+        hintsToggle.state = on ? .on : .off
+        hintsStrip.textStorage?.setAttributedString(on ? Self.renderHints(view, size: size) : NSAttributedString())
+        applyHintsVisibility()
+        needsLayout = true
+    }
+
+    /// The strip is as tall as its text, up to what leaves the body its minimum; the rest scrolls inside it.
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsLayout = true
+    }
+
+    override func layout() {
+        if !hintsScroll.isHidden, let container = hintsStrip.textContainer, let manager = hintsStrip.layoutManager {
+            hintsStrip.frame.size.width = bounds.width
+            container.containerSize = NSSize(width: max(0, bounds.width - 28), height: .greatestFiniteMagnitude)
+            manager.ensureLayout(for: container)
+            let content = ceil(manager.usedRect(for: container).height) + 2
+            // The body's real bottom anchor: the card edge, or the footer above it with its inset and its gap.
+            var footerReserve: CGFloat = 0
+            if !footer.isHidden {
+                let width = max(0, bounds.width - 28)
+                let height = ceil(footer.attributedStringValue.boundingRect(
+                    with: NSSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin]).height)
+                footerReserve = height + CueCardPlacement.footerInset + CueCardPlacement.footerGap
+            }
+            hintsHeight.constant = CueCardPlacement.hintsHeight(content: content, card: bounds.height, footer: footerReserve)
+        }
+        super.layout()
+    }
+
+    private func applyHintsVisibility() {
+        let has = !hintsStrip.string.isEmpty && !isCollapsed
+        hintsScroll.isHidden = !has
+        scrollTopToHeader.isActive = !has
+        scrollTopToStrip.isActive = has
+    }
+
+    /// One line per hint, a glyph first, then the label in the secondary colour, then the text; the quiet line last.
+    static func renderHints(_ view: LiveHintsView, size: CGFloat) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        let font = NSFont.systemFont(ofSize: size)
+        func newline() { if out.length > 0 { out.append(NSAttributedString(string: "\n", attributes: [.font: font])) } }
+        for line in LiveHintsStrip.lines(view) {
+            newline()
+            let attachment = NSTextAttachment()
+            attachment.image = NSImage(systemSymbolName: line.symbol, accessibilityDescription: nil)
+            let glyph = NSMutableAttributedString(attachment: attachment)
+            glyph.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: NSRange(location: 0, length: glyph.length))
+            out.append(glyph)
+            out.append(NSAttributedString(string: " ", attributes: [.font: font]))
+            if let label = line.label, !label.isEmpty {
+                out.append(NSAttributedString(string: label + LiveHintsStrip.separator, attributes: [
+                    .font: NSFont.systemFont(ofSize: size, weight: .semibold),
+                    .foregroundColor: NSColor.secondaryLabelColor,
+                ]))
+            }
+            out.append(NSAttributedString(string: line.text, attributes: [.font: font, .foregroundColor: NSColor.labelColor]))
+        }
+        if let quiet = view.quiet {
+            newline()
+            out.append(NSAttributedString(string: quiet.text, attributes: [.font: NSFont.systemFont(ofSize: size - 2),
+                                                                            .foregroundColor: NSColor.secondaryLabelColor]))
+        }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 2
+        paragraph.paragraphSpacing = 3
+        out.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: out.length))
+        return out
     }
 
     /// The notes in place, or the empty state; the smaller and larger buttons go grey at the ends of the range.
@@ -263,7 +375,7 @@ final class CueCardView: NSView {
     }
 
     /// The footer's lines; none hides it and gives the body the room.
-    private func setFooter(_ lines: [String]) {
+    func setFooter(_ lines: [String]) {
         footer.stringValue = lines.joined(separator: "\n")
         let has = !lines.isEmpty
         footer.isHidden = !has || isCollapsed
@@ -291,6 +403,7 @@ final class CueCardView: NSView {
         empty.isHidden = isCollapsed || body != .notesEmpty
         quiet.isHidden = isCollapsed || body != .quiet
         footer.isHidden = isCollapsed || footer.stringValue.isEmpty
+        applyHintsVisibility()
     }
 
     func setMaterialAlpha(_ alpha: Double) { material.alphaValue = CGFloat(alpha) }

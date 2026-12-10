@@ -172,6 +172,8 @@ public struct MainWindowData: Equatable {
     /// «Фон шпаргалки»: how strongly the card's material is drawn, 0.4–1.
     public var cueCardBackground: Double
     public var cueCardMode: CueCardMode
+    /// «Подсказки во время звонка» (Settings, cue-card section): the live-hints preference, off until turned on.
+    public var hintsOn: Bool
 
     public init(meetings: [MeetingInfo], meetingsLoad: MeetingsLoad = .loaded, details: [String: MeetingDetail],
                 detailLoading: Set<String> = [], detailError: [String: String] = [:], recordingElapsed: TimeInterval? = nil,
@@ -181,7 +183,7 @@ public struct MainWindowData: Equatable {
                 transcribe: TranscribeValues = TranscribeValues(), clean: CleanValues = CleanValues(),
                 live: [String: LiveFeed] = [:], codePacks: Set<CodePack> = [], hideOverlaysFromShare: Bool = true,
                 cueCardText: String = "", cueCardKeyTitle: String? = nil, cueCardBackground: Double = 1,
-                cueCardMode: CueCardMode = .notes) {
+                cueCardMode: CueCardMode = .notes, hintsOn: Bool = false) {
         self.meetings = meetings
         self.meetingsLoad = meetingsLoad
         self.details = details
@@ -206,6 +208,7 @@ public struct MainWindowData: Equatable {
         self.cueCardKeyTitle = cueCardKeyTitle
         self.cueCardBackground = cueCardBackground
         self.cueCardMode = cueCardMode
+        self.hintsOn = hintsOn
     }
 }
 
@@ -267,6 +270,8 @@ public struct MainWindowActions {
     public var setCueCardBackground: (Double) -> Void = { _ in }
     /// What the card shows: its notes or the live transcript.
     public var setCueCardMode: (CueCardMode) -> Void = { _ in }
+    /// The live-hints switch moved: the app stores it and the card on screen follows.
+    public var setHintsOn: (Bool) -> Void = { _ in }
     /// A code vocabulary switch: the pack and whether it is now on (the app tells the daemon).
     public var setCodePack: (CodePack, Bool) -> Void = { _, _ in }
     public var dismissNotice: () -> Void = {}

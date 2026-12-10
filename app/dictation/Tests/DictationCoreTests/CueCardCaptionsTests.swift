@@ -65,7 +65,7 @@ final class CueCardCaptionsTests: XCTestCase {
     private let fastPause: (TimeInterval) async -> Void = { _ in try? await Task.sleep(nanoseconds: 1_000_000) }
 
     private func source(_ daemon: Daemon, pause: @escaping (TimeInterval) async -> Void) -> LiveCaptionsSource {
-        LiveCaptionsSource(read: { try await daemon.read($0, $1) }, pause: pause)
+        LiveCaptionsSource(read: { id, after, _ in try await daemon.read(id, after) }, pause: pause)
     }
 
     private func suite() -> UserDefaults { UserDefaults(suiteName: "cuecard-captions-\(UUID().uuidString)")! }

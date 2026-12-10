@@ -148,6 +148,8 @@ type Daemon struct {
 	meetDone   chan struct{}
 	// live runs the live-caption workers of the meetings being recorded (meetings_live.go).
 	live *liveManager
+	// hints runs the in-memory live-hint sessions of those meetings (meetings_hints.go).
+	hints *hintManager
 	// notes is the single-flight guard and last error of the notes model
 	// download (InstallNotesModel).
 	notes notesInstall
