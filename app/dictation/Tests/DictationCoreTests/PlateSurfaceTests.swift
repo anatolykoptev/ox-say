@@ -98,6 +98,22 @@ final class PlateSurfaceTests: XCTestCase {
         XCTAssertFalse(none.mini)
     }
 
+    /// One predicate decides shrinking: the plate's control, the card's control and the action guard agree with it for
+    /// every row kind.
+    /// Mutation: `canShrink` returns true for every row -> RED; any of the three stops reading it -> RED.
+    func testOneRuleDecidesShrinkEverywhere() {
+        let kinds: [PlateSurface.RowKind?] = [.recording, .reminder, .question, .failed, nil]
+        for row in kinds {
+            let expected = surface(row).canShrink
+            XCTAssertEqual(expected, row == .recording, "\(String(describing: row))")
+            XCTAssertEqual(surface(row).presentation == .plate ? surface(row).controls.shrink : expected, expected)
+            XCTAssertEqual(surface(row, card: true).controls.shrink, expected, "card \(String(describing: row))")
+            var s = surface(row, card: row == nil)
+            s.setMini(true)
+            XCTAssertEqual(s.mini, expected, "action \(String(describing: row))")
+        }
+    }
+
     /// The card's recording row keeps its shrink; pressing it goes straight to mini (card closed, mini set).
     /// Mutation: `setMini`, drop `cardOpen = false` -> RED; `controls`, `.card` shrink false -> RED.
     func testShrinkInTheCardGoesStraightToMini() {

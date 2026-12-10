@@ -36,6 +36,10 @@ public struct PlateSurface: Equatable {
     /// A recording or its reminder is on the row: the surface must never be invisible (#517/#518).
     private var isRecording: Bool { row == .recording || row == .reminder }
 
+    /// The one rule for shrinking to mini: only a plain recording. The plate's and the card's controls and the action
+    /// guard all read this.
+    public var canShrink: Bool { row == .recording }
+
     public var presentation: Presentation {
         if cardOpen { return .card }
         guard let row else { return .hidden }
@@ -47,9 +51,9 @@ public struct PlateSurface: Equatable {
         case .hidden, .mini:
             return Controls(toggle: .none, shrink: false, close: false)
         case .plate:
-            return Controls(toggle: isRecording ? .expand : .none, shrink: row == .recording, close: false)
+            return Controls(toggle: isRecording ? .expand : .none, shrink: canShrink, close: false)
         case .card:
-            return Controls(toggle: isRecording ? .fold : .none, shrink: row == .recording, close: row == nil)
+            return Controls(toggle: isRecording ? .fold : .none, shrink: canShrink, close: row == nil)
         }
     }
 
@@ -63,7 +67,7 @@ public struct PlateSurface: Equatable {
     /// The plate's own fold. Only a plain recording shrinks; a prompt, a question, an error or the reminder is shown whole.
     /// Shrinking from the unfolded card goes straight to mini: the card closes in the same step.
     public mutating func setMini(_ on: Bool) {
-        guard row == .recording else { return }
+        guard canShrink else { return }
         mini = on
         if on { cardOpen = false }
     }
