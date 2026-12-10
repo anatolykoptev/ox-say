@@ -56,6 +56,8 @@ type hintSession struct {
 	leaseUntil time.Time
 	end        chan struct{}
 	endOnce    sync.Once
+	// inflight cancels the model request admitted for this session (one at a time), under hintManager.mu.
+	inflight context.CancelFunc
 }
 
 func (s *hintSession) finish() {
@@ -189,7 +191,9 @@ func (m *hintManager) put(id string, hintContext meeting.HintContext) (string, e
 			if reason := gate(); reason != "" {
 				return nil, reason
 			}
-			return localHintProvider{d: m.d, gate: gate}, ""
+			return localHintProvider{d: m.d, gate: gate, admit: func(ctx context.Context) (context.Context, func(), error) {
+				return m.admit(ctx, id, sess)
+			}}, ""
 		},
 		Context: func() meeting.HintContext {
 			m.mu.Lock()
@@ -231,23 +235,18 @@ func (m *hintManager) watchLease(id string, sess *hintSession) {
 			m.mu.Unlock()
 			return
 		}
+		// The clock is sampled under the same lock a renewal takes, so "expired" and "renewed" cannot both be
+		// decided on stale readings: while this session is current the watcher keeps watching its moving deadline.
+		now := m.now()
 		until := sess.leaseUntil
-		m.mu.Unlock()
-		wait := until.Sub(m.now())
-		if wait <= 0 {
-			end := false
-			m.mu.Lock()
-			if !m.closed && m.sessions[id] == sess && !m.now().Before(sess.leaseUntil) {
-				delete(m.sessions, id)
-				end = true
-			}
+		if !now.Before(until) {
+			delete(m.sessions, id)
 			m.mu.Unlock()
-			if end {
-				sess.finish()
-			}
+			sess.finish()
 			return
 		}
-		timer := m.after(wait)
+		m.mu.Unlock()
+		timer := m.after(until.Sub(now))
 		select {
 		case <-timer:
 		case <-sess.end:
@@ -292,10 +291,45 @@ func (m *hintManager) recordingEnded(id string) {
 	}
 	m.mu.Lock()
 	sess := m.sessions[id]
+	var cancel context.CancelFunc
+	if sess != nil {
+		cancel = sess.inflight
+	}
 	m.mu.Unlock()
 	if sess != nil {
 		sess.worker.Invalidate()
 	}
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// admit is the final admission step of one model request, run after every slow check (settings, power state, slot
+// waits) and immediately before the request leaves. Under rosterMu (the recording-end status write's lock) it
+// validates the recording, the current session and its lease together, and registers the request's cancel function
+// with the session: a recording that ends afterwards cancels it (recordingEnded runs under the same lock), so a stale
+// authorization can never dispatch. done unregisters and cancels.
+func (m *hintManager) admit(ctx context.Context, id string, sess *hintSession) (context.Context, func(), error) {
+	m.d.rosterMu.Lock()
+	defer m.d.rosterMu.Unlock()
+	if !m.recording(id) {
+		return nil, nil, meeting.ErrHintHeld{Reason: "not_recording"}
+	}
+	reqCtx, cancel := context.WithCancel(ctx)
+	m.mu.Lock()
+	if m.sessions[id] != sess || !m.activeLocked(sess, m.now()) {
+		m.mu.Unlock()
+		cancel()
+		return nil, nil, meeting.ErrHintHeld{Reason: "no_session"}
+	}
+	sess.inflight = cancel
+	m.mu.Unlock()
+	return reqCtx, func() {
+		m.mu.Lock()
+		sess.inflight = nil
+		m.mu.Unlock()
+		cancel()
+	}, nil
 }
 
 // stateWithGate overlays the gates that make the loop off right now. The worker learns the same reason when the next
@@ -319,8 +353,8 @@ func (m *hintManager) read(id string, after int) (hintsAnswer, bool) {
 		return out, false
 	}
 	recording := m.recording(id)
-	now := m.now()
 	m.mu.Lock()
+	now := m.now()
 	sess := m.sessions[id]
 	active := m.activeLocked(sess, now)
 	var worker *meeting.HintWorker
@@ -348,8 +382,8 @@ func (m *hintManager) snapshot(id string) hintStatusAnswer {
 	if m == nil {
 		return out
 	}
-	now := m.now()
 	m.mu.Lock()
+	now := m.now()
 	sess := m.sessions[id]
 	active := m.activeLocked(sess, now)
 	if active {
@@ -432,6 +466,20 @@ type localHintProvider struct {
 	// gate is the session/recording/captions gate of the session that owns this call. Admission can outlive any of
 	// those, so hold checks it again before the request is sent.
 	gate func() string
+	// admit is the final step after every hold check: it validates recording, session and lease together and
+	// registers the request with the session; nil (tests that build a bare provider) skips it.
+	admit func(context.Context) (context.Context, func(), error)
+}
+
+// admission runs the slow hold checks and then the final admission; the returned context carries the request.
+func (p localHintProvider) admission(ctx context.Context) (context.Context, func(), error) {
+	if err := p.hold(); err != nil {
+		return nil, nil, err
+	}
+	if p.admit == nil {
+		return ctx, func() {}, nil
+	}
+	return p.admit(ctx)
 }
 
 func (localHintProvider) Name() string { return hintLocalProviderName }
@@ -490,9 +538,11 @@ func (p localHintProvider) streamExternal(ctx context.Context, ext *notesExterna
 		return err
 	}
 	defer p.d.notesReqSlot.release()
-	if err := p.hold(); err != nil {
+	ctx, done, err := p.admission(ctx)
+	if err != nil {
 		return err
 	}
+	defer done()
 	chat := meeting.HTTPChat{
 		BaseURL: ext.Base,
 		Model:   ext.Model,
@@ -545,9 +595,11 @@ func (p localHintProvider) streamChild(ctx context.Context, system, user string,
 		return p.hintAdmissionError(err)
 	}
 	defer release()
-	if err := p.hold(); err != nil {
+	ctx, done, err := p.admission(ctx)
+	if err != nil {
 		return err
 	}
+	defer done()
 	backend, spawned := p.d.spawnedBackend()
 	sent()
 	return meeting.HTTPChat{

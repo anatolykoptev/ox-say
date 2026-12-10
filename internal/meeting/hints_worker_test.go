@@ -134,6 +134,8 @@ type hintWorkerRig struct {
 	captions   []LiveSegment
 	offReason  string
 	noProvider bool
+	// hook runs (once, outside mu) the next time the worker reads the captions.
+	hook func()
 
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -159,6 +161,13 @@ func newHintWorkerRig(t *testing.T, notes string, fn hintStreamFunc) *hintWorker
 			return HintContext{Notes: r.notes, Language: r.language}
 		},
 		Captions: func(afterSeq int) []LiveSegment {
+			r.mu.Lock()
+			hook := r.hook
+			r.hook = nil
+			r.mu.Unlock()
+			if hook != nil {
+				hook()
+			}
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			out := make([]LiveSegment, 0, len(r.captions))
@@ -737,5 +746,43 @@ func TestHintWorkerAnOverlongReplyLineFailsTheCall(t *testing.T) {
 	}
 	if items, _ := workerHints(t, r.worker, 0); len(items) != 0 {
 		t.Fatalf("a failed reply committed %d hints", len(items))
+	}
+}
+
+// One caption-sequence boundary serves both the trigger and the prompt: a question appended after the call started
+// (between the trigger being consumed and the captions being read) stays pending for the next call instead of also
+// entering this prompt. Mutation: hints_worker.go runOne, read the captions without hintCaptionsUpTo -> RED: the
+// first prompt shows the second question.
+func TestHintWorkerLaterCaptionsStayPendingForTheNextCall(t *testing.T) {
+	var mu sync.Mutex
+	var prompts []string
+	r := newHintWorkerRig(t, "", func(_ int, _ context.Context, _, user string, sent func(), onDelta func(string)) error {
+		mu.Lock()
+		prompts = append(prompts, user)
+		mu.Unlock()
+		sent()
+		onDelta("[skip]\n")
+		return nil
+	})
+	r.mu.Lock()
+	r.hook = func() { r.appendCaption("What is the second marker question?") }
+	r.mu.Unlock()
+	r.appendCaption("What is the first marker question?")
+	r.fireQuestionTimer(t)
+	waitFor(t, "the first call", func() bool { return r.provider.count() == 1 && r.worker.State().Status == "idle" })
+	mu.Lock()
+	first := prompts[0]
+	mu.Unlock()
+	if strings.Contains(first, "second marker") || !strings.Contains(first, "first marker") {
+		t.Fatalf("the first prompt must hold only the captions at its boundary:\n%s", first)
+	}
+	waitFor(t, "the follow-up timer", func() bool { return r.clock.hasTimerWithin(hintQuestionGap + time.Second) })
+	r.clock.Advance(hintQuestionGap)
+	waitFor(t, "the second call", func() bool { return r.provider.count() == 2 })
+	mu.Lock()
+	second := prompts[1]
+	mu.Unlock()
+	if !strings.Contains(second, "second marker") {
+		t.Fatalf("the pending question never reached the next prompt:\n%s", second)
 	}
 }

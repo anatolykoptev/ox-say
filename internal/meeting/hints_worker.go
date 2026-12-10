@@ -52,6 +52,9 @@ type HintWorker struct {
 	state      HintState
 	generation uint64
 	inputSince time.Time
+	// seenSeq is the highest caption sequence handed to OnCaption: the one boundary shared by the trigger (what a
+	// call consumes) and the prompt snapshot (what it shows).
+	seenSeq int
 }
 
 // NewHintWorker builds a worker. nil clocks fall back to the real time; nil providers mean off/provider.
@@ -105,6 +108,9 @@ func (w *HintWorker) OnCaption(seg LiveSegment) {
 		w.inputSince = now
 	}
 	w.trigger.OnCaption(seg, now)
+	if seg.Seq > w.seenSeq {
+		w.seenSeq = seg.Seq
+	}
 	w.mu.Unlock()
 	w.notify()
 }
@@ -171,6 +177,21 @@ type hintPromptSnapshot struct {
 	at           int
 	t            float64
 	since        time.Time
+}
+
+// hintCaptionsUpTo keeps the captions the trigger had seen when a call started. Captions that arrived after that
+// stay pending: the trigger counted them toward the next call, so this prompt must not show them as well. A zero
+// boundary (no sequenced caption seen) keeps everything.
+func hintCaptionsUpTo(captions []LiveSegment, boundary int) []LiveSegment {
+	if boundary <= 0 {
+		return captions
+	}
+	for i, caption := range captions {
+		if hintCaptionSeq(i, caption) > boundary {
+			return captions[:i]
+		}
+	}
+	return captions
 }
 
 func (w *HintWorker) promptSnapshot(context HintContext, captions []LiveSegment, memory string, shown []Hint, covered int) (string, string, hintPromptSnapshot) {
@@ -432,6 +453,7 @@ func (w *HintWorker) runOne(ctx context.Context) {
 	}
 	w.inputSince = time.Time{}
 	covered := w.coveredSeq
+	boundary := w.seenSeq
 	memory := w.memory
 	shown := append([]Hint(nil), w.ring...)
 	w.mu.Unlock()
@@ -442,7 +464,12 @@ func (w *HintWorker) runOne(ctx context.Context) {
 		return
 	}
 	context := w.deps.Context()
-	captions := w.deps.Captions(0)
+	captions := hintCaptionsUpTo(w.deps.Captions(0), boundary)
+	if len(captions) == 0 || hintCaptionSeq(len(captions)-1, captions[len(captions)-1]) <= covered {
+		// Nothing new at the boundary this call consumed: no model turn for an empty NEW window.
+		w.finishCall(w.deps.Now(), HintRan, "idle", "", since, covered)
+		return
+	}
 	system, user, snapshot := w.promptSnapshot(context, captions, memory, shown, covered)
 	snapshot.since = since
 	w.mu.Lock()

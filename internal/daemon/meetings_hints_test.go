@@ -10,8 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -408,7 +410,61 @@ func TestHintsNeverCallTheModelWithoutARecording(t *testing.T) {
 	}
 }
 
-// The live poll is the only lease renewal; with no renewal gate left before the HTTP request this test turns RED.
+// The lease and the recording are validated together at the final admission step, after the slow hold checks (here the
+// memory-pressure read stands for the settings/power reads inside liveHold). The authorization given at the start of
+// the call goes stale while that check is blocked; releasing it must not dispatch. Mutation: meetings_hints.go
+// localHintProvider.admission, skip p.admit -> RED: the model is called once.
+func TestHintStaleAuthorizationNeverDispatchesAfterTheSlowChecks(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		stale func(*testing.T, *hintDaemonRig)
+	}{
+		{"lease expires", func(t *testing.T, r *hintDaemonRig) {
+			setHintLeaseForTest(t, r.d, r.id, r.clock.Now().Add(-time.Second))
+		}},
+		{"recording ends", func(t *testing.T, r *hintDaemonRig) {
+			if _, err := r.d.Meet.Finish(r.id, r.clock.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newHintDaemonRig(t, "[skip]\n", false)
+			entered, release := make(chan struct{}), make(chan struct{})
+			var calls atomic.Int32
+			old := memoryPressureLevel
+			memoryPressureLevel = func() int {
+				if calls.Add(1) == 2 { // the second hold is the one inside admission, after the gate passed
+					close(entered)
+					<-release
+				}
+				return 0
+			}
+			var once sync.Once
+			unblock := func() { once.Do(func() { close(release) }) }
+			t.Cleanup(func() { unblock(); memoryPressureLevel = old })
+			if _, code := putHintSession(t, r.mux, r.id, "synthetic notes"); code != http.StatusOK {
+				t.Fatalf("PUT = %d", code)
+			}
+			r.captionAndFire(t, "What is the synthetic lease question?")
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the hint call never reached the slow check")
+			}
+			tc.stale(t, r)
+			unblock()
+			waitUntil(t, 5*time.Second, "the call to end", func() bool {
+				return hintRawWorkerState(r.d, r.id).Status != "thinking"
+			})
+			if got := r.model.requestCount(); got != 0 {
+				t.Fatalf("a stale authorization reached the model %d times", got)
+			}
+		})
+	}
+}
+
+// The live poll is the only lease renewal: with the lease gone before the call is selected, no call is made.
 func TestHintNoPollNoCalls(t *testing.T) {
 	r := newHintDaemonRig(t, "[skip]\n", false)
 	if _, code := putHintSession(t, r.mux, r.id, "synthetic notes"); code != http.StatusOK {
@@ -423,6 +479,76 @@ func TestHintNoPollNoCalls(t *testing.T) {
 	waitHintState(t, r.d, r.id, "off", "no_session")
 	if got := r.model.requestCount(); got != 0 {
 		t.Fatalf("an expired lease reached the model %d times", got)
+	}
+}
+
+// A reply that finishes after Runner.Finish committed the queued status but before the caption worker exits (no live
+// worker runs in this test, so nothing else could drop it) must not reach the feed. Mutation: meetings.go, drop the
+// OnRecordingEnd hook (or meeting/runner.go Finish, do not call it) -> RED: the reply lands in the feed.
+func TestHintReplyInTheRecordingEndWindowIsDropped(t *testing.T) {
+	r := newHintDaemonRig(t, "{\"t\":\"answer\",\"src\":\"notes\",\"id\":\"N1\"}\n", true)
+	if _, code := putHintSession(t, r.mux, r.id, "The synthetic budget note."); code != http.StatusOK {
+		t.Fatalf("PUT = %d", code)
+	}
+	r.captionAndFire(t, "What is the synthetic budget?")
+	r.model.waitRequest(t, "the call in flight")
+	if _, err := r.d.Meet.Finish(r.id, r.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if mf, err := r.d.Meet.Store.Load(r.id); err != nil || mf.Status == meeting.StatusRecording {
+		t.Fatalf("the meeting must be past recording here: %v %v", mf.Status, err)
+	}
+	r.model.releaseOne()
+	waitUntil(t, 5*time.Second, "the call to end", func() bool {
+		return hintRawWorkerState(r.d, r.id).Status != "thinking"
+	})
+	if got := hintFeedLen(r.d, r.id); got != 0 {
+		t.Fatalf("a reply finishing after the recording ended entered the feed (%d items)", got)
+	}
+}
+
+// A poll renewing the lease while the watcher decides on the old deadline must not make the watcher give up: when
+// polling stops the session is still reaped. The clock hook renews the lease exactly between the watcher's unlocked
+// deadline read and its recheck. Mutation: meetings_hints.go watchLease, return after a recheck that finds a renewal
+// (the old shape) -> RED: the session is never reaped.
+func TestHintLeaseWatcherSurvivesARenewalRace(t *testing.T) {
+	r := newHintDaemonRig(t, "[skip]\n", false)
+	orig := r.clock.Now
+	var armed atomic.Bool
+	r.d.hints.now = func() time.Time {
+		if armed.Load() && fromWatchLease() && r.d.hints.mu.TryLock() {
+			if sess := r.d.hints.sessions[r.id]; sess != nil && armed.CompareAndSwap(true, false) {
+				sess.leaseUntil = orig().Add(meeting.HintLease)
+			}
+			r.d.hints.mu.Unlock()
+		}
+		return orig()
+	}
+	if _, code := putHintSession(t, r.mux, r.id, "synthetic notes"); code != http.StatusOK {
+		t.Fatalf("PUT = %d", code)
+	}
+	waitUntil(t, 5*time.Second, "the lease watcher's first timer", func() bool { return r.clock.timerCount() == 1 })
+	armed.Store(true)
+	r.clock.Advance(meeting.HintLease) // the watcher wakes on the old deadline; the hook renews under it
+	r.clock.Advance(meeting.HintLease + time.Second)
+	waitUntil(t, 5*time.Second, "the idle session to be reaped (no poll renewed it)", func() bool {
+		r.d.hints.mu.Lock()
+		defer r.d.hints.mu.Unlock()
+		return len(r.d.hints.sessions) == 0
+	})
+}
+
+func fromWatchLease() bool {
+	pcs := make([]uintptr, 16)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for {
+		f, more := frames.Next()
+		if strings.Contains(f.Function, "watchLease") {
+			return true
+		}
+		if !more {
+			return false
+		}
 	}
 }
 
@@ -804,6 +930,8 @@ func TestHintLeaseExpiresWithoutAPoll(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("PUT = %d", code)
 	}
+	// The watcher's timer must exist before the clock moves, or a fake clock that advanced in between never fires it.
+	waitUntil(t, 5*time.Second, "the lease watcher's first timer", func() bool { return r.clock.timerCount() == 1 })
 	r.clock.Advance(meeting.HintLease)
 	waitUntil(t, 5*time.Second, "the hint session lease to expire", func() bool {
 		r.d.hints.mu.Lock()
