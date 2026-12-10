@@ -49,7 +49,7 @@ public struct PlateSurface: Equatable {
         case .plate:
             return Controls(toggle: isRecording ? .expand : .none, shrink: row == .recording, close: false)
         case .card:
-            return Controls(toggle: isRecording ? .fold : .none, shrink: false, close: row == nil)
+            return Controls(toggle: isRecording ? .fold : .none, shrink: row == .recording, close: row == nil)
         }
     }
 
@@ -61,9 +61,11 @@ public struct PlateSurface: Equatable {
     }
 
     /// The plate's own fold. Only a plain recording shrinks; a prompt, a question, an error or the reminder is shown whole.
+    /// Shrinking from the unfolded card goes straight to mini: the card closes in the same step.
     public mutating func setMini(_ on: Bool) {
         guard row == .recording else { return }
         mini = on
+        if on { cardOpen = false }
     }
 
     /// ⌃⌥K and the status-menu row. Folds and unfolds; with no recording it also opens and hides.
@@ -90,12 +92,14 @@ public enum SurfaceGeometry {
                width: rowSize.width, height: rowSize.height)
     }
 
-    /// The card's width: the stored one, never narrower than the row, held to the display's limits. A row that gets
-    /// narrower again does not change it (stateless: the stored size is the base).
-    static func expandedWidth(stored: CGFloat?, rowWidth: CGFloat, visible: NSRect) -> CGFloat {
+    /// The card's width: the stored one, never narrower than the row, held to the display's limits. `currentWidth` is
+    /// the width the open card has now: a row that gets narrower again must not shrink the card in the middle of an
+    /// expansion, so it is a floor. The caller passes nil for a fresh expansion and after an explicit resize (the
+    /// baseline reset); then the stored size is the base.
+    static func expandedWidth(stored: CGFloat?, rowWidth: CGFloat, currentWidth: CGFloat? = nil, visible: NSRect) -> CGFloat {
         let cap = min(CueCardPlacement.maxWidth, visible.width)
         let base = max(stored ?? CueCardPlacement.defaultSize.width, CueCardPlacement.minSize.width)
-        return min(max(base, rowWidth), cap)
+        return min(max(base, rowWidth, currentWidth ?? 0), cap)
     }
 
     static func expandedHeight(stored: CGFloat?, visible: NSRect) -> CGFloat {
@@ -105,8 +109,9 @@ public enum SurfaceGeometry {
 
     /// The card's frame for an anchor: the top-left corner stays; a frame that would cross the right or bottom edge is
     /// moved in just enough (never resized); the top never rises above the plate's top margin.
-    public static func card(anchor: BadgePlacement.Saved, storedSize: NSSize?, rowSize: NSSize, visible: NSRect) -> NSRect {
-        let width = expandedWidth(stored: storedSize?.width, rowWidth: rowSize.width, visible: visible)
+    public static func card(anchor: BadgePlacement.Saved, storedSize: NSSize?, rowSize: NSSize,
+                            currentWidth: CGFloat? = nil, visible: NSRect) -> NSRect {
+        let width = expandedWidth(stored: storedSize?.width, rowWidth: rowSize.width, currentWidth: currentWidth, visible: visible)
         let height = expandedHeight(stored: storedSize?.height, visible: visible)
         let left = max(min(visible.minX + anchor.dx, visible.maxX - width), visible.minX)
         var top = visible.maxY - anchor.topInset

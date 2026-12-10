@@ -18,7 +18,8 @@ final class PlateSurfaceTests: XCTestCase {
     // MARK: reducer
 
     /// Spec S1/S2/S9, D8: a recording or its reminder is never `hidden`, whatever the user does.
-    /// Mutation: `toggle()`, drop the `row` check so a card-open recording toggles to `.hidden` -> RED.
+    /// Mutation 1: `toggle()` becomes a no-op -> the card -> plate assertion is RED.
+    /// Mutation 2: `presentation` returns `.hidden` for a closed card with an active recording -> the loop is RED.
     func testARecordingNeverHides() {
         for row in [PlateSurface.RowKind.recording, .reminder] {
             for card in [false, true] {
@@ -84,13 +85,31 @@ final class PlateSurfaceTests: XCTestCase {
     }
 
     /// Only a plain recording shrinks to mini; `setMini` on anything else is ignored.
-    /// Mutation: `setMini`, drop the `row == .recording` guard -> RED.
+    /// Mutation: `setMini`, drop the `row == .recording` guard -> RED (the `mini` flag itself is asserted false).
     func testOnlyAPlainRecordingShrinksToMini() {
         XCTAssertEqual(surface(.recording, mini: true).presentation, .mini)
         for row in [PlateSurface.RowKind.reminder, .question, .failed] {
-            XCTAssertNotEqual(surface(row, mini: true).presentation, .mini, "\(row)")
+            let s = surface(row, mini: true)
+            XCTAssertNotEqual(s.presentation, .mini, "\(row)")
+            XCTAssertFalse(s.mini, "\(row): the flag stays false")
         }
-        XCTAssertNotEqual(surface(nil, mini: true).presentation, .mini)
+        let none = surface(nil, mini: true)
+        XCTAssertNotEqual(none.presentation, .mini)
+        XCTAssertFalse(none.mini)
+    }
+
+    /// The card's recording row keeps its shrink; pressing it goes straight to mini (card closed, mini set).
+    /// Mutation: `setMini`, drop `cardOpen = false` -> RED; `controls`, `.card` shrink false -> RED.
+    func testShrinkInTheCardGoesStraightToMini() {
+        var s = surface(.recording, card: true)
+        XCTAssertTrue(s.controls.shrink)
+        s.setMini(true)
+        XCTAssertEqual(s.presentation, .mini)
+        XCTAssertFalse(s.cardOpen)
+        var r = surface(.reminder, card: true)
+        XCTAssertFalse(r.controls.shrink)
+        r.setMini(true)
+        XCTAssertEqual(r.presentation, .card)
     }
 
     /// Spec rules: a recording starts folded to the plate (mini resets), and a card opened before the call survives it.
@@ -111,7 +130,7 @@ final class PlateSurfaceTests: XCTestCase {
     /// Mutation: `controls`, swap `.expand` and `.fold` -> RED.
     func testControlsPerPresentation() {
         XCTAssertEqual(surface(.recording).controls, .init(toggle: .expand, shrink: true, close: false))
-        XCTAssertEqual(surface(.recording, card: true).controls, .init(toggle: .fold, shrink: false, close: false))
+        XCTAssertEqual(surface(.recording, card: true).controls, .init(toggle: .fold, shrink: true, close: false))
         XCTAssertEqual(surface(.recording, mini: true).controls, .init(toggle: .none, shrink: false, close: false))
         XCTAssertEqual(surface(.reminder).controls, .init(toggle: .expand, shrink: false, close: false))
         XCTAssertEqual(surface(nil, card: true).controls, .init(toggle: .none, shrink: false, close: true))
@@ -201,17 +220,22 @@ final class PlateSurfaceTests: XCTestCase {
         XCTAssertEqual(narrowStored.size, CueCardPlacement.minSize, "stored size is held to the minimum")
     }
 
-    /// A row that shrinks again never resizes the card: the width follows the stored size once the row fits.
-    /// Mutation: `expandedWidth`, use `rowWidth` as the floor even when narrower than stored (`max` -> `min`) -> RED.
+    /// A row that shrinks mid-expansion never resizes the card: 470 -> 470 across both updates. A fresh expansion or
+    /// an explicit resize passes no current width and starts from the stored size again.
+    /// Mutation: `expandedWidth`, drop `currentWidth ?? 0` from the max -> RED.
     func testARowThatShrinksNeverResizesTheCard() {
         let anchor = BadgePlacement.Saved(dx: 10, topInset: 8)
         let stored = NSSize(width: 380, height: 260)
-        func width(_ row: CGFloat) -> CGFloat {
-            SurfaceGeometry.card(anchor: anchor, storedSize: stored, rowSize: NSSize(width: row, height: 36), visible: visible).width
+        func width(_ row: CGFloat, current: CGFloat?) -> CGFloat {
+            SurfaceGeometry.card(anchor: anchor, storedSize: stored, rowSize: NSSize(width: row, height: 36),
+                                 currentWidth: current, visible: visible).width
         }
-        XCTAssertEqual(width(470), 470)
-        XCTAssertEqual(width(300), 380)
-        XCTAssertEqual(width(200), 380)
+        let opened = width(470, current: nil)
+        XCTAssertEqual(opened, 470)
+        XCTAssertEqual(width(300, current: opened), 470, "the row narrowed: the open card keeps 470")
+        XCTAssertEqual(width(200, current: opened), 470)
+        XCTAssertEqual(width(300, current: nil), 380, "a fresh expansion starts from the stored size")
+        XCTAssertEqual(width(300, current: 100), 380, "a stale narrow baseline never goes below the stored size")
     }
 
     // MARK: settings
