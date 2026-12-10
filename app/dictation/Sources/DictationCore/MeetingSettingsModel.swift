@@ -163,6 +163,10 @@ public struct MeetingSettingsValues: Equatable {
     /// The endpoint for other local apps, as the daemon answered it.
     public var llmEndpoint: LLMEndpointValues
 
+    /// The notes writer's sentence under its title: a server that is already up writes the notes (nothing is downloaded),
+    /// otherwise the daemon's own model, downloaded once.
+    public var notesWriterFooter: L10nKey { notesExternal ? .settingsNotesWriterFooterExternal : .settingsNotesWriterFooter }
+
     public init(enabled: Bool, callMode: CallGlobalMode, apps: [CallApp], folderPath: String, folderSyncsICloud: Bool = false,
                 retention: MeetingRetention, retentionVerified: Bool = true, liveCaptions: Bool = false,
                 liveCaptionsDefault: Bool? = nil, liveCaptionsVerified: Bool = true, yourName: String, yourNameFallback: String,
