@@ -696,7 +696,7 @@ func (d *Daemon) initMeetings() {
 		Store:    &meeting.Store{Root: filepath.Join(d.Cfg.Home, "meetings"), Log: d.log},
 		RosterMu: &d.rosterMu,
 		// Hint work in flight is invalidated and cancelled inside the status write's critical section.
-		OnRecordingEnd: func(id string) { d.hints.recordingEnded(id) },
+		BeforeRecordingEnd: func(id string) { d.hints.closeForRecordingEnd(id) },
 		Transcribe: func(ctx context.Context, wav string) (*stt.Result, error) {
 			return d.Transcribe(ctx, TranscribeInput{AudioPath: wav})
 		},

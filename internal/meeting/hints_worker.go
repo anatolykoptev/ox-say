@@ -35,6 +35,9 @@ type HintWorkerDeps struct {
 	Now      func() time.Time
 	After    func(time.Duration) <-chan time.Time
 	Log      *slog.Logger
+	// Guard runs one effect (the commit of a reply) if the session's authorization gate still allows it, under the
+	// gate's lock, and reports whether it ran. Nil: always allowed.
+	Guard func(effect func()) bool
 }
 
 // HintWorker is one hint session's loop: trigger timing, one call in flight, grounding, the memory and the ring.
@@ -70,6 +73,9 @@ func NewHintWorker(deps HintWorkerDeps) *HintWorker {
 	}
 	if deps.Captions == nil {
 		deps.Captions = func(int) []LiveSegment { return nil }
+	}
+	if deps.Guard == nil {
+		deps.Guard = func(effect func()) bool { effect(); return true }
 	}
 	if deps.Provider == nil {
 		deps.Provider = func() (HintProvider, string) { return nil, "provider" }
@@ -505,9 +511,12 @@ func (w *HintWorker) runOne(ctx context.Context) {
 	default:
 		current := w.sameEvidence(snapshot)
 		if current {
+			// The commit passes the session's gate under the gate's lock, so a closer cannot interleave with it.
 			var ok bool
-			ok, added, dropped = w.commitReply(generation, snapshot, result.lines, result.skipped, since, now)
-			current = ok
+			authorized := w.deps.Guard(func() {
+				ok, added, dropped = w.commitReply(generation, snapshot, result.lines, result.skipped, since, now)
+			})
+			current = authorized && ok
 		}
 		if !current {
 			// The input was not answered against the context now current, so it is retried rather than consumed.

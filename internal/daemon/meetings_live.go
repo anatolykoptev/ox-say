@@ -220,7 +220,7 @@ func (m *liveManager) ensure(id string) {
 	go func() {
 		defer m.wg.Done()
 		w.Run(ctx)
-		d.hints.recordingEnded(id)
+		d.hints.revokeInflight(id)
 		m.mu.Lock()
 		if m.workers[id] == e {
 			delete(m.workers, id)

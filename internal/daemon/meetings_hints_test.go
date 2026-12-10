@@ -323,7 +323,9 @@ func setHintLeaseForTest(t *testing.T, d *Daemon, id string, at time.Time) {
 	if sess == nil {
 		t.Fatalf("no hints session for %s", id)
 	}
-	sess.leaseUntil = at
+	sess.gate.mu.Lock()
+	sess.gate.lease = at
+	sess.gate.mu.Unlock()
 }
 
 func hintLeaseForTest(t *testing.T, d *Daemon, id string) time.Time {
@@ -334,7 +336,9 @@ func hintLeaseForTest(t *testing.T, d *Daemon, id string) time.Time {
 	if sess == nil {
 		t.Fatalf("no hints session for %s", id)
 	}
-	return sess.leaseUntil
+	sess.gate.mu.Lock()
+	defer sess.gate.mu.Unlock()
+	return sess.gate.lease
 }
 
 func hintFeedLen(d *Daemon, id string) int {
@@ -521,8 +525,9 @@ func TestHintLeaseWatcherSurvivesARenewalRace(t *testing.T) {
 			// A watcher that reads the clock under the lock itself never gets here, and the retries give up.
 			for range 200 {
 				if r.d.hints.mu.TryLock() {
-					if sess := r.d.hints.sessions[r.id]; sess != nil && armed.CompareAndSwap(true, false) {
-						sess.leaseUntil = orig().Add(meeting.HintLease)
+					if sess := r.d.hints.sessions[r.id]; sess != nil && sess.gate.mu.TryLock() && armed.CompareAndSwap(true, false) {
+						sess.gate.lease = orig().Add(meeting.HintLease)
+						sess.gate.mu.Unlock()
 						renewed.Store(true)
 					}
 					r.d.hints.mu.Unlock()

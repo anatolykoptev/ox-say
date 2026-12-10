@@ -26,7 +26,7 @@ public final class LiveHints: ObservableObject {
     /// At most this many lines are shown.
     public static let shownMax = 3
 
-    public typealias Put = (_ id: String, _ notes: String, _ language: String) async throws -> String
+    public typealias Put = (_ id: String, _ notes: String, _ language: String, _ demand: String) async throws -> String
     public typealias Delete = (_ id: String) async throws -> Void
 
     private let defaults: UserDefaults
@@ -45,6 +45,10 @@ public final class LiveHints: ObservableObject {
     /// A PUT sent because the daemon asked for the context again; the poll in flight may still say so once more.
     private var contextAnswered = false
     private var token: UUID?
+    /// The name of the current demand for hints, made here when a demand begins (off to on, or a new recording) and sent
+    /// with every PUT of it. The daemon keeps its session, ring and shown hints while the token stays the same (a notes
+    /// edit) and starts a new session when it changes.
+    private var demandToken = ""
     /// What is owed to the daemon, in order. PUT and DELETE go one at a time, so a DELETE can never overtake the PUT
     /// before it nor a PUT land behind the DELETE that ended its session.
     private enum Op: Equatable { case put(String), delete(String) }
@@ -117,6 +121,7 @@ public final class LiveHints: ObservableObject {
         debounce?.cancel()
         let previous = active
         active = wanted
+        demandToken = wanted == nil ? "" : UUID().uuidString
         contextAnswered = false
         settled = false
         publishDemand()
@@ -150,7 +155,7 @@ public final class LiveHints: ObservableObject {
                 case .put(let id):
                     // The demand may have ended, or the recording, since this was asked: nothing is sent then.
                     guard self.active == id, self.source.hintsEligible(id) else { continue }
-                    do { _ = try await self.put(id, self.notes(), self.language()) } catch {
+                    do { _ = try await self.put(id, self.notes(), self.language(), self.demandToken) } catch {
                         // A recording that just ended answers 409, a daemon that is down answers nothing: the next
                         // trigger (a notes edit, the feed saying the context is needed) sends again.
                         if self.active == id { self.contextAnswered = false }
