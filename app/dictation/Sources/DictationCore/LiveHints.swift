@@ -11,6 +11,12 @@ public struct LiveHintsView: Equatable {
     public var session: String = ""
 
     public static let empty = LiveHintsView(lines: [], quiet: nil, cloud: nil)
+
+    /// The quiet line says hints cannot work until the user acts in Settings: the strip offers the way there.
+    public var blocked: Bool {
+        guard let quiet else { return false }
+        return [.hintsNeedCaptions, .hintsSettingsOff, .hintsFailed].contains(quiet)
+    }
 }
 
 /// The hints preference and the session the app keeps with the daemon. The daemon's worker runs only while somebody
@@ -198,11 +204,19 @@ public final class LiveHints: ObservableObject {
 
     /// What the card draws now.
     public func shown() -> LiveHintsView {
-        guard let id = active, let feed = source.feeds[id] else { return .empty }
+        guard let id = active else { return .empty }
+        // Hints are wanted for a recording that runs and nothing has arrived yet: the strip says it is listening.
+        guard let feed = source.feeds[id] else { return LiveHintsView(lines: [], quiet: .hintsListening, cloud: nil) }
         let lines = Array(feed.hints.suffix(Self.shownMax).reversed())
         let state = feed.hintsState
-        return LiveHintsView(lines: lines, quiet: Self.quiet(state), cloud: state.flatMap { $0.cloud ? $0.provider : nil },
+        return LiveHintsView(lines: lines, quiet: Self.quiet(state) ?? (lines.isEmpty && Self.isListening(state) ? .hintsListening : nil), cloud: state.flatMap { $0.cloud ? $0.provider : nil },
                              session: feed.hintsSession)
+    }
+
+    /// The worker is up and has nothing to say yet (or has not reported): not off, held or failed.
+    static func isListening(_ state: LiveHintsState?) -> Bool {
+        guard let state else { return true }
+        return state.status == .idle || state.status == .thinking
     }
 
     /// The sentence for a state worth saying: a worker that is held or failed, or that is off with a reason the user can

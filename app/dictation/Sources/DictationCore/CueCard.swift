@@ -167,10 +167,9 @@ public typealias PlateProbeState = (onscreen: Bool, alpha: Double, expected: Boo
 /// menu share, and the show that Settings' «Показать шпаргалку» calls, land here.
 @MainActor
 public final class CueCard: NSObject {
-    /// What the empty card's button runs; the app points it at the Settings section.
-    public var onOpenEditor: (() -> Void)?
-    /// What the transcript's «captions are off» button runs; the app points it at the Settings section.
-    public var onOpenSettings: (() -> Void)?
+    /// What the card's buttons that lead into Settings run, with the part of the page each is about (the empty card's
+    /// button, the transcript's «captions are off», the strip's quiet line); the app opens the main window there.
+    public var onOpenSettings: ((SettingsAnchor?) -> Void)?
     /// The row on top of the surface: the meeting controller drives it, the app hands it to `MeetingHost`.
     public let plate: PlateRow
     private let defaults: UserDefaults
@@ -711,7 +710,7 @@ public final class CueCard: NSObject {
         card.onLarger = { [weak self] in self?.changeTextStep(by: 1) }
         card.onOpenLive = { [weak self] in self?.plate.onOpenLive?() }
         card.onOpenEditor = { [weak self] in self?.openEditor() }
-        card.onOpenSettings = { [weak self] in self?.openSettings() }
+        card.onOpenSettings = { [weak self] in self?.openSettings($0) }
         card.onMode = { [weak self] in self?.setMode($0) }
         card.onHints = { [weak self] in
             guard let hints = self?.hints else { return }
@@ -741,13 +740,13 @@ public final class CueCard: NSObject {
         update(freshContent: false)
     }
 
-    /// The transcript's «captions are off» button: opens the main window on Settings; the card stays, so the switch can be
-    /// flipped and the captions seen at once.
-    private func openSettings() { onOpenSettings?() }
+    /// A button that leads into Settings: the card stays (except the empty card's), so the switch can be flipped and the
+    /// result seen at once.
+    private func openSettings(_ anchor: SettingsAnchor) { onOpenSettings?(anchor) }
 
     /// The empty card's button: hides the card and opens the main window on Settings.
     private func openEditor() {
         hide()
-        onOpenEditor?()
+        onOpenSettings?(.cueCard)
     }
 }

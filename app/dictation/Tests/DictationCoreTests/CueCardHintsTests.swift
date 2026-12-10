@@ -156,15 +156,81 @@ final class CueCardHintsTests: XCTestCase {
         r.stop()
     }
 
-    /// Nothing to say: the strip is hidden and takes no room.
+    /// Hints off: the strip is hidden and takes no room (the button's off state is the signal).
     /// Mutation: CueCardView.setHints, never hide the strip -> RED.
-    func testTheStripIsHiddenWhenThereIsNothingToSay() async {
-        let r = Rig(hintsOn: true)
+    func testTheStripIsHiddenWhenHintsAreOff() async {
+        let r = Rig(hintsOn: false)
         r.card.show()
-        await until("poll") { !r.daemon.reads.isEmpty }
+        await settle()
         XCTAssertTrue(r.stripHidden)
         r.stop()
     }
+
+    /// Hints on, a recording, nothing has arrived: the strip says it is listening, before and after the first poll.
+    /// Mutation: `LiveHints.shown`, drop the `.hintsListening` quiet line (both places) -> RED.
+    func testListeningLineWhileActiveWithNoHints() async {
+        let r = Rig(hintsOn: true)
+        r.card.show()
+        XCTAssertTrue(r.strip.contains(L10nKey.hintsListening.text), "before the first poll: \(r.strip)")
+        await until("poll") { !r.daemon.reads.isEmpty }
+        await until("the feed") { r.source.feeds["m1"] != nil }
+        XCTAssertFalse(r.stripHidden)
+        XCTAssertTrue(r.strip.contains(L10nKey.hintsListening.text), r.strip)
+        r.daemon.items = [note(1, "price is 40")]
+        r.poll.release()
+        await until("a hint") { r.strip.contains("price is 40") }
+        XCTAssertFalse(r.strip.contains(L10nKey.hintsListening.text), "a hint replaces the line")
+        r.stop()
+    }
+
+    /// No recording behind the card: nothing is listening, so the strip says nothing.
+    /// Mutation: `LiveHints.shown`, return the listening line without an active demand -> RED.
+    func testNoListeningLineWithoutARecording() async {
+        let r = Rig(hintsOn: true)
+        r.recording = nil
+        r.card.show()
+        await settle()
+        XCTAssertEqual(r.hints.shown(), .empty)
+        XCTAssertTrue(r.stripHidden)
+        r.stop()
+    }
+
+    /// The card's Settings buttons open the page at the part each is about.
+    /// Mutation: `CueCard.openEditor` anchor `.cueCard` -> `.hints` -> RED; the transcript button's `.captions` or the
+    /// strip button's `.hints` changed -> RED.
+    func testCardButtonsOpenSettingsAtTheirAnchor() async {
+        let r = Rig(hintsOn: true)
+        var anchors: [SettingsAnchor?] = []
+        r.card.onOpenSettings = { anchors.append($0) }
+        r.card.show()
+        let view = r.card.panel!.card
+        PlateCardRig.fire(view.settingsButton)
+        XCTAssertEqual(anchors, [.captions], "the transcript's «captions are off» button")
+        // A quiet line only the user can cure: the strip offers the way, under it.
+        r.daemon.status = .off
+        r.daemon.reason = "captions_off"
+        r.poll.release()
+        await until("the blocked line") { r.strip.contains(L10nKey.hintsNeedCaptions.text) }
+        view.layoutSubtreeIfNeeded()
+        XCTAssertFalse(view.stripSettings.isHidden, "the strip's Settings button")
+        PlateCardRig.fire(view.stripSettings)
+        XCTAssertEqual(anchors.last, .hints)
+        // The listening line is not a blocked one: no button.
+        r.daemon.status = .idle
+        r.daemon.reason = nil
+        r.poll.release()
+        await until("the blocked line is gone") { !r.strip.contains(L10nKey.hintsNeedCaptions.text) }
+        view.layoutSubtreeIfNeeded()
+        XCTAssertTrue(view.stripSettings.isHidden)
+        // The empty card hides and opens the cue card section.
+        CueCardStore.setText("", r.defaults)
+        r.card.refresh()
+        PlateCardRig.fire(view.emptyButton)
+        XCTAssertEqual(anchors.last, .cueCard)
+        r.stop()
+    }
+
+    /// The strip lives in Transcript mode too, not only in Notes.
 
     /// The strip lives in Transcript mode too, not only in Notes.
     /// Mutation: CueCard.captionsChanged, restore the `currentMode == .transcript` guard -> RED (Notes mode).
