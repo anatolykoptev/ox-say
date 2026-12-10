@@ -115,7 +115,7 @@ final class PlateCardTests: XCTestCase {
     // MARK: visibility
 
     /// A surface that is not on screen is ordered front once, then the owner tells the user; unfolded as well as folded.
-    /// Mutation: `CueCard.verifyOnScreen`, probe a private panel / drop the `.reorder` present -> RED.
+    /// Mutation: `CueCard.verifyOnScreen`, probe a private panel / drop the `.reorder` present / drop `PlateWindowSpec.apply` from `.reorder` -> RED.
     func testAPlateThatIsNotOnScreenIsReorderedWhileUnfolded() {
         let r = rig(probe: { _ in (false, 0, true) })
         var told = 0
@@ -123,9 +123,15 @@ final class PlateCardTests: XCTestCase {
         r.plate.showRecording(auto: false, elapsed: 0)
         r.card.toggle()
         let before = r.spy.presented.count
+        // The window server lost the spec (a Space change): the reorder must put it back before ordering in.
+        r.panel.level = .normal
+        r.panel.collectionBehavior = []
         r.plate.verifyOnScreen()
         XCTAssertEqual(r.spy.presented.count, before + 1, "ordered front again once")
         XCTAssertTrue(r.spy.presented.last === r.panel)
+        XCTAssertTrue(r.spy.probed.last === r.panel, "the probe asks about the one panel")
+        XCTAssertEqual(r.spy.presentedLevels.last, PlateWindowSpec.level, "the spec is applied before the reorder")
+        XCTAssertEqual(r.spy.presentedBehaviors.last, PlateWindowSpec.collectionBehavior)
         XCTAssertEqual(told, 0)
         r.plate.verifyOnScreen()
         XCTAssertEqual(told, 1, "then the user is told another way")
@@ -192,6 +198,20 @@ final class PlateCardTests: XCTestCase {
             XCTAssertEqual(r.card.presentation, .plate, name)
             XCTAssertEqual(r.spy.presented.count, shown + 1, "\(name): the panel is ordered front again")
         }
+    }
+
+    /// The plain recording plate has the hide too, not only mini (owner 12-09: hidden from the plate and from mini).
+    /// Mutation: `PlateSurface.controls`, `.plate` without `hide: canShrink` -> RED.
+    func testThePlainPlateCanBeHiddenAndToggleBringsItBack() {
+        let r = rig()
+        r.plate.showRecording(auto: false, elapsed: 0)
+        XCTAssertEqual(r.card.presentation, .plate)
+        XCTAssertNotNil(r.plate.concealButton, "the plate offers the hide")
+        r.plate.concealButton.map(PlateCardRig.fire)
+        XCTAssertEqual(r.card.presentation, .hidden)
+        XCTAssertEqual(r.spy.dismissed, 1)
+        r.card.toggle()
+        XCTAssertEqual(r.card.presentation, .plate)
     }
 
     // MARK: window rules
@@ -310,6 +330,21 @@ final class PlateCardTests: XCTestCase {
         XCTAssertEqual(r.panel.frame.size, NSSize(width: 520, height: 330))
     }
 
+    /// An edge resize never takes the card below the row's width: the live minimum is the expansion's floor, and what is
+    /// saved never goes below it.
+    /// Mutation: `CueCard.finishPlacing`, `contentMinSize` from `CueCardPlacement.minSize` -> RED; `CueCard.userMoved`, save the raw width -> RED.
+    func testAnEdgeResizeNeverGoesBelowTheRowsWidth() {
+        let r = rig()
+        r.plate.showRecording(auto: true, elapsed: 0)
+        r.card.toggle()
+        let floor = SurfaceGeometry.widthFloor(rowWidth: r.plate.rowSize.width, visible: CueCard.rect(PlateCardRig.display))
+        XCTAssertGreaterThan(floor, CueCardPlacement.minSize.width, "the consent row is wider than the card's own minimum")
+        XCTAssertEqual(r.panel.contentMinSize.width, floor, "the live minimum is the row's floor")
+        let card = r.panel.frame
+        r.panel.setFrame(NSRect(x: card.minX, y: card.maxY - 300, width: 300, height: 300), display: false)
+        XCTAssertGreaterThanOrEqual(CueCardSizes.size(for: PlateCardRig.key, r.defaults)?.width ?? 0, floor, "the saved width keeps the floor")
+    }
+
     /// A display that goes away re-places the surface on one that remains; the card is held to that display.
     /// Mutation: `CueCard.makePanel`, drop the `didChangeScreenParametersNotification` observer -> RED.
     func testADisplayChangeReplacesTheSurface() {
@@ -358,6 +393,83 @@ final class PlateCardTests: XCTestCase {
         r.card.toggle()
         r.card.toggle()
         XCTAssertEqual(r.panel.frame.width, 540, "a fresh expansion starts from the stored size")
+    }
+
+    /// A completion of an animation that was replaced or dismissed never sets the limits of a later placement.
+    /// Mutation: `CueCard.finishPlacing`, drop the `generation == placementGeneration` guard -> RED (both halves).
+    func testAStaleAnimationCompletionNeverTouchesALaterPlacement() {
+        // Dismissed in the middle of a fold, reopened, then the old completion arrives.
+        let r = rig()
+        r.plate.showRecording(auto: false, elapsed: 0)
+        r.card.toggle()
+        r.spy.holdCompletions = true
+        r.card.toggle()
+        XCTAssertEqual(r.spy.held.count, 1, "the fold is still running")
+        r.plate.hide()
+        XCTAssertEqual(r.card.presentation, .hidden)
+        r.card.toggle()
+        XCTAssertEqual(r.card.presentation, .card)
+        XCTAssertLessThan(r.panel.contentMinSize.width, r.panel.contentMaxSize.width, "the reopened card is resizable")
+        r.spy.held[0]()
+        XCTAssertLessThan(r.panel.contentMinSize.width, r.panel.contentMaxSize.width, "the old fold's completion changed nothing")
+        XCTAssertGreaterThan(r.panel.contentMaxSize.height, r.panel.frame.height - 1)
+
+        // Replaced in the middle: fold then unfold again; the fold's completion must not unlock the surface early.
+        let s = rig()
+        s.plate.showRecording(auto: false, elapsed: 0)
+        s.spy.holdCompletions = true
+        s.card.toggle()
+        s.card.toggle()
+        s.card.toggle()
+        XCTAssertEqual(s.spy.held.count, 3)
+        let lifted = s.panel.contentMinSize
+        s.spy.held[0]()
+        s.spy.held[1]()
+        XCTAssertEqual(s.panel.contentMinSize, lifted, "only the newest placement's completion sets the limits")
+        s.spy.held[2]()
+        XCTAssertLessThan(s.panel.contentMinSize.width, s.panel.contentMaxSize.width)
+    }
+
+    /// Folding and unfolding the same content keeps the reading place; a fresh open starts at the top.
+    /// Mutation: `CueCard.update`, scroll to the start when `previous != .card` -> RED.
+    func testFoldAndUnfoldKeepTheScrollPositionAFreshOpenResetsIt() {
+        let r = rig()
+        CueCardStore.setText(String(repeating: "A long line of the notes the speaker reads from.\n", count: 120), r.defaults)
+        r.plate.showRecording(auto: false, elapsed: 0)
+        r.card.toggle()
+        let clip = r.panel.card.scroll.contentView
+        r.panel.card.layoutSubtreeIfNeeded()
+        clip.scroll(to: NSPoint(x: 0, y: 100))
+        XCTAssertEqual(clip.bounds.origin.y, 100, accuracy: 0.5, "the notes are long enough to scroll")
+        r.card.toggle()
+        r.card.toggle()
+        XCTAssertEqual(clip.bounds.origin.y, 100, accuracy: 0.5, "the same content keeps its place across fold and unfold")
+        // No recording: a card that was closed and opened again is a fresh open.
+        let f = rig()
+        CueCardStore.setText(String(repeating: "A long line of the notes the speaker reads from.\n", count: 120), f.defaults)
+        f.card.toggle()
+        let fclip = f.panel.card.scroll.contentView
+        f.panel.card.layoutSubtreeIfNeeded()
+        fclip.scroll(to: NSPoint(x: 0, y: 100))
+        f.card.hide()
+        f.card.toggle()
+        XCTAssertEqual(fclip.bounds.origin.y, 0, accuracy: 0.5, "a fresh open starts at the top")
+    }
+
+    /// Folding and unfolding by key or menu never writes the user's saved place or size.
+    /// Mutation: `CueCard.userMoved`, drop the `!isPlacing` guard -> RED.
+    func testProgrammaticFoldAndUnfoldNeverWriteSavedGeometry() {
+        let r = rig()
+        r.plate.showRecording(auto: true, elapsed: 0)
+        r.card.toggle()
+        r.card.toggle()
+        PlateCardRig.fire(r.plate.shrinkButton!)
+        r.plate.concealButton.map(PlateCardRig.fire)
+        r.card.toggle()
+        r.card.toggle()
+        r.card.toggle()
+        XCTAssertTrue(BadgePositions.load(r.defaults).isEmpty, "no anchor was saved")
+        XCTAssertTrue(CueCardSizes.load(r.defaults).isEmpty, "no card size was saved")
     }
 
     /// A question over an open card keeps the card; when answered, the card's own row comes back.

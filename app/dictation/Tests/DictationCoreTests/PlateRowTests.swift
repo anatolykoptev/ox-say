@@ -56,10 +56,12 @@ final class PlateRowTests: XCTestCase {
         plate.showRecording(auto: false, elapsed: 0)
         var oks = 0
         _ = plate.showReminder("x") { oks += 1 }
+        let ok = plate.view.button(titled: L10nKey.commonOk.text)!
         plate.hide()
+        PlateCardRig.fire(ok)
+        XCTAssertEqual(oks, 0, "the old OK reports nothing once the row is down")
         plate.showRecording(auto: false, elapsed: 0)
         XCTAssertNil(plate.view.button(titled: L10nKey.commonOk.text), "the old reminder is gone")
-        XCTAssertEqual(oks, 0)
     }
 
     /// #251: hiding the consent button leaves Stop where it was.

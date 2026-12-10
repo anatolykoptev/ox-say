@@ -1002,6 +1002,7 @@ final class MainWindowSource {
             dictation: DictationValues(keyTitle: nil, mode: DictationSettings.mode(host.defaults),
                                        sound: DictationSettings.sound(host.defaults), pillShown: DictationSettings.showPill(host.defaults), recent: []),
             voices: VoicesValues(voices: [], russianVoice: nil, englishVoice: nil),
-            about: AboutValues(version: AboutPanel.appVersion, engineRunning: false, startAtLogin: false))
+            about: AboutValues(version: AboutPanel.appVersion, engineRunning: false, startAtLogin: false),
+            hintsOn: LiveHints.preference(host.defaults))
     }
 }

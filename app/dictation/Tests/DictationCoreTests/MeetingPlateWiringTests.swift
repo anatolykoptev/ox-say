@@ -25,6 +25,18 @@ final class MeetingPlateWiringTests: XCTestCase {
     private func controller() throws -> String { try source("OxSayDictation/MeetingController.swift") }
     private func overlay() throws -> String { try source("OxSayDictation/Overlay.swift") }
 
+    // MARK: one source of truth for the hints default
+
+    /// The default of `hints.on` is decided in `LiveHints.preference` only: the window model has no default of its own and
+    /// the app reads the preference when it builds its first values.
+    /// Mutation: `WindowData.init`, `hintsOn: Bool = true` -> RED; `MainWindowSource.blank`, drop the `LiveHints.preference` argument -> RED.
+    func testTheHintsDefaultLivesInLiveHintsOnly() throws {
+        let data = try source("MainWindowUI/WindowData.swift")
+        XCTAssertTrue(data.contains("hintsOn: Bool) {"), "hintsOn has no default of its own")
+        let window = try source("OxSayDictation/MainWindowSource.swift")
+        XCTAssertTrue(window.contains("hintsOn: LiveHints.preference(host.defaults)"))
+    }
+
     // MARK: #517 windows
 
     /// The pill takes its window configuration from the one spec (the surface's half is behavioural: `PlateCardTests`).

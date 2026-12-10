@@ -338,6 +338,8 @@ public final class CueCard: NSObject {
     // MARK: carrying the presentation out
 
     private var before = PlateSurface.Presentation.hidden
+    /// Bumped by every placement and by a dismissal; a frame animation's completion carries the value it started with.
+    private var placementGeneration = 0
 
     /// Puts the panel in the presentation the reducer says: the row, the card or nothing, at the right frame.
     private func update(freshContent: Bool) {
@@ -350,6 +352,10 @@ public final class CueCard: NSObject {
                 panelUp = false
             }
             watch = PlateWatch()
+            // An animation still running when the panel goes away must not touch the next placement.
+            placementGeneration += 1
+            isPlacing = false
+            rowResizePending = false
             if previous == .card { follow.reset() }
             syncFollow()
             return
@@ -368,20 +374,23 @@ public final class CueCard: NSObject {
         let target = frame(for: now, keepingPlace: keep, growingFrom: previous == .card && now == .card ? panel.frame.width : nil)
         if let target {
             let unfolds = wasUp && ((previous == .plate || previous == .mini) && now == .card || previous == .card && (now == .plate || now == .mini))
+            // Each placement has its own generation: only the newest one's completion may set the limits.
+            placementGeneration += 1
+            let generation = placementGeneration
             isPlacing = true
             if unfolds {
                 lift(panel)
-                let toCard = now == .card
                 animateFrame(panel, target, reduceMotion()) { [weak self] in
-                    MainActor.assumeIsolated { self?.finishPlacing(panel, now, target, toCard: toCard) }
+                    MainActor.assumeIsolated { self?.finishPlacing(panel, now, target, generation: generation) }
                 }
             } else {
                 lift(panel)
                 panel.setFrame(target, display: true)
-                finishPlacing(panel, now, target, toCard: false)
+                finishPlacing(panel, now, target, generation: generation)
             }
         }
-        if now == .card, previous != .card { panel.card.scrollToStart() }
+        // A fresh open starts at the top; a fold and an unfold of the same content keep the place the user reads at.
+        if now == .card, previous == .hidden { panel.card.scrollToStart() }
         if now != .card, previous == .card, now != .hidden, !isShown { follow.reset() }
         syncFollow()
         // Level and behaviour are asserted again at every presentation change, not only when the panel was built.
@@ -392,16 +401,22 @@ public final class CueCard: NSObject {
         }
     }
 
+    /// The narrowest the card may be: the row's width, held to the display. The one value the expansion and the live
+    /// resize limit share (`SurfaceGeometry.widthFloor`).
+    private var widthFloor: CGFloat { SurfaceGeometry.widthFloor(rowWidth: plate.rowSize.width, visible: visible) }
+
     /// The limits that let the panel go from one frame to another: none while it moves.
     private func lift(_ panel: CueCardPanel) {
         panel.contentMinSize = .zero
         panel.contentMaxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
     }
 
-    private func finishPlacing(_ panel: CueCardPanel, _ presentation: PlateSurface.Presentation, _ frame: NSRect, toCard: Bool) {
+    private func finishPlacing(_ panel: CueCardPanel, _ presentation: PlateSurface.Presentation, _ frame: NSRect, generation: Int) {
+        // A completion of a placement that was replaced or dismissed in the meantime does nothing.
+        guard generation == placementGeneration else { return }
         // A folded surface is not resizable: its content size is pinned to its frame (the style mask never changes).
         if presentation == .card {
-            panel.contentMinSize = CueCardPlacement.minSize
+            panel.contentMinSize = NSSize(width: widthFloor, height: CueCardPlacement.minSize.height)
             panel.contentMaxSize = CueCardPlacement.maxSize(on: visible)
         } else {
             panel.contentMinSize = frame.size
@@ -487,7 +502,9 @@ public final class CueCard: NSObject {
         visible = Self.rect(screen)
         displayKey = screen.key
         BadgePositions.save(key: screen.key, dx: dx, topInset: inset, defaults)
-        if presentation == .card { CueCardSizes.save(frame.size, for: screen.key, defaults) }
+        if presentation == .card {
+            CueCardSizes.save(NSSize(width: max(frame.width, widthFloor), height: frame.height), for: screen.key, defaults)
+        }
     }
 
     // MARK: visibility

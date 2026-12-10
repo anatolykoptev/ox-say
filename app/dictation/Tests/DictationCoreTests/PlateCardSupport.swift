@@ -16,6 +16,13 @@ enum PlateCardRig {
         var animated: [(frame: NSRect, reduceMotion: Bool)] = []
         var reduceMotion = false
         var probes: [PlateProbeState] = []
+        /// What the presenter saw on the panel at the moment it was ordered in, and which panel the probe was asked about.
+        var presentedLevels: [NSWindow.Level] = []
+        var presentedBehaviors: [NSWindow.CollectionBehavior] = []
+        var probed: [NSPanel] = []
+        /// With this on, a frame animation moves the frame but its completion waits in `held` until a test delivers it.
+        var holdCompletions = false
+        var held: [() -> Void] = []
         var distinctPresented: Int { presented.reduce(into: [ObjectIdentifier]()) { if !$0.contains(ObjectIdentifier($1)) { $0.append(ObjectIdentifier($1)) } }.count }
     }
 
@@ -24,14 +31,19 @@ enum PlateCardRig {
                      probe: @escaping (NSPanel) -> PlateProbeState = { _ in (true, 1, true) },
                      captions: LiveCaptionsSource? = nil, recordingID: @escaping () -> String? = { nil },
                      hints: LiveHints? = nil) -> CueCard {
-        CueCard(defaults: defaults, plate: plate ?? PlateRow(), present: { spy.presented.append($0) }, dismiss: { _ in spy.dismissed += 1 },
+        CueCard(defaults: defaults, plate: plate ?? PlateRow(), present: {
+            spy.presented.append($0)
+            spy.presentedLevels.append($0.level)
+            spy.presentedBehaviors.append($0.collectionBehavior)
+        }, dismiss: { _ in spy.dismissed += 1 },
                 screens: screens, mainScreen: { screens().first?.id },
                 animateFrame: { panel, frame, reduce, done in
                     spy.animated.append((frame, reduce))
                     panel.setFrame(frame, display: false)
-                    done()
+                    if spy.holdCompletions { spy.held.append(done) } else { done() }
                 },
                 reduceMotion: { spy.reduceMotion }, probe: { panel in
+                    spy.probed.append(panel)
                     let state = probe(panel)
                     spy.probes.append(state)
                     return state

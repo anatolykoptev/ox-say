@@ -51,7 +51,7 @@ public struct PlateSurface: Equatable {
         if concealed { return .hidden }
         if cardOpen { return .card }
         guard let row else { return .hidden }
-        return row == .recording && mini ? .mini : .plate
+        return canShrink && mini ? .mini : .plate
     }
 
     public var controls: Controls {
@@ -61,7 +61,7 @@ public struct PlateSurface: Equatable {
         case .mini:
             return Controls(toggle: .none, shrink: false, close: false, hide: true)
         case .plate:
-            return Controls(toggle: isRecording ? .expand : .none, shrink: canShrink, close: false)
+            return Controls(toggle: isRecording ? .expand : .none, shrink: canShrink, close: false, hide: canShrink)
         case .card:
             return Controls(toggle: isRecording ? .fold : .none, shrink: canShrink, close: row == nil)
         }
@@ -132,9 +132,15 @@ public enum SurfaceGeometry {
     /// expansion, so it is a floor. The caller passes nil for a fresh expansion and after an explicit resize (the
     /// baseline reset); then the stored size is the base.
     static func expandedWidth(stored: CGFloat?, rowWidth: CGFloat, currentWidth: CGFloat? = nil, visible: NSRect) -> CGFloat {
-        let cap = min(CueCardPlacement.maxWidth, visible.width)
         let base = max(stored ?? CueCardPlacement.defaultSize.width, CueCardPlacement.minSize.width)
-        return min(max(base, rowWidth, currentWidth ?? 0), cap)
+        return min(max(base, widthFloor(rowWidth: rowWidth, visible: visible), currentWidth ?? 0),
+                   min(CueCardPlacement.maxWidth, visible.width))
+    }
+
+    /// The narrowest an open card may be: the card's own minimum or the row, whichever is wider, held to the display.
+    /// The expansion and the live resize limit both read this one value.
+    static func widthFloor(rowWidth: CGFloat, visible: NSRect) -> CGFloat {
+        min(max(CueCardPlacement.minSize.width, rowWidth), min(CueCardPlacement.maxWidth, visible.width))
     }
 
     static func expandedHeight(stored: CGFloat?, visible: NSRect) -> CGFloat {

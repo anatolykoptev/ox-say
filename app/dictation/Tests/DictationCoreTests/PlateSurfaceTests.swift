@@ -120,7 +120,9 @@ final class PlateSurfaceTests: XCTestCase {
     func testAMiniPlateCanBeHiddenAndToggleRestoresThePlate() {
         var s = surface(.recording, mini: true)
         XCTAssertTrue(s.controls.hide, "the mini plate offers the hide")
-        XCTAssertFalse(surface(.recording).controls.hide)
+        XCTAssertTrue(surface(.recording).controls.hide, "the plain recording plate offers the hide too")
+        XCTAssertFalse(surface(.reminder).controls.hide)
+        XCTAssertFalse(surface(.question).controls.hide)
         s.conceal()
         XCTAssertEqual(s.presentation, .hidden)
         XCTAssertEqual(s.controls, .init(toggle: .none, shrink: false, close: false))
@@ -198,10 +200,21 @@ final class PlateSurfaceTests: XCTestCase {
         XCTAssertFalse(open.controls.close, "no × while recording (D8)")
     }
 
+    /// The row renders as mini exactly when the one shrink rule allows it (Codex #807: presentation read its own copy).
+    /// Mutation: `PlateSurface.canShrink` widened to `row != nil` -> a mini question renders as `.mini` -> RED.
+    func testOnlyARowThatCanShrinkRendersAsMini() {
+        for row in [PlateSurface.RowKind.reminder, .question, .failed] {
+            var s = surface(row)
+            s.setMini(true)
+            XCTAssertEqual(s.presentation, .plate, "\(row)")
+        }
+        XCTAssertEqual(surface(.recording, mini: true).presentation, .mini)
+    }
+
     /// Controls per presentation (§2, §3, D7).
     /// Mutation: `controls`, swap `.expand` and `.fold` -> RED.
     func testControlsPerPresentation() {
-        XCTAssertEqual(surface(.recording).controls, .init(toggle: .expand, shrink: true, close: false))
+        XCTAssertEqual(surface(.recording).controls, .init(toggle: .expand, shrink: true, close: false, hide: true))
         XCTAssertEqual(surface(.recording, card: true).controls, .init(toggle: .fold, shrink: true, close: false))
         XCTAssertEqual(surface(.recording, mini: true).controls, .init(toggle: .none, shrink: false, close: false, hide: true))
         XCTAssertEqual(surface(.reminder).controls, .init(toggle: .expand, shrink: false, close: false))

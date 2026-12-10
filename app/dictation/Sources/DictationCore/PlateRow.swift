@@ -280,9 +280,7 @@ public final class PlateRow {
         label.toolTip = nil
         var views: [NSView]
         if presentation == .mini {
-            let hide = PlateControls.iconButton("eye.slash", L10nKey.badgeHide.text) { [weak self] in self?.onConceal?() }
-            concealButton = hide
-            views = [dot, label, hide]
+            views = [dot, label, makeHideButton()]
             consentButton = nil
         } else {
             views = [toggle, dot, label, meBar, themBar,
@@ -298,6 +296,7 @@ public final class PlateRow {
                 shrinkButton = shrink
                 views.append(shrink)
             }
+            if controls.hide { views.append(makeHideButton()) }
         }
         // The row is sized before the first clock draw: the label must already hold text of its final width, or the
         // stack measures an empty label.
@@ -311,6 +310,13 @@ public final class PlateRow {
         label.stringValue = MeetingBadgeModel.recText(elapsed: lastElapsed, format: L10nKey.badgeRec.text)
         setViews(views)
         paintLevels(me: 0, them: 0)
+    }
+
+    /// The eye-slash that takes the plate off the screen while the recording runs: on the plate and on mini.
+    private func makeHideButton() -> NSButton {
+        let hide = PlateControls.iconButton("eye.slash", L10nKey.badgeHide.text) { [weak self] in self?.onConceal?() }
+        concealButton = hide
+        return hide
     }
 
     private static func spacer() -> NSView {
