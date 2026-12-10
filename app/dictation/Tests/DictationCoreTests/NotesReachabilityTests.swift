@@ -28,6 +28,7 @@ final class NotesReachabilityTests: XCTestCase {
     func testAnswersThatProveNothingAreUnknown() {
         XCTAssertEqual(decode(#"{"engine":"local","reachable":false,"model":"","reason":"local_engine"}"#), .unknown)
         XCTAssertEqual(decode(#"{"engine":"external","reachable":false,"model":"m","reason":"something_new"}"#), .unknown)
+        XCTAssertEqual(decode(#"{"engine":"local","reachable":true,"model":"m","reason":""}"#), .unknown, "a local engine is never judged")
         XCTAssertEqual(decode("not json"), .unknown)
         XCTAssertEqual(decode(#"{"engine":"external"}"#), .unknown)
     }
