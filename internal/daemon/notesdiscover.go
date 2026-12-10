@@ -48,6 +48,16 @@ const (
 	notesHowConfig      = "config"
 	notesHowDiscovered  = "discovered"
 	notesEngineExternal = "external"
+	// notesEngineLocal is the reachability route's answer for a Mac with no external notes server: the app keeps
+	// using /status for the local child; this route says nothing about it.
+	notesEngineLocal = "local"
+	// notesReachableTimeout bounds the pinned server's /v1/models probe.
+	notesReachableTimeout = 2 * time.Second
+	// The pinned probe's refusal reasons, in the words the app shows.
+	notesReachableUnreachable    = "unreachable"
+	notesReachableModelNotServed = "model_not_served"
+	notesReachableKeyUnreadable  = "key_unreadable"
+	notesReachableLocalEngine    = "local_engine"
 )
 
 // notesDiscoverProc is one candidate the process lister found: a process of this uid whose executable path names
@@ -131,6 +141,79 @@ func (d *Daemon) notesExternalServer(ctx context.Context) *notesExternal {
 		return ext
 	}
 	return d.notesRefreshDiscovered(ext)
+}
+
+// notesReachable is the answer of GET /v1/meetings/notes-model/reachable: whether the notes model server the
+// daemon would use actually answers. The key never rides in it.
+type notesReachable struct {
+	Engine    string `json:"engine"` // external | local
+	Reachable bool   `json:"reachable"`
+	Model     string `json:"model"`
+	Reason    string `json:"reason"` // "" when reachable; else a fixed token (see notesReachable* and http_<code>)
+}
+
+// notesModelReachable answers whether the external notes model server answers: the pinned OX_SAY_NOTES_URL gets
+// one /v1/models probe through notesExternalHTTP (redirects are answers, never followed), a discovered oMLX is
+// trusted on the /api/status re-read notesExternalServer already made — no second probe — and a Mac with no
+// external server answers engine "local" and says nothing about the daemon's own child.
+func (d *Daemon) notesModelReachable(ctx context.Context) notesReachable {
+	ext := d.notesExternalServer(ctx)
+	if ext == nil {
+		return notesReachable{Engine: notesEngineLocal, Reason: notesReachableLocalEngine}
+	}
+	if ext.How == notesHowDiscovered {
+		return notesReachable{Engine: notesEngineExternal, Reachable: true, Model: ext.Model}
+	}
+	reachable, reason := notesPinnedProbe(ctx, ext)
+	return notesReachable{Engine: notesEngineExternal, Reachable: reachable, Model: ext.Model, Reason: reason}
+}
+
+// notesPinnedProbe is the pinned server's one /v1/models GET: reachable only on HTTP 200 whose "data" list names
+// ext.Model. The reason is a fixed token — "unreachable" for a transport error or timeout, "http_<code>" for any
+// other status, "model_not_served" when the answer names no such model, "key_unreadable" when the key file cannot
+// be read — and never the key or any value derived from it.
+func notesPinnedProbe(ctx context.Context, ext *notesExternal) (bool, string) {
+	key, err := ext.Key()
+	if err != nil {
+		return false, notesReachableKeyUnreadable
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, notesReachableTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, ext.Base+"/v1/models", nil)
+	if err != nil {
+		return false, notesReachableUnreachable
+	}
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := notesExternalHTTP.Do(req)
+	if err != nil {
+		return false, notesReachableUnreachable
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return false, "http_" + strconv.Itoa(resp.StatusCode)
+	}
+	var models struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&models); err != nil {
+		return false, notesReachableModelNotServed
+	}
+	for _, m := range models.Data {
+		if m.ID == ext.Model {
+			return true, ""
+		}
+	}
+	return false, notesReachableModelNotServed
+}
+
+// handleNotesModelReachable answers GET /v1/meetings/notes-model/reachable for the app's Settings: one probe of
+// the external server, never a start of the daemon's own child, and the key never leaves the daemon.
+func (d *Daemon) handleNotesModelReachable(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, d.notesModelReachable(r.Context()))
 }
 
 // notesExternalKnown is the external server /status may report without any I/O: the pinned one, or the discovery

@@ -47,6 +47,7 @@ func (d *Daemon) meetingRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/meetings/{id}/notes", d.handleMeetingNotes)
 	mux.HandleFunc("DELETE /v1/meetings/{id}", d.handleMeetingDelete)
 	mux.HandleFunc("GET /v1/meetings/notes-model", d.handleNotesModelGet)
+	mux.HandleFunc("GET /v1/meetings/notes-model/reachable", d.handleNotesModelReachable)
 	mux.HandleFunc("PUT /v1/meetings/notes-model", d.handleNotesModelPut)
 	mux.HandleFunc("POST /v1/meetings/notes-model/install", d.handleNotesModelInstall)
 	mux.HandleFunc("POST /v1/meetings/notes-model/validate", d.handleNotesModelValidate)
