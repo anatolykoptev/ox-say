@@ -7,18 +7,21 @@ public struct LiveHintsView: Equatable {
     public var lines: [LiveHint]
     public var quiet: L10nKey?
     public var cloud: String?
+    /// The daemon's hint session the lines belong to: a hint's number is only meaningful within it.
+    public var session: String = ""
 
     public static let empty = LiveHintsView(lines: [], quiet: nil, cloud: nil)
 }
 
 /// The hints preference and the session the app keeps with the daemon. The daemon's worker runs only while somebody
 /// looks, so this asks for hints (the demand on `LiveCaptionsSource`, which carries them on its one poll) only while the
-/// preference is on, a consumer (the card, later the notch panel) wants them and this app is recording; it opens the
+/// preference is on, a consumer (the card, the folded plate's peek) wants them and this app is recording; it opens the
 /// daemon's session when that begins, sends the notes again when they change or the daemon forgot them, and ends the
 /// session when the demand ends.
 @MainActor
 public final class LiveHints: ObservableObject {
-    public enum Consumer: Hashable { case card, panel }
+    /// `card`: the unfolded surface shows the strip. `peek`: the folded plate shows its newest hint under the row.
+    public enum Consumer: Hashable { case card, peek }
 
     public static let defaultsKey = "hints.on"
     /// The notes are sent this long after the last edit.
@@ -92,10 +95,19 @@ public final class LiveHints: ObservableObject {
     }
 
     /// A surface that shows hints says whether it is up.
-    public func setConsumer(_ consumer: Consumer, wants: Bool) {
-        if wants { consumers.insert(consumer) } else { consumers.remove(consumer) }
+    public func setConsumer(_ consumer: Consumer, wants: Bool) { setConsumers([consumer: wants]) }
+
+    /// Several surfaces change what they want at once (a fold hands the strip's demand to the peek): one step, so the
+    /// session never sees an instant with nobody asking and ends.
+    public func setConsumers(_ wants: [Consumer: Bool]) {
+        for (consumer, want) in wants {
+            if want { consumers.insert(consumer) } else { consumers.remove(consumer) }
+        }
         reconcile()
     }
+
+    /// Whether `consumer` is asking now (the surface's tests read this instead of a session).
+    func isWanted(by consumer: Consumer) -> Bool { consumers.contains(consumer) }
 
     /// The app's recording started or ended.
     public func recordingChanged() { reconcile() }
@@ -189,7 +201,8 @@ public final class LiveHints: ObservableObject {
         guard let id = active, let feed = source.feeds[id] else { return .empty }
         let lines = Array(feed.hints.suffix(Self.shownMax).reversed())
         let state = feed.hintsState
-        return LiveHintsView(lines: lines, quiet: Self.quiet(state), cloud: state.flatMap { $0.cloud ? $0.provider : nil })
+        return LiveHintsView(lines: lines, quiet: Self.quiet(state), cloud: state.flatMap { $0.cloud ? $0.provider : nil },
+                             session: feed.hintsSession)
     }
 
     /// The sentence for a state worth saying: a worker that is held or failed, or that is off with a reason the user can

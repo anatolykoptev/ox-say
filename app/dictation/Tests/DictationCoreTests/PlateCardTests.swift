@@ -416,7 +416,8 @@ final class PlateCardTests: XCTestCase {
     }
 
     /// A completion of an animation that was replaced or dismissed never sets the limits of a later placement.
-    /// Mutation: `CueCard.finishPlacing`, drop the `generation == placementGeneration` guard -> RED (both halves).
+    /// Mutation: `CueCard.finishPlacing`, drop the `generation == placementGeneration` guard -> RED (all three);
+    /// `CueCard.surfaceEnded`, drop the generation bump -> RED (the dismissed half).
     func testAStaleAnimationCompletionNeverTouchesALaterPlacement() {
         // Dismissed in the middle of a fold, reopened, then the old completion arrives.
         let r = rig()
@@ -433,6 +434,18 @@ final class PlateCardTests: XCTestCase {
         r.spy.held[0]()
         XCTAssertLessThan(r.panel.contentMinSize.width, r.panel.contentMaxSize.width, "the old fold's completion changed nothing")
         XCTAssertGreaterThan(r.panel.contentMaxSize.height, r.panel.frame.height - 1)
+
+        // Dismissed in the middle and nothing placed since: the old completion leaves the dismissed panel alone.
+        let d = rig()
+        d.plate.showRecording(auto: false, elapsed: 0)
+        d.card.toggle()
+        d.spy.holdCompletions = true
+        d.card.toggle()
+        d.plate.hide()
+        XCTAssertEqual(d.card.presentation, .hidden)
+        let lifted0 = d.panel.contentMinSize
+        d.spy.held[0]()
+        XCTAssertEqual(d.panel.contentMinSize, lifted0, "a dismissed surface is not pinned by a completion that outlived it")
 
         // Replaced in the middle: fold then unfold again; the fold's completion must not unlock the surface early.
         let s = rig()
@@ -474,6 +487,43 @@ final class PlateCardTests: XCTestCase {
         f.card.hide()
         f.card.toggle()
         XCTAssertEqual(fclip.bounds.origin.y, 0, accuracy: 0.5, "a fresh open starts at the top")
+    }
+
+    /// The surface ending (the recording stops while the plate is folded) is what makes the next card open at the top, even
+    /// when a plate comes first.
+    /// Mutation: `CueCard.update`, scroll to the start when `previous == .hidden` instead of the `scrollPending` flag -> RED;
+    /// `CueCard.surfaceEnded`, drop `scrollPending = true` -> RED.
+    func testAfterTheSurfaceEndsTheNextCardOpensAtTheTop() {
+        let r = rig()
+        CueCardStore.setText(String(repeating: "A long line of the notes the speaker reads from.\n", count: 120), r.defaults)
+        r.plate.showRecording(auto: false, elapsed: 0)
+        r.card.toggle()
+        let clip = r.panel.card.scroll.contentView
+        r.panel.card.layoutSubtreeIfNeeded()
+        clip.scroll(to: NSPoint(x: 0, y: 100))
+        r.card.toggle()
+        r.plate.hide()
+        XCTAssertEqual(r.card.presentation, .hidden)
+        r.plate.showRecording(auto: false, elapsed: 0)
+        r.card.toggle()
+        XCTAssertEqual(r.card.presentation, .card)
+        XCTAssertEqual(clip.bounds.origin.y, 0, accuracy: 0.5, "a new recording's card starts at the top")
+    }
+
+    /// The width cap is one value: whatever the display, the expansion is never narrower than the live minimum and neither
+    /// goes past the display.
+    /// Mutation: `SurfaceGeometry.widthCap`, return `CueCardPlacement.maxWidth` -> RED (a narrow display).
+    func testTheExpansionAndTheLiveMinimumShareOneWidthCap() {
+        for displayWidth: CGFloat in [200, 300, 480, 1512] {
+            let visible = NSRect(x: 0, y: 0, width: displayWidth, height: 800)
+            for row: CGFloat in [150, 509, 700] {
+                let floor = SurfaceGeometry.widthFloor(rowWidth: row, visible: visible)
+                let width = SurfaceGeometry.expandedWidth(stored: nil, rowWidth: row, visible: visible)
+                XCTAssertGreaterThanOrEqual(width, floor, "display \(displayWidth) row \(row)")
+                XCTAssertLessThanOrEqual(floor, displayWidth)
+                XCTAssertLessThanOrEqual(width, displayWidth)
+            }
+        }
     }
 
     /// Folding and unfolding by key or menu never writes the user's saved place or size.
