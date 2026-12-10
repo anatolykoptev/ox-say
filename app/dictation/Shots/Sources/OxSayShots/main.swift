@@ -32,6 +32,8 @@ struct Scene {
     var tab: MeetingTab = .notes
     var height: CGFloat = 680
     var appsExpanded = false
+    /// A Settings deep link, as `MainRoute.settingsAnchor` hands it to the window.
+    var anchor: SettingsAnchor?
     /// Sidebar scenes: the Advanced switch drawn, every section listed (the build lists only the live ones).
     var sidebar: Bool = false
     var advanced = false
@@ -135,6 +137,14 @@ func drawWindows(_ window: NSWindow, sheet: NSWindow?, to file: URL) -> Bool {
     let now = cal.date(from: parts)!
 
     func empty(_ d: MainWindowData) -> MainWindowData { var d = d; d.meetings = []; d.details = [:]; return d }
+    /// Hints on, captions on, notes model ready: the baseline of the hints scenes; `change` makes the one difference.
+    func hints(_ now: Date, _ ru: Bool, _ change: (inout MainWindowData) -> Void = { _ in }) -> MainWindowData {
+        var d = PreviewData.make(now: now, ru: ru)
+        d.hintsOn = true
+        d.meetingSettings.liveCaptions = true
+        change(&d)
+        return d
+    }
     func off(_ d: MainWindowData) -> MainWindowData { var d = d; d.meetingSettings.enabled = false; return d }
     func loading(_ d: MainWindowData) -> MainWindowData { var d = d; d.meetings = []; d.details = [:]; d.meetingsLoad = .loading; return d }
     func down(_ d: MainWindowData) -> MainWindowData {
@@ -535,6 +545,16 @@ func drawWindows(_ window: NSWindow, sheet: NSWindow?, to file: URL) -> Bool {
         // Settings is taller than a window: the shot is made as tall as the screen allows.
         Scene(name: "settings", section: .settings, meeting: nil, height: 1100) { PreviewData.make(now: $0, ru: $1) },
         Scene(name: "settings-apps", section: .settings, meeting: nil, height: 1100, appsExpanded: true) { PreviewData.make(now: $0, ru: $1) },
+        // Hints section states (spec 2026-12-10-settings-hints-hig S-2 ... S-8). PreviewData has captions off, so each
+        // scene says what it needs.
+        Scene(name: "settings-hints-ready", section: .settings, meeting: nil, height: 1100) { hints($0, $1) },
+        Scene(name: "settings-hints-captions-off", section: .settings, meeting: nil, height: 1100) { hints($0, $1) { $0.meetingSettings.liveCaptions = false } },
+        Scene(name: "settings-hints-meetings-off", section: .settings, meeting: nil, height: 1100) { hints($0, $1) { $0.meetingSettings.enabled = false } },
+        Scene(name: "settings-hints-model-missing", section: .settings, meeting: nil, height: 1100) { hints($0, $1) { $0.meetingSettings.notesWriter = .missing } },
+        Scene(name: "settings-hints-downloading", section: .settings, meeting: nil, height: 1100) { hints($0, $1) { $0.meetingSettings.notesWriter = .downloading(percent: 40) } },
+        Scene(name: "settings-hints-off", section: .settings, meeting: nil, height: 1100) { hints($0, $1) { $0.hintsOn = false } },
+        Scene(name: "settings-anchor-hints", section: .settings, meeting: nil, height: 520, anchor: .hints) { hints($0, $1) },
+        Scene(name: "settings-anchor-cuecard", section: .settings, meeting: nil, height: 520, anchor: .cueCard) { hints($0, $1) },
     ]
 
     let size = NSSize(width: 980, height: 680)
@@ -572,6 +592,7 @@ func drawWindows(_ window: NSWindow, sheet: NSWindow?, to file: URL) -> Bool {
                 model.queryText = scene.query(lang == "ru")
                 model.initialFind = scene.find?(lang == "ru")
                 model.appsExpanded = scene.appsExpanded
+                model.settingsAnchor = scene.anchor
                 model.clock = { now }
                 model.advanced = scene.advanced
                 let hosting = NSHostingController(rootView: scene.sidebar
