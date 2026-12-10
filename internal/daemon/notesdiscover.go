@@ -299,8 +299,12 @@ func notesPinnedChatConfirm(ctx context.Context, ext *notesExternal, key string)
 		// oMLX commits 200 headers once a request runs past ~2 s and may then write an error object under them
 		// (internal/meeting/chat.go): only a completed body with at least one choice proves the model answers.
 		var reply struct {
-			Choices []json.RawMessage `json:"choices"`
-			Error   json.RawMessage   `json:"error"`
+			Choices []*struct {
+				Message *struct {
+					Role string `json:"role"`
+				} `json:"message"`
+			} `json:"choices"`
+			Error json.RawMessage `json:"error"`
 		}
 		if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&reply); err != nil {
 			if chatCtx.Err() != nil {
@@ -308,7 +312,8 @@ func notesPinnedChatConfirm(ctx context.Context, ext *notesExternal, key string)
 			}
 			return false, "http_200"
 		}
-		if len(reply.Choices) == 0 || (len(reply.Error) > 0 && string(reply.Error) != "null") {
+		if len(reply.Choices) == 0 || reply.Choices[0] == nil || reply.Choices[0].Message == nil ||
+			reply.Choices[0].Message.Role != "assistant" || (len(reply.Error) > 0 && string(reply.Error) != "null") {
 			return false, "http_200"
 		}
 		return true, ""

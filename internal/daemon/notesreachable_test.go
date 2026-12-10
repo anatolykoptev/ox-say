@@ -496,6 +496,8 @@ func TestNotesReachablePinnedAliasErrorUnder200(t *testing.T) {
 	for name, body := range map[string]string{
 		"error object": `{"error":{"message":"Prefill aborted: memory pressure","type":"server_error"}}`,
 		"no choice":    `{"choices":[]}`,
+		"null choice":  `{"choices":[null]}`,
+		"empty choice": `{"choices":[{}]}`,
 		"not json":     `<html>busy</html>`,
 	} {
 		t.Run(name, func(t *testing.T) {
