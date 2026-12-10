@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -83,10 +84,17 @@ func TestNotesReachablePinnedModelServed(t *testing.T) {
 	}
 }
 
-// The pinned server answers 200 but its /v1/models names no such model: not reachable, model_not_served.
+// The pinned server answers 200 but its /v1/models names no such model, and its chat confirm refuses the model by
+// name: not reachable, model_not_served.
 // Mutation: drop the model-id match in the pinned probe (accept any 200) -> this test goes RED.
 func TestNotesReachablePinnedModelMissing(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/chat/completions" { // the confirming ping is refused too: the model is not served
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"message":"model not found"}}`))
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"data":[{"id":"some-other-model"}]}`))
 	}))
@@ -398,5 +406,117 @@ func TestNotesReachableRouteDeadlineBoundsStall(t *testing.T) {
 	}
 	if elapsed > time.Second {
 		t.Fatalf("the route took %v; its 200ms deadline must bound the status read", elapsed)
+	}
+}
+
+// chatRecord is what the fake pinned server saw on /v1/chat/completions.
+type chatRecord struct {
+	mu        sync.Mutex
+	calls     int
+	model     string
+	maxTokens int
+}
+
+func (c *chatRecord) snapshot() (int, string, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls, c.model, c.maxTokens
+}
+
+// newAliasServer serves listBody on /v1/models and chatCode/chatBody on /v1/chat/completions, recording the chat.
+func newAliasServer(t *testing.T, listBody string, chatCode int, chatBody string, rec *chatRecord) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(listBody))
+		case "/v1/chat/completions":
+			var req struct {
+				Model     string `json:"model"`
+				MaxTokens int    `json:"max_tokens"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			rec.mu.Lock()
+			rec.calls++
+			rec.model, rec.maxTokens = req.Model, req.MaxTokens
+			rec.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(chatCode)
+			_, _ = w.Write([]byte(chatBody))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// A pinned server that serves the model under an alias its /v1/models list omits: the list does not name the model,
+// one minimal chat completion for it answers 200, and the route is reachable with the configured model.
+// Mutation: drop the chat confirm (answer model_not_served on an unlisted model) -> this test goes RED.
+func TestNotesReachablePinnedAliasServed(t *testing.T) {
+	var rec chatRecord
+	srv := newAliasServer(t, `{"data":[{"id":"other-model"}]}`, http.StatusOK, `{"choices":[]}`, &rec)
+	d := newTestDaemonSTT(t, t.TempDir(), func(c *config.Config) {
+		c.NotesURL = srv.URL
+		c.NotesModelID = "pinned-model"
+	}, nil, nil)
+	got := reachableGet(t, d)
+	if got.Engine != notesEngineExternal || !got.Reachable || got.Model != "pinned-model" || got.Reason != "" {
+		t.Fatalf("answer = %+v, want external/true/pinned-model/\"\"", got)
+	}
+	calls, model, maxTokens := rec.snapshot()
+	if calls != 1 || model != "pinned-model" || maxTokens != 1 {
+		t.Fatalf("chat confirm: calls=%d model=%q max_tokens=%d, want one ping for pinned-model with max_tokens 1", calls, model, maxTokens)
+	}
+}
+
+// The chat confirm is refused for the model by name: model_not_served, not reachable.
+// Mutation: answer reachable on any chat answer (ignore the status) -> this test goes RED.
+func TestNotesReachablePinnedAliasRejected(t *testing.T) {
+	var rec chatRecord
+	srv := newAliasServer(t, `{"data":[{"id":"other-model"}]}`, http.StatusNotFound,
+		`{"error":{"message":"model 'pinned-model' not found"}}`, &rec)
+	d := newTestDaemonSTT(t, t.TempDir(), func(c *config.Config) {
+		c.NotesURL = srv.URL
+		c.NotesModelID = "pinned-model"
+	}, nil, nil)
+	got := reachableGet(t, d)
+	if got.Reachable || got.Reason != "model_not_served" {
+		t.Fatalf("answer = %+v, want external/false/model_not_served", got)
+	}
+}
+
+// The chat confirm answers another status: the answer names it, http_<code>, and the model is not claimed.
+// Mutation: map every non-200 chat answer to model_not_served -> this test goes RED.
+func TestNotesReachablePinnedAliasOtherStatus(t *testing.T) {
+	var rec chatRecord
+	srv := newAliasServer(t, `{"data":[{"id":"other-model"}]}`, http.StatusServiceUnavailable, `busy`, &rec)
+	d := newTestDaemonSTT(t, t.TempDir(), func(c *config.Config) {
+		c.NotesURL = srv.URL
+		c.NotesModelID = "pinned-model"
+	}, nil, nil)
+	got := reachableGet(t, d)
+	if got.Reachable || got.Reason != "http_503" {
+		t.Fatalf("answer = %+v, want external/false/http_503", got)
+	}
+}
+
+// A listed model is reachable on the list alone: no chat completion is sent.
+// Mutation: always confirm with a chat completion, listed or not -> the call count goes RED.
+func TestNotesReachablePinnedListedNoChat(t *testing.T) {
+	var rec chatRecord
+	srv := newAliasServer(t, `{"data":[{"id":"pinned-model"}]}`, http.StatusOK, `{"choices":[]}`, &rec)
+	d := newTestDaemonSTT(t, t.TempDir(), func(c *config.Config) {
+		c.NotesURL = srv.URL
+		c.NotesModelID = "pinned-model"
+	}, nil, nil)
+	got := reachableGet(t, d)
+	if !got.Reachable || got.Reason != "" {
+		t.Fatalf("answer = %+v, want external/true", got)
+	}
+	if calls, _, _ := rec.snapshot(); calls != 0 {
+		t.Fatalf("the route sent %d chat completions for a listed model, want none", calls)
 	}
 }

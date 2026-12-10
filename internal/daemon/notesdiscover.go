@@ -19,6 +19,7 @@ package daemon
 // next call scans again.
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -53,6 +54,8 @@ const (
 	notesEngineLocal = "local"
 	// notesReachableTimeout bounds the pinned server's /v1/models probe.
 	notesReachableTimeout = 2 * time.Second
+	// notesChatConfirmTimeout bounds the one chat completion that confirms a model the pinned list did not name.
+	notesChatConfirmTimeout = 6 * time.Second
 	// The pinned probe's refusal reasons, in the words the app shows.
 	notesReachableUnreachable    = "unreachable"
 	notesReachableModelNotServed = "model_not_served"
@@ -89,9 +92,9 @@ var (
 	notesDiscoverReadSettings = notesDiscoverSettingsFile
 	// notesDiscoverStatusTimeout bounds the /api/status read of one discovery pass. A var so a test can shorten it.
 	notesDiscoverStatusTimeout = 2 * time.Second
-	// notesRouteTimeout bounds the whole reachability route: the pinned probe and the live status read both run
-	// inside it. A var so a test can shorten it.
-	notesRouteTimeout = 3 * time.Second
+	// notesRouteTimeout bounds the whole reachability route: the pinned list read and its chat confirm, or the live
+	// status read of a discovered server. A var so a test can shorten it.
+	notesRouteTimeout = 8 * time.Second
 )
 
 // notesExternal is a notes model server that is already running: a notes call goes to it and no child is spawned
@@ -203,15 +206,30 @@ func notesDiscoveredProbe(ctx context.Context, ext *notesExternal) (string, stri
 	}
 }
 
-// notesPinnedProbe is the pinned server's one /v1/models GET: reachable only on HTTP 200 whose "data" list names
-// ext.Model. The reason is a fixed token — "unreachable" for a transport error or timeout, "http_<code>" for any
-// other status, "model_not_served" when the answer names no such model, "key_unreadable" when the key file cannot
-// be read — and never the key or any value derived from it.
+// notesPinnedProbe is the pinned server's live check. The /v1/models list is read first: a non-200 answer is its
+// reason, an undecodable list is model_not_served (unreachable when the deadline cut it), and a list naming ext.Model
+// is reachable with no further request. A list that does not name the model is not final: a server may serve the
+// model under an alias its list omits, so one minimal chat completion asks the server itself
+// (notesPinnedChatConfirm). The reason is a fixed token, never the key or any value derived from it.
 func notesPinnedProbe(ctx context.Context, ext *notesExternal) (bool, string) {
 	key, err := ext.Key()
 	if err != nil {
 		return false, notesReachableKeyUnreadable
 	}
+	listed, reason := notesPinnedList(ctx, ext, key)
+	if reason != "" {
+		return false, reason
+	}
+	if listed {
+		return true, ""
+	}
+	return notesPinnedChatConfirm(ctx, ext, key)
+}
+
+// notesPinnedList is the pinned server's one /v1/models GET. It returns listed=true when the list names ext.Model,
+// listed=false with no reason when the list answers but does not name it, and a fixed reason when no usable list
+// came back.
+func notesPinnedList(ctx context.Context, ext *notesExternal, key string) (bool, string) {
 	probeCtx, cancel := context.WithTimeout(ctx, notesReachableTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, ext.Base+"/v1/models", nil)
@@ -245,7 +263,47 @@ func notesPinnedProbe(ctx context.Context, ext *notesExternal) (bool, string) {
 			return true, ""
 		}
 	}
-	return false, notesReachableModelNotServed
+	return false, ""
+}
+
+// notesPinnedChatConfirm asks the pinned server to answer one minimal chat completion for ext.Model, the alias case:
+// a server that serves the model under another id in /v1/chat/completions. 200 is reachable; 400 or 404 whose body
+// names the model is model_not_served; any other status is http_<code>; a transport error or the route deadline is
+// unreachable. The reply is never read or kept, and the key rides only in the Authorization header.
+func notesPinnedChatConfirm(ctx context.Context, ext *notesExternal, key string) (bool, string) {
+	chatCtx, cancel := context.WithTimeout(ctx, notesChatConfirmTimeout)
+	defer cancel()
+	body, err := json.Marshal(map[string]any{
+		"model":      ext.Model,
+		"max_tokens": 1,
+		"messages":   []map[string]string{{"role": "user", "content": "ping"}},
+	})
+	if err != nil {
+		return false, notesReachableUnreachable
+	}
+	req, err := http.NewRequestWithContext(chatCtx, http.MethodPost, ext.Base+"/v1/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return false, notesReachableUnreachable
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := notesExternalHTTP.Do(req)
+	if err != nil {
+		return false, notesReachableUnreachable
+	}
+	defer func() { _ = resp.Body.Close() }()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return true, ""
+	case http.StatusBadRequest, http.StatusNotFound:
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		if strings.Contains(strings.ToLower(string(msg)), "model") {
+			return false, notesReachableModelNotServed
+		}
+	}
+	return false, "http_" + strconv.Itoa(resp.StatusCode)
 }
 
 // handleNotesModelReachable answers GET /v1/meetings/notes-model/reachable for the app's Settings: one live probe of
