@@ -61,16 +61,22 @@ final class HintsButtonTests: XCTestCase {
     }
 
     /// An external server writes the notes: Settings does not say a model is downloaded.
-    /// Mutation: `MeetingSettingsValues.notesWriterFooter`, ignore `notesExternal` -> RED.
-    func testTheNotesWriterFooterNamesTheExternalServer() {
+    /// Mutation: `MeetingSettingsValues.notesWriterFooter`, ignore `notesExternal` -> RED; the sentence missing in one
+    /// language, or claiming the server is running -> RED.
+    func testTheNotesWriterFooterNamesTheExternalServer() throws {
         var values = MeetingSettingsValues(enabled: true, callMode: .ask, apps: [], folderPath: "", retention: .month,
                                            yourName: "", yourNameFallback: "", notesWriter: .ready)
         XCTAssertEqual(values.notesWriterFooter, .settingsNotesWriterFooter)
         values.notesExternal = true
         XCTAssertEqual(values.notesWriterFooter, .settingsNotesWriterFooterExternal)
-        for lang in ["en", "ru"] {
-            XCTAssertFalse(L10nKey.settingsNotesWriterFooterExternal.text.isEmpty, lang)
-            XCTAssertNotEqual(L10nKey.settingsNotesWriterFooterExternal.text, L10nKey.settingsNotesWriterFooter.text)
+        // Each language's own table carries the sentence, and it does not claim the server runs.
+        for (lang, word, claim) in [("en", "separate", "already running"), ("ru", "отдельный", "уже запущен")] {
+            let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            let table = try XCTUnwrap(Bundle(path: root.appendingPathComponent("Resources/\(lang).lproj").path), lang)
+            let text = table.localizedString(forKey: L10nKey.settingsNotesWriterFooterExternal.rawValue, value: "MISSING", table: nil)
+            XCTAssertNotEqual(text, "MISSING", "\(lang): the key resolves")
+            XCTAssertTrue(text.contains(word), "\(lang): \(text)")
+            XCTAssertFalse(text.contains(claim), "\(lang): the server may be stopped; do not say it runs")
         }
     }
 

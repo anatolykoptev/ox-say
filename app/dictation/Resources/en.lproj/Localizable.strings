@@ -245,6 +245,7 @@
 "hints.settings_off" = "OxSay could not read the hints setting. Open Settings and check it.";
 "hints.unverified" = "Unverified";
 "hints.button" = "Hints";
+"hints.pending" = "Starting hints…";
 "hints.listening" = "Listening. Hints will appear here.";
 "hints.title" = "Hints during a call";
 "hints.toggle" = "Show hints";
@@ -291,7 +292,7 @@
 "settings.notes_writer.ready" = "Ready";
 "settings.notes_writer.missing" = "Not downloaded yet";
 "settings.notes_writer.download" = "Download";
-"settings.notes_writer.footer_external" = "Notes are written by a model server that is already running on this Mac. OxSay uses it and downloads nothing.";
+"settings.notes_writer.footer_external" = "Notes are written by a separate model server on this Mac. OxSay downloads no model for it.";
 "settings.notes_writer.footer" = "Notes are written on this Mac by a model that is downloaded once.";
 "settings.notes_writer.engine_failed" = "The notes writer did not start last time. It will try again at the next notes run.";
 "settings.notes_writer.download_failed.network" = "The download failed: no connection to the server. Check your network and download again.";

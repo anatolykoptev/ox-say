@@ -240,6 +240,7 @@
 "hints.settings_off" = "Не удалось прочитать настройку подсказок. Откройте настройки и проверьте её.";
 "hints.unverified" = "Не проверено";
 "hints.button" = "Подсказки";
+"hints.pending" = "Запускаю подсказки…";
 "hints.listening" = "Слушаю звонок. Подсказки появятся здесь.";
 "hints.title" = "Подсказки во время звонка";
 "hints.toggle" = "Показывать подсказки";
@@ -285,7 +286,7 @@
 "settings.notes_writer.ready" = "Готов";
 "settings.notes_writer.missing" = "Ещё не скачан";
 "settings.notes_writer.download" = "Скачать";
-"settings.notes_writer.footer_external" = "Заметки пишет модель на сервере, который уже запущен на этом Mac. OxSay использует его и ничего не скачивает.";
+"settings.notes_writer.footer_external" = "Заметки пишет отдельный сервер моделей на этом Mac. OxSay не скачивает для него модель.";
 "settings.notes_writer.footer" = "Заметки пишет прямо на этом Mac модель, которую нужно скачать один раз.";
 "settings.notes_writer.engine_failed" = "Составитель заметок в прошлый раз не запустился. Он попробует снова при следующем составлении заметок.";
 "settings.notes_writer.download_failed.network" = "Не удалось скачать: нет связи с сервером. Проверьте сеть и скачайте снова.";

@@ -244,6 +244,7 @@ public enum L10nKey: String, CaseIterable {
     case hintsTitle = "hints.title"
     case hintsButton = "hints.button"
     case hintsListening = "hints.listening"
+    case hintsPending = "hints.pending"
     case hintsToggle = "hints.toggle"
     case hintsFooterLocal = "hints.footer.local"
     case hintsModel = "hints.model"

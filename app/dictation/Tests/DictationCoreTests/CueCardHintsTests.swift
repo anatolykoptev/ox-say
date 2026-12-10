@@ -16,6 +16,8 @@ final class CueCardHintsTests: XCTestCase {
         var reason: String?
         /// The daemon's hint session; a new one numbers its hints from 1 again and serves its items from the start.
         var session = "h-1"
+        /// The daemon does not answer: every read throws.
+        var failing = false
         private var served = "h-1"
         private(set) var reads: [(id: String, after: Int, hintsAfter: Int?)] = []
         private(set) var puts: [(id: String, notes: String, language: String, demand: String)] = []
@@ -23,6 +25,7 @@ final class CueCardHintsTests: XCTestCase {
 
         func read(_ id: String, _ after: Int, _ hintsAfter: Int?) async throws -> LiveAnswer {
             reads.append((id, after, hintsAfter))
+            if failing { throw URLError(.cannotConnectToHost) }
             var hints: LiveHintsAnswer?
             if let h = hintsAfter {
                 let from = session == served ? h : 0
@@ -167,19 +170,43 @@ final class CueCardHintsTests: XCTestCase {
     }
 
     /// Hints on, a recording, nothing has arrived: the strip says it is listening, before and after the first poll.
-    /// Mutation: `LiveHints.shown`, drop the `.hintsListening` quiet line (both places) -> RED.
+    /// Mutation: `LiveHints.confirmation`, never return `.hintsListening` -> RED; return it without a reply -> RED.
     func testListeningLineWhileActiveWithNoHints() async {
         let r = Rig(hintsOn: true)
         r.card.show()
-        XCTAssertTrue(r.strip.contains(L10nKey.hintsListening.text), "before the first poll: \(r.strip)")
+        XCTAssertTrue(r.strip.contains(L10nKey.hintsPending.text), "before the daemon has answered: \(r.strip)")
+        XCTAssertFalse(r.strip.contains(L10nKey.hintsListening.text))
         await until("poll") { !r.daemon.reads.isEmpty }
-        await until("the feed") { r.source.feeds["m1"] != nil }
+        await until("confirmed") { r.strip.contains(L10nKey.hintsListening.text) }
         XCTAssertFalse(r.stripHidden)
-        XCTAssertTrue(r.strip.contains(L10nKey.hintsListening.text), r.strip)
         r.daemon.items = [note(1, "price is 40")]
         r.poll.release()
         await until("a hint") { r.strip.contains("price is 40") }
         XCTAssertFalse(r.strip.contains(L10nKey.hintsListening.text), "a hint replaces the line")
+        r.stop()
+    }
+
+    /// The daemon stops answering: the strip stops claiming it listens, before the first good reply and after an idle one.
+    /// Mutation: `LiveHints.confirmation`, drop the `failures == 0` guard -> RED (both halves).
+    func testListeningIsNotClaimedWhileTheDaemonDoesNotAnswer() async {
+        // Before the first good poll.
+        let a = Rig(hintsOn: true)
+        a.daemon.failing = true
+        a.card.show()
+        await until("a failed poll") { (a.source.feeds["m1"]?.failures ?? 0) > 0 }
+        XCTAssertFalse(a.strip.contains(L10nKey.hintsListening.text), a.strip)
+        XCTAssertFalse(a.strip.contains(L10nKey.hintsPending.text), "no line at all while the daemon does not answer")
+        a.stop()
+        // After an idle reply: the connection is lost; then it comes back.
+        let r = Rig(hintsOn: true)
+        r.card.show()
+        await until("confirmed") { r.strip.contains(L10nKey.hintsListening.text) }
+        r.daemon.failing = true
+        r.poll.release()
+        await until("the line goes") { !r.strip.contains(L10nKey.hintsListening.text) }
+        r.daemon.failing = false
+        r.poll.release()
+        await until("listening again") { r.strip.contains(L10nKey.hintsListening.text) }
         r.stop()
     }
 
@@ -196,7 +223,8 @@ final class CueCardHintsTests: XCTestCase {
     }
 
     /// The card's Settings buttons open the page at the part each is about.
-    /// Mutation: `CueCard.openEditor` anchor `.cueCard` -> `.hints` -> RED; the transcript button's `.captions` or the
+    /// Mutation: `CueCardView.init`, add `stripSettings` before `hintsScroll` -> RED (the hit); `layout`, drop
+    /// `settingsButton.isHidden = showStripButton` -> RED. Also: `CueCard.openEditor` anchor `.cueCard` -> `.hints` -> RED; the transcript button's `.captions` or the
     /// strip button's `.hints` changed -> RED.
     func testCardButtonsOpenSettingsAtTheirAnchor() async {
         let r = Rig(hintsOn: true)
@@ -213,6 +241,10 @@ final class CueCardHintsTests: XCTestCase {
         await until("the blocked line") { r.strip.contains(L10nKey.hintsNeedCaptions.text) }
         view.layoutSubtreeIfNeeded()
         XCTAssertFalse(view.stripSettings.isHidden, "the strip's Settings button")
+        XCTAssertTrue(view.settingsButton.isHidden, "one Open Settings at a time: the strip's wins")
+        // A real click reaches the button, not the strip's scroll view under it.
+        let centre = view.convert(NSPoint(x: view.stripSettings.frame.midX, y: view.stripSettings.frame.midY), to: view.superview)
+        XCTAssertTrue(view.superview?.hitTest(centre) === view.stripSettings, "the hit lands on \(String(describing: view.superview?.hitTest(centre)))")
         PlateCardRig.fire(view.stripSettings)
         XCTAssertEqual(anchors.last, .hints)
         // The listening line is not a blocked one: no button.
@@ -222,6 +254,7 @@ final class CueCardHintsTests: XCTestCase {
         await until("the blocked line is gone") { !r.strip.contains(L10nKey.hintsNeedCaptions.text) }
         view.layoutSubtreeIfNeeded()
         XCTAssertTrue(view.stripSettings.isHidden)
+        XCTAssertFalse(view.settingsButton.isHidden, "the transcript's action is back when the strip has none")
         // The empty card hides and opens the cue card section.
         CueCardStore.setText("", r.defaults)
         r.card.refresh()

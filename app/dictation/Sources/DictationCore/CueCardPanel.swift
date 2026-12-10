@@ -119,7 +119,6 @@ final class CueCardView: NSView {
         configureQuietAndFooter()
         stripSettings = PlateControls.button(L10nKey.cueCardTranscriptOffOpen.text) { [weak self] in self?.onOpenSettings?(.hints) }
         stripSettings.isHidden = true
-        addSubview(stripSettings)
 
         hintsStrip.isEditable = false
         hintsStrip.isSelectable = false
@@ -139,6 +138,8 @@ final class CueCardView: NSView {
         hintsScroll.translatesAutoresizingMaskIntoConstraints = false
         hintsScroll.isHidden = true
         addSubview(hintsScroll)
+        // Above the strip in z-order: the button sits inside the scroll view's frame (its bottom inset) and must get the click.
+        addSubview(stripSettings)
         peek.lineBreakMode = .byTruncatingTail
         peek.maximumNumberOfLines = 1
         peek.cell?.usesSingleLineMode = true
@@ -322,6 +323,8 @@ final class CueCardView: NSView {
         super.layout()
         let showStripButton = stripBlocked && !hintsScroll.isHidden
         stripSettings.isHidden = !showStripButton
+        // One Open Settings at a time: the strip's action wins while the strip is blocked, the transcript's otherwise.
+        settingsButton.isHidden = showStripButton
         if showStripButton {
             let size = stripSettings.fittingSize
             stripSettings.frame = NSRect(x: 14, y: hintsScroll.frame.minY + 2, width: size.width, height: Self.stripButtonHeight - 4)
