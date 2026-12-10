@@ -211,6 +211,19 @@ final class PlateSurfaceTests: XCTestCase {
         XCTAssertEqual(surface(.recording, mini: true).presentation, .mini)
     }
 
+    /// Only the plain folded plate of a recording may peek: not mini, not the card, not hidden, not a question.
+    /// Mutation: `PlateSurface.peeks`, `presentation != .hidden` -> RED.
+    func testOnlyTheFoldedPlateOfARecordingPeeks() {
+        XCTAssertTrue(surface(.recording).peeks)
+        XCTAssertFalse(surface(.recording, mini: true).peeks)
+        XCTAssertFalse(surface(.recording, card: true).peeks)
+        var hidden = surface(.recording)
+        hidden.conceal()
+        XCTAssertFalse(hidden.peeks)
+        for row in [PlateSurface.RowKind.reminder, .question, .failed] { XCTAssertFalse(surface(row).peeks, "\(row)") }
+        XCTAssertFalse(surface(nil).peeks)
+    }
+
     /// Controls per presentation (§2, §3, D7).
     /// Mutation: `controls`, swap `.expand` and `.fold` -> RED.
     func testControlsPerPresentation() {

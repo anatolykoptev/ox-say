@@ -53,6 +53,8 @@ final class CueCardView: NSView {
     let hintsScroll = NSScrollView()
     private var hintsHeight: NSLayoutConstraint!
     private var toolbarHeight: NSLayoutConstraint!
+    /// The folded plate's peek: the newest hint as one line under the row, the strip's glyph and words.
+    let peek = NSTextField(labelWithString: "")
     let scroll = NSScrollView()
     let text = CueCardTextView(frame: .zero)
     let empty = NSStackView()
@@ -128,6 +130,15 @@ final class CueCardView: NSView {
         hintsScroll.translatesAutoresizingMaskIntoConstraints = false
         hintsScroll.isHidden = true
         addSubview(hintsScroll)
+        peek.lineBreakMode = .byTruncatingTail
+        peek.maximumNumberOfLines = 1
+        peek.cell?.usesSingleLineMode = true
+        peek.isSelectable = false
+        peek.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        peek.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        peek.translatesAutoresizingMaskIntoConstraints = false
+        peek.isHidden = true
+        addSubview(peek)
         hintsHeight = hintsScroll.heightAnchor.constraint(equalToConstant: 0)
         // The toolbar takes room only with the body: a folded surface is the row alone, and the layout must not hold the
         // window taller than that (a layout pass snaps a window to the content's constraints).
@@ -140,6 +151,10 @@ final class CueCardView: NSView {
             rowView.topAnchor.constraint(equalTo: topAnchor),
             rowView.leadingAnchor.constraint(equalTo: leadingAnchor),
             rowView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            peek.topAnchor.constraint(equalTo: rowView.bottomAnchor),
+            peek.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            peek.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            peek.heightAnchor.constraint(equalToConstant: CueCardPlacement.peekHeight),
             header.topAnchor.constraint(equalTo: rowView.bottomAnchor),
             header.leadingAnchor.constraint(equalTo: leadingAnchor),
             header.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -250,6 +265,20 @@ final class CueCardView: NSView {
         hintsStrip.textStorage?.setAttributedString(on ? Self.renderHints(view, size: size) : NSAttributedString())
         applyHintsVisibility()
         needsLayout = true
+    }
+
+    /// The peek's line, or nothing: the newest hint as the strip draws it (same glyph, label and text).
+    func setPeek(_ hint: LiveHint?) {
+        guard let hint else {
+            peek.isHidden = true
+            peek.attributedStringValue = NSAttributedString()
+            peek.toolTip = nil
+            return
+        }
+        let line = Self.renderHints(LiveHintsView(lines: [hint], quiet: nil, cloud: nil), size: CueCardPlacement.peekTextSize)
+        peek.attributedStringValue = line
+        peek.toolTip = hint.text
+        peek.isHidden = false
     }
 
     /// The strip is as tall as its text, up to what leaves the body its minimum; the rest scrolls inside it.

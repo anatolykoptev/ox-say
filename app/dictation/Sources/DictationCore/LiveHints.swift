@@ -13,12 +13,13 @@ public struct LiveHintsView: Equatable {
 
 /// The hints preference and the session the app keeps with the daemon. The daemon's worker runs only while somebody
 /// looks, so this asks for hints (the demand on `LiveCaptionsSource`, which carries them on its one poll) only while the
-/// preference is on, a consumer (the card, later the notch panel) wants them and this app is recording; it opens the
+/// preference is on, a consumer (the card, the folded plate's peek) wants them and this app is recording; it opens the
 /// daemon's session when that begins, sends the notes again when they change or the daemon forgot them, and ends the
 /// session when the demand ends.
 @MainActor
 public final class LiveHints: ObservableObject {
-    public enum Consumer: Hashable { case card, panel }
+    /// `card`: the unfolded surface shows the strip. `peek`: the folded plate shows its newest hint under the row.
+    public enum Consumer: Hashable { case card, peek }
 
     public static let defaultsKey = "hints.on"
     /// The notes are sent this long after the last edit.
@@ -96,6 +97,18 @@ public final class LiveHints: ObservableObject {
         if wants { consumers.insert(consumer) } else { consumers.remove(consumer) }
         reconcile()
     }
+
+    /// Several surfaces change what they want at once (a fold hands the strip's demand to the peek): one step, so the
+    /// session never sees an instant with nobody asking and ends.
+    public func setConsumers(_ wants: [Consumer: Bool]) {
+        for (consumer, want) in wants {
+            if want { consumers.insert(consumer) } else { consumers.remove(consumer) }
+        }
+        reconcile()
+    }
+
+    /// Whether `consumer` is asking now (the surface's tests read this instead of a session).
+    func isWanted(by consumer: Consumer) -> Bool { consumers.contains(consumer) }
 
     /// The app's recording started or ended.
     public func recordingChanged() { reconcile() }

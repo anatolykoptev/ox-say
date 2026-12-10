@@ -54,6 +54,10 @@ public struct PlateSurface: Equatable {
         return canShrink && mini ? .mini : .plate
     }
 
+    /// The folded plate during a recording: the one presentation that may show a hint under its row (never mini, never
+    /// the card, which has the whole strip).
+    public var peeks: Bool { presentation == .plate && row == .recording }
+
     public var controls: Controls {
         switch presentation {
         case .hidden:

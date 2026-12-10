@@ -57,6 +57,7 @@ final class CueCardHintsTests: XCTestCase {
         let defaults = UserDefaults(suiteName: "cuecard-hints-\(UUID().uuidString)")!
         let source: LiveCaptionsSource
         let hints: LiveHints
+        let spy = PlateCardRig.Spy()
         let box = RecordingBox()
         var recording: String? {
             get { box.id }
@@ -75,7 +76,7 @@ final class CueCardHintsTests: XCTestCase {
                               language: { "en" }, recordingID: { [box] in box.id },
                               pause: { await notesPause.sleep($0) })
             hints.setOn(hintsOn)
-            card = PlateCardRig.card(defaults: defaults, captions: source, recordingID: { [box] in box.id }, hints: hints)
+            card = PlateCardRig.card(defaults: defaults, spy: spy, captions: source, recordingID: { [box] in box.id }, hints: hints)
         }
 
         var strip: String { card.panel?.card.hintsStrip.string ?? "" }
@@ -191,17 +192,145 @@ final class CueCardHintsTests: XCTestCase {
         XCTAssertEqual(CueCardPlacement.hintsHeight(content: 400, card: 50), 0)
     }
 
-    /// A folded surface (the plate) hides the strip, so it stops asking for hints; unfolding asks again.
-    /// Mutation: CueCard.syncFollow, `wants: isShown` -> `wants: true` -> RED.
-    func testAFoldedCardAsksForNoHints() async {
+    /// A folded plate asks for hints only for its peek: during a recording, plain (not mini), with the switch on. The
+    /// unfolded card asks as the strip's reader; mini and hidden ask for nothing.
+    /// Mutation: `CueCard.syncFollow`, `.peek` wants `row == .recording` without `peeks` (mini asks too) -> RED; wants
+    /// without `hints.isOn` -> RED; delete the `.peek` line -> RED (no PUT on the plate).
+    func testAFoldedPlateAsksForHintsOnlyWithPeek() async {
         let r = Rig(hintsOn: true)
         r.card.plate.showRecording(auto: false, elapsed: 0)
-        r.card.toggle()
+        XCTAssertTrue(r.hints.isWanted(by: .peek))
+        XCTAssertFalse(r.hints.isWanted(by: .card))
         await until("put") { r.daemon.puts.count == 1 }
         r.card.toggle()
-        await until("delete") { r.daemon.deletes == ["m1"] }
+        XCTAssertTrue(r.hints.isWanted(by: .card))
+        XCTAssertFalse(r.hints.isWanted(by: .peek), "the card has the whole strip")
+        await settle()
+        XCTAssertEqual(r.daemon.deletes, [], "the session stays open across the unfold")
         r.card.toggle()
-        await until("put again") { r.daemon.puts.count == 2 }
+        XCTAssertTrue(r.hints.isWanted(by: .peek))
+        await settle()
+        XCTAssertEqual(r.daemon.deletes, [], "a fold hands the demand from the card to the peek without ending the session")
+        XCTAssertEqual(r.daemon.puts.count, 1)
+        PlateCardRig.fire(r.card.plate.shrinkButton!)
+        XCTAssertFalse(r.hints.isWanted(by: .peek), "mini never peeks")
+        XCTAssertFalse(r.hints.isWanted(by: .card))
+        await settle()
+        await until("delete") { r.daemon.deletes == ["m1"] }
+        r.card.plate.onRestore?()
+        XCTAssertTrue(r.hints.isWanted(by: .peek), "back from mini asks again")
+        // The switch is the other half of the rule.
+        r.hints.setOn(false)
+        await until("peek stops asking") { !r.hints.isWanted(by: .peek) }
+        r.hints.setOn(true)
+        await until("peek asks again") { r.hints.isWanted(by: .peek) }
+        r.stop()
+        // Off from the start: the plate asks for nothing.
+        let off = Rig(hintsOn: false)
+        off.card.plate.showRecording(auto: false, elapsed: 0)
+        await settle()
+        XCTAssertFalse(off.hints.isWanted(by: .peek))
+        XCTAssertEqual(off.daemon.puts.count, 0)
+        off.stop()
+    }
+
+    /// A new hint shows as one line under the folded row for 12 s, the panel grows by that line keeping its top-left
+    /// corner, a newer hint replaces it and restarts the 12 s, and the plate folds back when they are over.
+    /// Mutation: `HintPeek.duration` 12 -> 120 -> RED; `CueCard.refreshPeek`, drop the `schedule` -> RED; drop the
+    /// `peek` in `frame(for:)` -> RED (the panel does not grow).
+    func testAPeekFoldsBackAfter12s() async {
+        let r = Rig(hintsOn: true)
+        r.daemon.items = [note(1, "price is 40", label: "from notes")]
+        r.card.plate.showRecording(auto: false, elapsed: 0)
+        let plate = r.card.panel!.frame
+        await until("the hint on the plate") { r.card.panel?.card.peek.isHidden == false }
+        let peeking = r.card.panel!.frame
+        XCTAssertEqual(peeking.height, plate.height + CueCardPlacement.peekHeight)
+        XCTAssertEqual(peeking.maxY, plate.maxY, "the top-left corner stays")
+        XCTAssertEqual(peeking.minX, plate.minX)
+        XCTAssertEqual(peeking.width, plate.width)
+        XCTAssertTrue(r.card.panel!.card.peek.stringValue.contains("price is 40"))
+        XCTAssertEqual(r.spy.animated.last?.reduceMotion, false, "the growth goes through the animation seam")
+        XCTAssertEqual(r.card.panel!.contentMinSize, peeking.size, "still not resizable")
+        XCTAssertEqual(r.spy.timers.last?.after ?? 0, HintPeek.duration, accuracy: 0.01)
+        // A newer hint 5 s later replaces the line and starts the 12 s again.
+        r.spy.advance(5)
+        r.daemon.items.append(note(2, "net 30", label: "from notes"))
+        r.poll.release()
+        await until("the newer hint") { r.card.panel?.card.peek.stringValue.contains("net 30") == true }
+        XCTAssertEqual(r.card.panel!.frame, peeking, "same height: the line is replaced, not added")
+        r.spy.advance(8)
+        r.spy.fireTimers()
+        XCTAssertFalse(r.card.panel!.card.peek.isHidden, "13 s after the first hint, 8 s after the second")
+        r.spy.advance(4)
+        r.spy.fireTimers()
+        XCTAssertTrue(r.card.panel!.card.peek.isHidden)
+        XCTAssertEqual(r.card.panel!.frame, plate, "the plate folds back to its row")
+        r.stop()
+    }
+
+    /// Hints that were there before the plate began to watch are not new: folding from the card does not peek.
+    /// Mutation: `HintPeek.observe`, no baseline (the first look counts as new) -> RED.
+    func testOnlyAHintThatArrivesWhileWatchingPeeks() async {
+        let r = Rig(hintsOn: true)
+        r.daemon.items = (1...2).map { note($0, "old hint \($0)") }
+        r.card.plate.showRecording(auto: false, elapsed: 0)
+        r.card.toggle()
+        await until("hints on the card") { r.source.feeds["m1"]?.hints.count == 2 }
+        r.card.toggle()
+        await settle()
+        r.card.recordingChanged()
+        XCTAssertTrue(r.card.panel!.card.peek.isHidden, "the old hints do not peek")
+        XCTAssertEqual(r.card.panel!.frame.height, r.card.plate.rowSize.height)
+        r.stop()
+    }
+
+    /// Reduce Motion: the peek's growth asks for no animation.
+    /// Mutation: `CueCard.update`, pass `false` as the animation's reduce flag -> RED.
+    func testThePeekHonoursReduceMotion() async {
+        let r = Rig(hintsOn: true)
+        r.spy.reduceMotion = true
+        r.daemon.items = [note(1, "price is 40")]
+        r.card.plate.showRecording(auto: false, elapsed: 0)
+        await until("the hint on the plate") { r.card.panel?.card.peek.isHidden == false }
+        XCTAssertEqual(r.spy.animated.last?.reduceMotion, true)
+        r.stop()
+    }
+
+    /// Unfolding while a hint peeks gives the card with the whole strip and no peek line; folding again starts clean.
+    /// Mutation: `CueCard.update`, drop `if !surface.peeks { peekLine = nil }` -> RED (a second animation).
+    func testUnfoldingWhilePeekingShowsTheWholeStrip() async {
+        let r = Rig(hintsOn: true)
+        r.daemon.items = (1...3).map { note($0, "hint number \($0)") }
+        r.card.plate.showRecording(auto: false, elapsed: 0)
+        let plate = r.card.panel!.frame
+        await until("the hint on the plate") { r.card.panel?.card.peek.isHidden == false }
+        let animations = r.spy.animated.count
+        r.card.toggle()
+        XCTAssertEqual(r.spy.animated.count, animations + 1, "one move to the card, not a second one to drop the peek")
+        let card = r.card.panel!.card
+        XCTAssertTrue(card.peek.isHidden, "no peek line over the strip")
+        XCTAssertEqual(r.card.presentation, .card)
+        await until("the strip") { r.strip.contains("hint number 3") }
+        XCTAssertTrue(r.strip.contains("hint number 1") && r.strip.contains("hint number 2"))
+        XCTAssertGreaterThan(r.card.panel!.frame.height, plate.height + CueCardPlacement.peekHeight)
+        r.card.toggle()
+        XCTAssertTrue(card.peek.isHidden, "what the card showed is not new again")
+        XCTAssertEqual(r.card.panel!.frame, plate)
+        r.stop()
+    }
+
+    /// A card with no recording behind it opens no hint session, hints on or not.
+    /// Mutation: `LiveHints.demand` and `drain`, `recordingID() ?? "x"` without `hintsEligible` -> RED (a PUT for no recording);
+    /// either guard alone holds, so a single mutation stays green by design.
+    func testNoHintSessionWithoutARecording() async {
+        let r = Rig(hintsOn: true)
+        r.recording = nil
+        r.card.show()
+        XCTAssertTrue(r.hints.isWanted(by: .card))
+        await settle()
+        XCTAssertEqual(r.daemon.puts.count, 0)
+        XCTAssertTrue(r.daemon.reads.allSatisfy { $0.hintsAfter == nil })
         r.stop()
     }
 
