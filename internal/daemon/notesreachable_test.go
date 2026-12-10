@@ -415,6 +415,7 @@ type chatRecord struct {
 	calls     int
 	model     string
 	maxTokens int
+	auth      string
 }
 
 func (c *chatRecord) snapshot() (int, string, int) {
@@ -440,6 +441,7 @@ func newAliasServer(t *testing.T, listBody string, chatCode int, chatBody string
 			rec.mu.Lock()
 			rec.calls++
 			rec.model, rec.maxTokens = req.Model, req.MaxTokens
+			rec.auth = r.Header.Get("Authorization")
 			rec.mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(chatCode)
@@ -456,11 +458,17 @@ func newAliasServer(t *testing.T, listBody string, chatCode int, chatBody string
 // one minimal chat completion for it answers 200, and the route is reachable with the configured model.
 // Mutation: drop the chat confirm (answer model_not_served on an unlisted model) -> this test goes RED.
 func TestNotesReachablePinnedAliasServed(t *testing.T) {
+	const key = "synthetic-alias-key-41c2"
+	keyPath := filepath.Join(t.TempDir(), "notes.key")
+	if err := os.WriteFile(keyPath, []byte(key+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var rec chatRecord
-	srv := newAliasServer(t, `{"data":[{"id":"other-model"}]}`, http.StatusOK, `{"choices":[]}`, &rec)
+	srv := newAliasServer(t, `{"data":[{"id":"other-model"}]}`, http.StatusOK, aliasReplyOK, &rec)
 	d := newTestDaemonSTT(t, t.TempDir(), func(c *config.Config) {
 		c.NotesURL = srv.URL
 		c.NotesModelID = "pinned-model"
+		c.NotesKeyFile = keyPath
 	}, nil, nil)
 	got := reachableGet(t, d)
 	if got.Engine != notesEngineExternal || !got.Reachable || got.Model != "pinned-model" || got.Reason != "" {
@@ -469,6 +477,72 @@ func TestNotesReachablePinnedAliasServed(t *testing.T) {
 	calls, model, maxTokens := rec.snapshot()
 	if calls != 1 || model != "pinned-model" || maxTokens != 1 {
 		t.Fatalf("chat confirm: calls=%d model=%q max_tokens=%d, want one ping for pinned-model with max_tokens 1", calls, model, maxTokens)
+	}
+	rec.mu.Lock()
+	auth := rec.auth
+	rec.mu.Unlock()
+	if auth != "Bearer "+key {
+		t.Fatal("the chat confirm did not carry the key file's bearer")
+	}
+}
+
+// aliasReplyOK is a one-token completion cut by max_tokens, as a real server answers the ping.
+const aliasReplyOK = `{"choices":[{"index":0,"message":{"role":"assistant","content":"p"},"finish_reason":"length"}]}`
+
+// A 200 whose body is an error object (oMLX commits 200 headers on a long request, then writes the refusal) or has
+// no choice is not proof the model answers: http_200, not reachable.
+// Mutation: answer reachable on the 200 status alone (skip the body check) -> this test goes RED.
+func TestNotesReachablePinnedAliasErrorUnder200(t *testing.T) {
+	for name, body := range map[string]string{
+		"error object": `{"error":{"message":"Prefill aborted: memory pressure","type":"server_error"}}`,
+		"no choice":    `{"choices":[]}`,
+		"not json":     `<html>busy</html>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var rec chatRecord
+			srv := newAliasServer(t, `{"data":[{"id":"other-model"}]}`, http.StatusOK, body, &rec)
+			d := newTestDaemonSTT(t, t.TempDir(), func(c *config.Config) {
+				c.NotesURL = srv.URL
+				c.NotesModelID = "pinned-model"
+			}, nil, nil)
+			got := reachableGet(t, d)
+			if got.Reachable || got.Reason != "http_200" {
+				t.Fatalf("answer = %+v, want external/false/http_200", got)
+			}
+		})
+	}
+}
+
+// A 404 whose headers arrive and whose body then stalls past the deadline: the partial bytes name the model, but the
+// probe never got the whole answer, so it is unreachable, not model_not_served.
+// Mutation: drop the chatCtx.Err() check after the error-body read -> model_not_served, this test goes RED.
+func TestNotesReachablePinnedAliasStalledErrorBody(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"other-model"}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"message":"model`))
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	oldDeadline := notesRouteTimeout
+	notesRouteTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { notesRouteTimeout = oldDeadline })
+	d := newTestDaemonSTT(t, t.TempDir(), func(c *config.Config) {
+		c.NotesURL = srv.URL
+		c.NotesModelID = "pinned-model"
+	}, nil, nil)
+	got := reachableGet(t, d)
+	if got.Reachable || got.Reason != "unreachable" {
+		t.Fatalf("answer = %+v, want external/false/unreachable", got)
 	}
 }
 
@@ -485,6 +559,9 @@ func TestNotesReachablePinnedAliasRejected(t *testing.T) {
 	got := reachableGet(t, d)
 	if got.Reachable || got.Reason != "model_not_served" {
 		t.Fatalf("answer = %+v, want external/false/model_not_served", got)
+	}
+	if calls, _, _ := rec.snapshot(); calls != 1 {
+		t.Fatalf("the route sent %d chat completions, want the one confirm that the server refused", calls)
 	}
 }
 
@@ -507,7 +584,7 @@ func TestNotesReachablePinnedAliasOtherStatus(t *testing.T) {
 // Mutation: always confirm with a chat completion, listed or not -> the call count goes RED.
 func TestNotesReachablePinnedListedNoChat(t *testing.T) {
 	var rec chatRecord
-	srv := newAliasServer(t, `{"data":[{"id":"pinned-model"}]}`, http.StatusOK, `{"choices":[]}`, &rec)
+	srv := newAliasServer(t, `{"data":[{"id":"pinned-model"}]}`, http.StatusOK, aliasReplyOK, &rec)
 	d := newTestDaemonSTT(t, t.TempDir(), func(c *config.Config) {
 		c.NotesURL = srv.URL
 		c.NotesModelID = "pinned-model"

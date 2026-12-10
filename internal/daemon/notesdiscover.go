@@ -296,9 +296,27 @@ func notesPinnedChatConfirm(ctx context.Context, ext *notesExternal, key string)
 	defer func() { _ = resp.Body.Close() }()
 	switch resp.StatusCode {
 	case http.StatusOK:
+		// oMLX commits 200 headers once a request runs past ~2 s and may then write an error object under them
+		// (internal/meeting/chat.go): only a completed body with at least one choice proves the model answers.
+		var reply struct {
+			Choices []json.RawMessage `json:"choices"`
+			Error   json.RawMessage   `json:"error"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&reply); err != nil {
+			if chatCtx.Err() != nil {
+				return false, notesReachableUnreachable
+			}
+			return false, "http_200"
+		}
+		if len(reply.Choices) == 0 || (len(reply.Error) > 0 && string(reply.Error) != "null") {
+			return false, "http_200"
+		}
 		return true, ""
 	case http.StatusBadRequest, http.StatusNotFound:
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		if chatCtx.Err() != nil { // the deadline cut the body short: classify nothing from partial bytes
+			return false, notesReachableUnreachable
+		}
 		if strings.Contains(strings.ToLower(string(msg)), "model") {
 			return false, notesReachableModelNotServed
 		}
