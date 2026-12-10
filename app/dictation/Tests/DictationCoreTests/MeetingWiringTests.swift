@@ -224,39 +224,6 @@ final class MeetingWiringTests: XCTestCase {
         XCTAssertTrue(watcher.contains("mode: modeFor,"))
     }
 
-    /// #251: the badge keeps its left edge when its width changes while it is on screen.
-    /// Mutation: MeetingBadge.update, `resize(keepingPlace: true)` -> `resize(keepingPlace: false)` -> RED.
-    func testTheBadgeKeepsItsPlaceWhenTheConsentButtonHides() throws {
-        let badge = try source("OxSayDictation/MeetingBadge.swift")
-        let update = try XCTUnwrap(body(badge, of: "func update(elapsed: TimeInterval, me: Float, them: Float) {"))
-        XCTAssertTrue(update.contains("if changed { resize(keepingPlace: true) }"))
-        let layout = try XCTUnwrap(body(badge, of: "private func layout(_ views: [NSView], keepingPlace: Bool = false, capLabel: Bool = false) {"))
-        XCTAssertTrue(layout.contains("resize(keepingPlace: keepingPlace)"), "new content is placed afresh unless the caller keeps the place")
-        let resize = try XCTUnwrap(body(badge, of: "private func resize(keepingPlace: Bool) {"))
-        XCTAssertTrue(resize.contains("place(anchoredOffset: offset, anchoredInset: inset, onScreen: keepingPlace ? placedOn : nil)"))
-        let place = try XCTUnwrap(body(badge, of: "private func place(anchoredOffset: Double?, anchoredInset: Double? = nil, onScreen: UInt32?) {"))
-        XCTAssertTrue(place.contains("BadgePlacement.place(screens: screens, placedOn: onScreen"))
-    }
-
-    /// #342.4: a display change re-places a badge that is up, on a screen that still exists.
-    /// Mutations: MeetingBadge.init, delete the `didChangeScreenParametersNotification` observer -> RED;
-    /// `screensChanged`, delete the `place(` line -> RED; its `onScreen: placedOn` -> `onScreen: nil` -> RED; the
-    /// `guard panel.isVisible, mode != nil` -> `guard true` -> RED (a hidden badge would reappear).
-    func testTheBadgeIsPlacedAgainWhenTheDisplaysChange() throws {
-        let badge = try source("OxSayDictation/MeetingBadge.swift")
-        XCTAssertTrue(badge.contains("forName: NSApplication.didChangeScreenParametersNotification"))
-        XCTAssertTrue(badge.contains("{ [weak self] _ in MainActor.assumeIsolated { self?.screensChanged() } }"))
-        XCTAssertTrue(badge.contains("NotificationCenter.default.removeObserver(screenObserver)"))
-        let changed = try XCTUnwrap(body(badge, of: "private func screensChanged() {"))
-        XCTAssertTrue(changed.contains("guard panel.isVisible, mode != nil else { return }"))
-        XCTAssertTrue(changed.contains("place(anchoredOffset: placedOffset, anchoredInset: placedInset, onScreen: placedOn)"))
-        let place = try XCTUnwrap(body(badge, of: "private func place(anchoredOffset: Double?, anchoredInset: Double? = nil, onScreen: UInt32?) {"))
-        XCTAssertTrue(place.contains("placedOn = spot.screenID") && place.contains("placedOffset = spot.offset"))
-        XCTAssertTrue(place.contains("panel.setFrameOrigin(NSPoint(x: spot.x, y: spot.y))"))
-        XCTAssertFalse(badge.contains("BadgePlacement.originX"), "the position is decided in one place")
-        XCTAssertFalse(badge.contains("panel.frame.minX"), "a global x does not survive a change of the arrangement")
-    }
-
     // MARK: controller
 
     /// The tick is decided by RecordingMonitor and its actions are carried out: stops stop, the silent tap tells.

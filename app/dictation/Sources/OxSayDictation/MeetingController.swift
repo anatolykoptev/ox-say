@@ -21,6 +21,8 @@ struct MeetingHost {
     var updateInstalling: @MainActor () -> Bool
     /// Opens the main window on a route (brought forward if it exists, made if not).
     var openRoute: @MainActor (MainRoute) -> Void
+    /// The row of the one surface (the plate, the card): the cue card owns its window, this drives its content.
+    var plate: PlateRow
 }
 
 /// What the app holds of the meeting feature.
@@ -58,7 +60,7 @@ final class MeetingController: NSObject, MeetingFeature {
     let submenu = NSMenu()
     private let host: MeetingHost
     private let recorder = MeetingRecorder()
-    private let badge = MeetingBadge()
+    private var badge: PlateRow { host.plate }
     private let watcher = CallWatcher()
     private let notifier = MeetingNotifier.shared
     private let exporter: MeetingExporter
@@ -134,7 +136,6 @@ final class MeetingController: NSObject, MeetingFeature {
         }
         badge.onNotVisible = { [weak self] in self?.plateNotVisible() }
         notifier.reminderOpened.setHandler { [weak self] in self?.reminderAcknowledged(plateOK: false, notificationOpened: true) }
-        badge.defaults = host.defaults
         badge.onDontAsk = { [weak self] in self?.dontAskForThisApp() }
         badge.onBrowserAllow = { [weak self] in self?.allowBrowserAutomation() }
         badge.onBrowserNotNow = { [weak self] in self?.skipBrowserAutomation() }

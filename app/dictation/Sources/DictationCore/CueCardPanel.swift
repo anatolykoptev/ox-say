@@ -1,15 +1,16 @@
 import AppKit
 
-/// The floating card, built like the meeting plate: a borderless non-activating panel that never becomes key, so the
-/// call app keeps the typing focus and every button fires on the first click; the plate's material behind the text;
-/// dragged by any part that is not a button; resized from its edges. Every window-level decision (level, all Spaces,
-/// hide-from-share) goes through `PlateWindowSpec.apply`, as for the plate and the pill. Always dark, like the pill.
+/// The one window of the surface (plan 2026-12-09-plate-card-merge): the recording plate, its questions and the cue card.
+/// A borderless non-activating panel that never becomes key, so the call app keeps the typing focus and every button
+/// fires on the first click; the plate's material behind the content; dragged by any part that is not a button; resized
+/// from its edges while it is the card. Every window-level decision (level, all Spaces, hide-from-share) goes through
+/// `PlateWindowSpec.apply`, as for the pill. Always dark.
 public final class CueCardPanel: NSPanel {
-    /// The card's content: material, header row, body.
+    /// The surface's content: material, the row on top, then the toolbar and the body.
     let card: CueCardView
 
-    public init() {
-        card = CueCardView(frame: NSRect(origin: .zero, size: CueCardPlacement.defaultSize))
+    public init(row: PlateRow) {
+        card = CueCardView(frame: NSRect(origin: .zero, size: CueCardPlacement.defaultSize), row: row.view)
         super.init(contentRect: NSRect(origin: .zero, size: CueCardPlacement.defaultSize),
                    styleMask: [.borderless, .nonactivatingPanel, .resizable], backing: .buffered, defer: true)
         PlateWindowSpec.apply(to: self)
@@ -27,23 +28,26 @@ public final class CueCardPanel: NSPanel {
     public override var canBecomeMain: Bool { false }
 }
 
-/// The card's content view. The material is the bottom layer; the header and the body are its siblings above it, so
-/// «Фон шпаргалки» fades the material only and never the text or the buttons.
+/// The surface's content view. The material is the bottom layer; the row, the toolbar and the body are its siblings
+/// above it, so «Фон шпаргалки» fades the material only and never the text or the buttons. Only the row shows while the
+/// surface is the plate; the toolbar, the hints strip and the body belong to the card.
 final class CueCardView: NSView {
     let material = NSVisualEffectView()
-    let title = NSTextField(labelWithString: L10nKey.cueCardSection.text)
+    /// The plate's row on top (a `PlateRowView`, owned by `PlateRow`).
+    let rowView: NSView
+    private var toolbar: NSStackView!
     /// Notes / Transcript: two symbol segments, named by tooltip and VoiceOver; the title names the one shown.
     private(set) var modeControl: NSSegmentedControl!
     private(set) var smaller: NSButton!
     private(set) var larger: NSButton!
-    private(set) var collapse: NSButton!
-    /// The header's lightbulb, the live-hints switch: `onHints` flips the preference.
+    /// The toolbar's lightbulb, the live-hints switch: `onHints` flips the preference.
     private(set) var hintsToggle: NSButton!
-    private(set) var close: NSButton!
+    /// The toolbar's window button: OxSay's window opens on the recording.
+    private(set) var openLive: NSButton!
     private(set) var emptyButton: NSButton!
     /// The transcript's one quiet line (nothing recording, captions off, waiting) and the button that opens Settings.
     private(set) var settingsButton: NSButton!
-    /// The live hints under the header: the newest lines and the quiet line. Inside the card's body area, so a later
+    /// The live hints under the toolbar: the newest lines and the quiet line. Inside the card's body area, so a later
     /// merge of the plate and the card carries it along; hidden (and out of the layout) when there is nothing to say.
     let hintsStrip = CueCardTextView(frame: .zero)
     let hintsScroll = NSScrollView()
@@ -55,15 +59,14 @@ final class CueCardView: NSView {
     private let quietLabel = NSTextField(wrappingLabelWithString: "")
     /// The sentences under the transcript: the feed's notice and the preview footer.
     private let footer = NSTextField(wrappingLabelWithString: "")
-    private var scrollTopToHeader: NSLayoutConstraint!
+    private var scrollTopToToolbar: NSLayoutConstraint!
     private var scrollTopToStrip: NSLayoutConstraint!
     private var scrollBottomToCard: NSLayoutConstraint!
     private var scrollBottomToFooter: NSLayoutConstraint!
 
     var onSmaller: (() -> Void)?
     var onLarger: (() -> Void)?
-    var onCollapse: (() -> Void)?
-    var onClose: (() -> Void)?
+    var onOpenLive: (() -> Void)?
     var onOpenEditor: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     var onMode: ((CueCardMode) -> Void)?
@@ -77,7 +80,8 @@ final class CueCardView: NSView {
     private enum Body { case notes, notesEmpty, transcript, quiet }
     private var body = Body.notesEmpty
 
-    override init(frame: NSRect) {
+    init(frame: NSRect, row: NSView) {
+        rowView = row
         super.init(frame: frame)
         autoresizingMask = [.width, .height]
 
@@ -91,7 +95,9 @@ final class CueCardView: NSView {
         material.autoresizingMask = [.width, .height]
         addSubview(material)
 
-        let header = makeHeader()
+        addSubview(rowView)
+        let header = makeToolbar()
+        toolbar = header
         configureBody()
         emptyButton = PlateControls.button(L10nKey.cueCardEmptyOpen.text) { [weak self] in self?.onOpenEditor?() }
         let emptyLabel = NSTextField(labelWithString: L10nKey.cueCardEmpty.text)
@@ -122,20 +128,23 @@ final class CueCardView: NSView {
         hintsScroll.isHidden = true
         addSubview(hintsScroll)
         hintsHeight = hintsScroll.heightAnchor.constraint(equalToConstant: 0)
-        scrollTopToHeader = scroll.topAnchor.constraint(equalTo: header.bottomAnchor)
+        scrollTopToToolbar = scroll.topAnchor.constraint(equalTo: header.bottomAnchor)
         scrollTopToStrip = scroll.topAnchor.constraint(equalTo: hintsScroll.bottomAnchor, constant: CueCardPlacement.stripGap)
         scrollBottomToCard = scroll.bottomAnchor.constraint(equalTo: bottomAnchor)
         scrollBottomToFooter = scroll.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -CueCardPlacement.footerGap)
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: topAnchor),
+            rowView.topAnchor.constraint(equalTo: topAnchor),
+            rowView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            rowView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            header.topAnchor.constraint(equalTo: rowView.bottomAnchor),
             header.leadingAnchor.constraint(equalTo: leadingAnchor),
             header.trailingAnchor.constraint(equalTo: trailingAnchor),
-            header.heightAnchor.constraint(equalToConstant: CueCardPlacement.headerHeight),
+            header.heightAnchor.constraint(equalToConstant: CueCardPlacement.toolbarHeight),
             hintsScroll.topAnchor.constraint(equalTo: header.bottomAnchor),
             hintsScroll.leadingAnchor.constraint(equalTo: leadingAnchor),
             hintsScroll.trailingAnchor.constraint(equalTo: trailingAnchor),
             hintsHeight,
-            scrollTopToHeader,
+            scrollTopToToolbar,
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
             scrollBottomToCard,
@@ -157,35 +166,33 @@ final class CueCardView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var mouseDownCanMoveWindow: Bool { true }
 
-    /// Title, then smaller, larger, fold and close: the plate's symbol buttons, each with a 24 pt target.
-    private func makeHeader() -> NSStackView {
-        title.font = .systemFont(ofSize: 11, weight: .medium)
-        title.textColor = .secondaryLabelColor
-        title.lineBreakMode = .byTruncatingTail
-        // The title takes the spare width, so the buttons sit at the right edge.
-        title.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    /// The toolbar, trailing-aligned: the mode, the hints lightbulb, smaller, larger and the window button — the plate's
+    /// symbol buttons, each with a 24 pt target.
+    private func makeToolbar() -> NSStackView {
+        // The spare width goes before the buttons, so they sit at the right edge.
+        let spring = NSView()
+        spring.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        spring.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         smaller = PlateControls.iconButton("textformat.size.smaller", L10nKey.cueCardSmaller.text) { [weak self] in self?.onSmaller?() }
         larger = PlateControls.iconButton("textformat.size.larger", L10nKey.cueCardLarger.text) { [weak self] in self?.onLarger?() }
         hintsToggle = PlateControls.iconButton("lightbulb", L10nKey.cueCardHints.text) { [weak self] in self?.onHints?() }
-        collapse = PlateControls.iconButton("chevron.up", L10nKey.cueCardCollapse.text) { [weak self] in self?.onCollapse?() }
-        close = PlateControls.iconButton("xmark", L10nKey.cueCardClose.text) { [weak self] in self?.onClose?() }
+        openLive = PlateControls.iconButton("macwindow", L10nKey.badgeOpenLive.text) { [weak self] in self?.onOpenLive?() }
         modeControl = PlateControls.segmented(CueCardMode.allCases.map { ($0.symbol, $0.title.text) }, selected: 0) { [weak self] index in
             self?.onMode?(CueCardMode.allCases[index])
         }
-        let header = NSStackView(views: [title, modeControl, hintsToggle, smaller, larger, collapse, close])
-        header.orientation = .horizontal
-        header.distribution = .fill
-        header.spacing = 4
+        let toolbar = NSStackView(views: [spring, modeControl, hintsToggle, smaller, larger, openLive])
+        toolbar.orientation = .horizontal
+        toolbar.distribution = .fill
+        toolbar.spacing = 4
         // 24 pt targets in a 28 pt row leave 2 pt above and below.
-        header.edgeInsets = NSEdgeInsets(top: 2, left: 12, bottom: 2, right: 8)
-        for button in [hintsToggle, smaller, larger, collapse, close] as [NSButton] {
+        toolbar.edgeInsets = NSEdgeInsets(top: 2, left: 12, bottom: 2, right: 8)
+        for button in [hintsToggle, smaller, larger, openLive] as [NSButton] {
             button.widthAnchor.constraint(equalToConstant: 24).isActive = true
             button.heightAnchor.constraint(equalToConstant: 24).isActive = true
         }
-        header.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(header)
-        return header
+        toolbar.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(toolbar)
+        return toolbar
     }
 
     private func configureQuietAndFooter() {
@@ -267,9 +274,9 @@ final class CueCardView: NSView {
     }
 
     private func applyHintsVisibility() {
-        let has = !hintsStrip.string.isEmpty && !isCollapsed
+        let has = !hintsStrip.string.isEmpty && bodyVisible
         hintsScroll.isHidden = !has
-        scrollTopToHeader.isActive = !has
+        scrollTopToToolbar.isActive = !has
         scrollTopToStrip.isActive = has
     }
 
@@ -378,7 +385,7 @@ final class CueCardView: NSView {
     func setFooter(_ lines: [String]) {
         footer.stringValue = lines.joined(separator: "\n")
         let has = !lines.isEmpty
-        footer.isHidden = !has || isCollapsed
+        footer.isHidden = !has || !bodyVisible
         scrollBottomToCard.isActive = !has
         scrollBottomToFooter.isActive = has
     }
@@ -391,32 +398,29 @@ final class CueCardView: NSView {
         text.scrollToEndOfDocument(nil)
     }
 
-    /// The mode's title and the selected segment.
+    /// The selected segment; its words are the card row's title (`CueCard` hands them to the row).
     func setMode(_ mode: CueCardMode) {
-        title.stringValue = mode.title.text
         modeControl.selectedSegment = CueCardMode.allCases.firstIndex(of: mode) ?? 0
     }
 
     private func applyVisibility() {
         let hasText = body == .notes || body == .transcript
-        scroll.isHidden = isCollapsed || !hasText
-        empty.isHidden = isCollapsed || body != .notesEmpty
-        quiet.isHidden = isCollapsed || body != .quiet
-        footer.isHidden = isCollapsed || footer.stringValue.isEmpty
+        toolbar.isHidden = !bodyVisible
+        scroll.isHidden = !bodyVisible || !hasText
+        empty.isHidden = !bodyVisible || body != .notesEmpty
+        quiet.isHidden = !bodyVisible || body != .quiet
+        footer.isHidden = !bodyVisible || footer.stringValue.isEmpty
         applyHintsVisibility()
     }
 
     func setMaterialAlpha(_ alpha: Double) { material.alphaValue = CGFloat(alpha) }
 
-    private(set) var isCollapsed = false
+    /// The toolbar, the strip and the body belong to the card; the plate is the row alone. The body keeps its scroll
+    /// position across the change.
+    private(set) var bodyVisible = false
 
-    /// Folded, only the header row is left; the body keeps its scroll position for the unfold.
-    func setCollapsed(_ collapsed: Bool) {
-        isCollapsed = collapsed
-        let label = collapsed ? L10nKey.cueCardExpand.text : L10nKey.cueCardCollapse.text
-        collapse.image = NSImage(systemSymbolName: collapsed ? "chevron.down" : "chevron.up", accessibilityDescription: label)
-        collapse.toolTip = label
-        collapse.setAccessibilityLabel(label)
+    func setBodyVisible(_ visible: Bool) {
+        bodyVisible = visible
         applyVisibility()
     }
 

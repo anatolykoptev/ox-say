@@ -60,13 +60,13 @@ public enum CueCardStore {
     }
 }
 
-/// The card's frame, remembered per display UUID: one defaults key holding a
-/// `[displayKey: [x, y, width, height]]` dictionary — the shape `BadgePositions` uses.
+/// The card's legacy per-display frame (`[displayKey: [x, y, width, height]]`). Nothing writes it any more: the first
+/// `CueCardSizes.load` reads it once into `cuecard.sizes` and removes it.
 public enum CueCardFrames {
     public static let key = "cuecard.frames"
 
     /// Every well-formed entry. One entry that is not four numbers is skipped on its own: casting the whole dictionary
-    /// would read as empty, and the next save would then drop every other display's frame.
+    /// would read as empty and drop every other display's frame.
     public static func load(_ d: UserDefaults) -> [String: [Double]] {
         guard let raw = d.dictionary(forKey: key) else { return [:] }
         var frames: [String: [Double]] = [:]
@@ -75,17 +75,6 @@ public enum CueCardFrames {
             frames[display] = numbers
         }
         return frames
-    }
-
-    public static func frame(for displayKey: String, _ d: UserDefaults) -> NSRect? {
-        guard let v = load(d)[displayKey], v.count == 4 else { return nil }
-        return NSRect(x: v[0], y: v[1], width: v[2], height: v[3])
-    }
-
-    public static func save(_ frame: NSRect, for displayKey: String, _ d: UserDefaults) {
-        var all = load(d)
-        all[displayKey] = [frame.origin.x, frame.origin.y, frame.width, frame.height]
-        d.set(all, forKey: key)
     }
 }
 
@@ -143,10 +132,10 @@ public enum CueCardPlacement {
     public static let maxWidth: CGFloat = 560
     /// The tallest the card gets, as a share of the display's usable height.
     public static let maxHeightShare: CGFloat = 0.7
-    /// The default card's top edge sits this far under the top of the usable area, clear of the plate's row.
-    public static let topGap: CGFloat = 56
-    /// The header row: what a collapsed card folds to.
-    public static let headerHeight: CGFloat = 28
+    /// The row's height (the plate's) and the toolbar's: what is above the body and the hints strip in the card.
+    public static let rowHeight: CGFloat = 36
+    public static let toolbarHeight: CGFloat = 28
+    public static let chromeHeight: CGFloat = rowHeight + toolbarHeight
     /// The body keeps at least this much height under the header, whatever the hints strip wants.
     public static let minBodyHeight: CGFloat = 60
     /// The space between the strip and the body.
@@ -156,58 +145,31 @@ public enum CueCardPlacement {
     public static let footerGap: CGFloat = 4
 
     /// The hints strip's height: what its text needs, but never so much that the body is left under `minBodyHeight`
-    /// once the header, the gap and the footer's reserve (its height, inset and gap) are taken out. What does not fit
+    /// once the row, the toolbar, the gap and the footer's reserve (its height, inset and gap) are taken out. What does not fit
     /// scrolls inside the strip.
     public static func hintsHeight(content: CGFloat, card: CGFloat, footer: CGFloat = 0) -> CGFloat {
-        min(content, max(0, card - headerHeight - stripGap - minBodyHeight - footer))
+        min(content, max(0, card - chromeHeight - stripGap - minBodyHeight - footer))
     }
-    /// How much of a remembered frame must still be visible to be taken back.
-    static let minimumOverlap = 60.0
-
     public static func maxSize(on visible: NSRect) -> NSSize {
         NSSize(width: maxWidth, height: max(minSize.height, (visible.height * maxHeightShare).rounded(.down)))
     }
-
-    /// The remembered frame when it still overlaps the screen enough, else the default place: top-centre, under the
-    /// plate, so the reading eye line stays near the camera. A remembered size outside this display's limits (saved on
-    /// a taller display, or before a resolution change) is brought inside them, keeping its top-left corner.
-    public static func frame(saved: NSRect?, on visible: NSRect) -> NSRect {
-        guard let saved else { return topCentre(on: visible) }
-        let limit = maxSize(on: visible)
-        let size = NSSize(width: min(max(saved.width, minSize.width), limit.width),
-                          height: min(max(saved.height, minSize.height), limit.height))
-        let clamped = NSRect(x: saved.minX, y: saved.maxY - size.height, width: size.width, height: size.height)
-        let onScreen = clamped.intersection(visible)
-        guard onScreen.width >= minimumOverlap, onScreen.height >= minimumOverlap else { return topCentre(on: visible) }
-        return clamped
-    }
-
-    static func topCentre(on visible: NSRect) -> NSRect {
-        let size = NSSize(width: min(defaultSize.width, visible.width - 40),
-                          height: min(defaultSize.height, visible.height - topGap - 20))
-        return NSRect(origin: NSPoint(x: (visible.midX - size.width / 2).rounded(), y: visible.maxY - topGap - size.height),
-                      size: size)
-    }
-
-    /// Folding keeps the top-left corner: the strip is the header row, as wide as the card.
-    public static func collapsed(from frame: NSRect) -> NSRect {
-        NSRect(x: frame.minX, y: frame.maxY - headerHeight, width: frame.width, height: headerHeight)
-    }
-
-    /// Unfolding restores the earlier size under the strip's current top-left corner (the strip may have been dragged).
-    public static func expanded(strip: NSRect, size: NSSize) -> NSRect {
-        NSRect(x: strip.minX, y: strip.maxY - size.height, width: size.width, height: size.height)
-    }
 }
 
-/// Owns the card's one panel: the toggle the global key and the status-menu row share, and the show that Settings'
-/// «Показать шпаргалку» calls.
+/// What the window server says about the surface's panel: on screen, how opaque, and whether it should be at all (false
+/// while the screen is locked or the display asleep).
+public typealias PlateProbeState = (onscreen: Bool, alpha: Double, expected: Bool)
+
+/// Owns the surface's one panel (plan 2026-12-09-plate-card-merge): the recording plate, its questions and the cue card
+/// are one window. `PlateSurface` decides what is shown; this carries it out. The toggle the global key and the status
+/// menu share, and the show that Settings' «Показать шпаргалку» calls, land here.
 @MainActor
 public final class CueCard: NSObject {
     /// What the empty card's button runs; the app points it at the Settings section.
     public var onOpenEditor: (() -> Void)?
     /// What the transcript's «captions are off» button runs; the app points it at the Settings section.
     public var onOpenSettings: (() -> Void)?
+    /// The row on top of the surface: the meeting controller drives it, the app hands it to `MeetingHost`.
+    public let plate: PlateRow
     private let defaults: UserDefaults
     /// The shared live-captions source and the app's own recording: what the card reads in Transcript mode.
     private let captions: LiveCaptionsSource?
@@ -225,31 +187,62 @@ public final class CueCard: NSObject {
     /// nothing is drawn on the screen of the person running it.
     private let present: (NSPanel) -> Void
     private let dismiss: (NSPanel) -> Void
-    /// The display a moved or resized panel is filed under: the UUID of the screen it is on. A test names one, so the
-    /// remembering runs the same with no screen attached.
-    private let displayKey: (NSPanel) -> String?
+    /// The usable area of every display now, and the main one. A test names them, so placement runs with no screen.
+    private let screens: () -> [BadgePlacement.Screen]
+    private let mainScreen: () -> UInt32?
+    /// Moves the panel to a frame, animated unless `reduceMotion`, and calls `completion` once it is there.
+    private let animateFrame: (NSPanel, NSRect, _ reduceMotion: Bool, _ completion: @escaping () -> Void) -> Void
+    private let reduceMotion: () -> Bool
+    private let probe: (NSPanel) -> PlateProbeState
+    private let verifyEvery: TimeInterval
+    private var watch = PlateWatch()
+    private var lastVerified = Date.distantPast
+    private var surface = PlateSurface()
     private(set) var panel: CueCardPanel?
+    /// The panel is ordered in (a `present` is not yet matched by a `dismiss`).
+    private var panelUp = false
     private var observers: [NSObjectProtocol] = []
-    /// True while the card itself moves or resizes the panel, so only the user's drags and resizes are remembered.
+    /// True while the card itself moves or resizes the panel, so only the user's drags and resizes are remembered. It
+    /// spans a whole frame animation.
     private var isPlacing = false
-    /// The size to come back to after a fold; nil while the card is unfolded.
-    private var unfoldedSize: NSSize?
-    /// Whether the card is on screen.
-    public private(set) var isShown = false
+    /// A row change that came in during a frame animation: carried out when it ends (the clock ticks all the time).
+    private var rowResizePending = false
+    /// The display the surface is on and where its top-left corner sits on it: what a fold returns to.
+    private var placedOn: UInt32?
+    private var anchorOffset: Double?
+    private var anchorInset: Double?
+    private var visible = NSRect.zero
+    private var displayKey: String?
+
+    /// What is on the screen now.
+    public var presentation: PlateSurface.Presentation { surface.presentation }
+    /// Whether the card is unfolded (the status menu's check mark).
+    public var isShown: Bool { presentation == .card }
 
     public convenience init(defaults: UserDefaults = .standard, captions: LiveCaptionsSource? = nil,
-                            recordingID: @escaping () -> String? = { nil }, hints: LiveHints? = nil) {
+                            recordingID: @escaping () -> String? = { nil }, hints: LiveHints? = nil,
+                            probe: @escaping (NSPanel) -> PlateProbeState = { _ in (true, 1, true) }) {
         self.init(defaults: defaults, present: { $0.orderFrontRegardless() }, dismiss: { $0.orderOut(nil) },
-                  captions: captions, recordingID: recordingID, hints: hints)
+                  probe: probe, captions: captions, recordingID: recordingID, hints: hints)
     }
 
-    init(defaults: UserDefaults, present: @escaping (NSPanel) -> Void, dismiss: @escaping (NSPanel) -> Void,
-         displayKey: @escaping (NSPanel) -> String? = { ($0.screen ?? NSScreen.main).flatMap(PlateDisplay.key) },
+    init(defaults: UserDefaults, plate: PlateRow? = nil, present: @escaping (NSPanel) -> Void, dismiss: @escaping (NSPanel) -> Void,
+         screens: @escaping () -> [BadgePlacement.Screen] = CueCard.systemScreens,
+         mainScreen: @escaping () -> UInt32? = { NSScreen.main.flatMap(PlateDisplay.id) },
+         animateFrame: @escaping (NSPanel, NSRect, Bool, @escaping () -> Void) -> Void = CueCard.animate,
+         reduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion },
+         probe: @escaping (NSPanel) -> PlateProbeState = { _ in (true, 1, true) }, verifyEvery: TimeInterval = 2,
          captions: LiveCaptionsSource? = nil, recordingID: @escaping () -> String? = { nil }, hints: LiveHints? = nil) {
         self.defaults = defaults
+        self.plate = plate ?? PlateRow()
         self.present = present
         self.dismiss = dismiss
-        self.displayKey = displayKey
+        self.screens = screens
+        self.mainScreen = mainScreen
+        self.animateFrame = animateFrame
+        self.reduceMotion = reduceMotion
+        self.probe = probe
+        self.verifyEvery = verifyEvery
         self.captions = captions
         self.recordingID = recordingID
         self.hints = hints
@@ -257,10 +250,19 @@ public final class CueCard: NSObject {
         self.preference = CueCardModePreference(defaults: defaults)
         super.init()
         captionsObserver = captions?.addObserver { [weak self] _ in self?.captionsChanged() }
-        // The switch is flipped from the header or from Settings: the lightbulb and the strip follow either.
+        // The switch is flipped from the toolbar or from Settings: the lightbulb and the strip follow either.
         hintsObserver = hints?.$enabled.dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.refreshHints() } }
         }
+        let plate = self.plate
+        plate.onChange = { [weak self] _ in self?.rowChanged() }
+        plate.onResize = { [weak self] in self?.rowResized() }
+        plate.onToggle = { [weak self] in self?.toggle() }
+        plate.onShrink = { [weak self] in self?.change { $0.setMini(true) } }
+        plate.onRestore = { [weak self] in self?.change { $0.setMini(false) } }
+        plate.onConceal = { [weak self] in self?.conceal() }
+        plate.onClose = { [weak self] in self?.hide() }
+        plate.onVerify = { [weak self] in self?.verifyOnScreen() }
     }
 
     deinit {
@@ -270,43 +272,31 @@ public final class CueCard: NSObject {
         }
     }
 
-    /// The global key and the status-menu row both call this — one method to mutate.
-    public func toggle() {
-        if isShown { hide() } else { show() }
-    }
+    // MARK: what the user and the app ask for
+
+    /// The global key and the status-menu row both call this — one method to mutate. During a recording it folds and
+    /// unfolds and never hides; with no recording it opens and hides; from hidden it brings the plate back.
+    public func toggle() { change { $0.toggle() } }
 
     public func show() {
+        let wasCard = presentation == .card
+        change { $0.show() }
         // Already up (Settings' «Показать шпаргалку» while it shows): the newest text and to the front; the place,
-        // the fold and the scroll position the user has stay as they are.
-        if isShown, let panel {
+        // the size and the scroll position the user has stay as they are.
+        if wasCard, let panel {
             syncFollow()
             refresh()
             PlateWindowSpec.apply(to: panel)
             present(panel)
-            return
         }
-        let panel = self.panel ?? makePanel()
-        self.panel = panel
-        // A fold lasts until the card is hidden: every show opens the whole card, at the top of the notes.
-        if unfoldedSize != nil { setCollapsed(false) }
-        isShown = true
-        syncFollow()
-        refresh()
-        place(panel)
-        panel.card.scrollToStart()
-        // Re-applying the spec at every show picks up a hide-from-share flip made while hidden.
-        PlateWindowSpec.apply(to: panel)
-        present(panel)
     }
 
-    /// The close button and the key both land here: the text, the frame and the text size stay. The transcript the card
+    /// The card's × (only with no recording): the text, the size and the text size stay. The transcript the card
     /// followed is let go: the next show starts from the recording that runs then.
-    public func hide() {
-        if let panel { dismiss(panel) }
-        isShown = false
-        follow.reset()
-        syncFollow()
-    }
+    public func hide() { change { $0.hide() } }
+
+    /// The mini plate's hide: nothing on screen while the recording runs.
+    public func conceal() { change { $0.conceal() } }
 
     /// The app's recording started or ended: a card that follows the transcript picks it up (or keeps the captions of the
     /// call that just ended).
@@ -317,7 +307,7 @@ public final class CueCard: NSObject {
         refresh()
     }
 
-    /// The mode the card shows: the header's segmented control and the Settings picker both land here.
+    /// The mode the card shows: the toolbar's segmented control and the Settings picker both land here.
     public func setMode(_ mode: CueCardMode) {
         preference.set(mode)
         syncFollow()
@@ -325,11 +315,211 @@ public final class CueCard: NSObject {
         panel?.card.scrollToStart()
     }
 
+    private func change(_ edit: (inout PlateSurface) -> Void) {
+        edit(&surface)
+        update(freshContent: false)
+    }
+
+    /// The row has new content (a prompt, a recording, an error, nothing): the reducer takes the kind.
+    private func rowChanged() {
+        surface.setRow(plate.kind)
+        update(freshContent: true)
+    }
+
+    private func rowResized() {
+        guard panelUp else { return }
+        if isPlacing {
+            rowResizePending = true
+            return
+        }
+        update(freshContent: false)
+    }
+
+    // MARK: carrying the presentation out
+
+    private var before = PlateSurface.Presentation.hidden
+
+    /// Puts the panel in the presentation the reducer says: the row, the card or nothing, at the right frame.
+    private func update(freshContent: Bool) {
+        let previous = before
+        let now = surface.presentation
+        before = now
+        guard now != .hidden else {
+            if panelUp, let panel {
+                dismiss(panel)
+                panelUp = false
+            }
+            watch = PlateWatch()
+            if previous == .card { follow.reset() }
+            syncFollow()
+            return
+        }
+        let panel = self.panel ?? makePanel()
+        self.panel = panel
+        let wasUp = panelUp
+        plate.configure(presentation: now, controls: surface.controls, title: currentMode.title.text)
+        panel.card.setBodyVisible(now == .card)
+        panel.setAccessibilityLabel(plate.panelLabel ?? currentMode.title.text)
+        if now == .card, previous != .card {
+            syncFollow()
+            refresh()
+        }
+        let keep = wasUp && (!freshContent || now == .card)
+        let target = frame(for: now, keepingPlace: keep, growingFrom: previous == .card && now == .card ? panel.frame.width : nil)
+        if let target {
+            let unfolds = wasUp && ((previous == .plate || previous == .mini) && now == .card || previous == .card && (now == .plate || now == .mini))
+            isPlacing = true
+            if unfolds {
+                lift(panel)
+                let toCard = now == .card
+                animateFrame(panel, target, reduceMotion()) { [weak self] in
+                    MainActor.assumeIsolated { self?.finishPlacing(panel, now, target, toCard: toCard) }
+                }
+            } else {
+                lift(panel)
+                panel.setFrame(target, display: true)
+                finishPlacing(panel, now, target, toCard: false)
+            }
+        }
+        if now == .card, previous != .card { panel.card.scrollToStart() }
+        if now != .card, previous == .card, now != .hidden, !isShown { follow.reset() }
+        syncFollow()
+        // Level and behaviour are asserted again at every presentation change, not only when the panel was built.
+        PlateWindowSpec.apply(to: panel)
+        if !wasUp {
+            present(panel)
+            panelUp = true
+        }
+    }
+
+    /// The limits that let the panel go from one frame to another: none while it moves.
+    private func lift(_ panel: CueCardPanel) {
+        panel.contentMinSize = .zero
+        panel.contentMaxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    }
+
+    private func finishPlacing(_ panel: CueCardPanel, _ presentation: PlateSurface.Presentation, _ frame: NSRect, toCard: Bool) {
+        // A folded surface is not resizable: its content size is pinned to its frame (the style mask never changes).
+        if presentation == .card {
+            panel.contentMinSize = CueCardPlacement.minSize
+            panel.contentMaxSize = CueCardPlacement.maxSize(on: visible)
+        } else {
+            panel.contentMinSize = frame.size
+            panel.contentMaxSize = frame.size
+        }
+        isPlacing = false
+        if rowResizePending {
+            rowResizePending = false
+            update(freshContent: false)
+        }
+    }
+
+    /// Where the panel goes in `presentation`. The row's frame comes from `BadgePlacement.place`, the one placement
+    /// function; the card's frame hangs from the same top-left corner (`SurfaceGeometry`). nil when no display exists
+    /// (the lid closed): the panel stays where it is until the next change.
+    private func frame(for presentation: PlateSurface.Presentation, keepingPlace: Bool, growingFrom width: CGFloat?) -> NSRect? {
+        let rowSize = plate.rowSize
+        let screens = self.screens()
+        guard let spot = BadgePlacement.place(screens: screens, placedOn: keepingPlace ? placedOn : nil, main: mainScreen(),
+                                              anchoredOffset: keepingPlace ? anchorOffset : nil,
+                                              anchoredInset: keepingPlace ? anchorInset : nil,
+                                              saved: BadgePositions.load(defaults), width: Double(rowSize.width),
+                                              height: Double(rowSize.height)),
+              let screen = screens.first(where: { $0.id == spot.screenID }) else { return nil }
+        placedOn = spot.screenID
+        anchorOffset = spot.offset
+        anchorInset = spot.topInset
+        visible = Self.rect(screen)
+        displayKey = screen.key
+        guard presentation == .card else {
+            return NSRect(x: spot.x, y: spot.y, width: rowSize.width, height: rowSize.height)
+        }
+        return SurfaceGeometry.card(anchor: BadgePlacement.Saved(dx: spot.offset, topInset: spot.topInset),
+                                    storedSize: CueCardSizes.size(for: screen.key, defaults), rowSize: rowSize,
+                                    currentWidth: width, visible: visible)
+    }
+
+    static func rect(_ screen: BadgePlacement.Screen) -> NSRect {
+        NSRect(x: screen.minX, y: screen.minY, width: screen.maxX - screen.minX, height: screen.maxY - screen.minY)
+    }
+
+    nonisolated static func systemScreens() -> [BadgePlacement.Screen] {
+        MainActor.assumeIsolated {
+            NSScreen.screens.compactMap { screen -> BadgePlacement.Screen? in
+                guard let id = PlateDisplay.id(screen) else { return nil }
+                let frame = screen.visibleFrame
+                return BadgePlacement.Screen(id: id, minX: Double(frame.minX), maxX: Double(frame.maxX), maxY: Double(frame.maxY),
+                                             minY: Double(frame.minY), key: PlateDisplay.key(screen) ?? String(id))
+            }
+        }
+    }
+
+    /// 0.25 s ease-out for the unfold and the fold; Reduce Motion sets the frame at once.
+    nonisolated static func animate(_ panel: NSPanel, _ frame: NSRect, _ reduceMotion: Bool, _ completion: @escaping () -> Void) {
+        MainActor.assumeIsolated {
+            guard !reduceMotion else {
+                panel.setFrame(frame, display: true)
+                completion()
+                return
+            }
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.25
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().setFrame(frame, display: true)
+            }, completionHandler: { completion() })
+        }
+    }
+
+    // MARK: remembering
+
+    /// The user dragged or resized the surface: the display it covers most owns its new place (the row's top-left
+    /// corner) and, as the card, its size. Moving it to another screen files both under that screen's UUID.
+    private func userMoved() {
+        guard !isPlacing, panelUp, let panel else { return }
+        let frame = panel.frame
+        let centre = NSPoint(x: frame.midX, y: frame.midY)
+        guard let screen = screens().first(where: { NSMouseInRect(centre, Self.rect($0), false) }) else { return }
+        let dx = frame.minX - screen.minX
+        let inset = screen.maxY - frame.maxY
+        placedOn = screen.id
+        anchorOffset = dx
+        anchorInset = inset
+        visible = Self.rect(screen)
+        displayKey = screen.key
+        BadgePositions.save(key: screen.key, dx: dx, topInset: inset, defaults)
+        if presentation == .card { CueCardSizes.save(frame.size, for: screen.key, defaults) }
+    }
+
+    // MARK: visibility
+
+    /// The window server's truth about the surface, asked every few seconds while a row is up (the user changes Space
+    /// after it was shown, which is when #517 hid it): a surface that should be up and is not is logged at fault and
+    /// escalated by `PlateWatch`: configured and ordered front again; if it is still not there, the owner tells the user
+    /// another way (a notification shows over a full-screen Space). Not while the user has hidden it.
+    private func verifyOnScreen() {
+        guard plate.mode != nil, panelUp, presentation != .hidden, let panel,
+              Date().timeIntervalSince(lastVerified) >= verifyEvery else { return }
+        lastVerified = Date()
+        let state = probe(panel)
+        let detail = "onscreen=\(state.onscreen) alpha=\(state.alpha) policy=\(NSApplication.shared.activationPolicy().rawValue) mode=\(plate.modeName()) presentation=\(presentation)"
+        for action in watch.observe(onscreen: state.onscreen && state.alpha >= 1, expected: state.expected) {
+            switch action {
+            case .log(.missed(let n)): PlateRow.log.fault("plate not visible misses=\(n, privacy: .public) \(detail, privacy: .public)")
+            case .log(.recovered): PlateRow.log.notice("plate visible again \(detail, privacy: .public)")
+            case .reorder:
+                PlateWindowSpec.apply(to: panel)
+                present(panel)
+            case .tell: plate.onNotVisible?()
+            }
+        }
+    }
+
+    // MARK: the card's content
+
     /// Tells the shared source what the card wants: the followed meeting, read only while the card is up in Transcript
-    /// mode. A hidden card wants nothing.
+    /// mode. A surface that is only the plate wants nothing: no hints, no captions.
     private func syncFollow() {
-        // A folded card hides the strip: it asks for no hints either.
-        hints?.setConsumer(.card, wants: isShown && !isCollapsed)
+        hints?.setConsumer(.card, wants: isShown)
         guard let captions else { return }
         guard isShown else {
             captions.setCard(nil)
@@ -361,6 +551,7 @@ public final class CueCard: NSObject {
         let step = CueCardStore.textStep(defaults)
         let mode = currentMode
         panel.card.setMode(mode)
+        if panelUp { plate.configure(presentation: presentation, controls: surface.controls, title: mode.title.text) }
         switch mode {
         case .notes:
             panel.card.show(text: CueCardStore.text(defaults), size: CueCardStore.textSizes[step],
@@ -401,49 +592,18 @@ public final class CueCard: NSObject {
         return name.isEmpty ? L10nKey.meetingSpeakerYou.text : name
     }
 
-    /// The header's smaller and larger buttons.
+    /// The toolbar's smaller and larger buttons.
     func changeTextStep(by delta: Int) {
         CueCardStore.setTextStep(CueCardStore.textStep(defaults) + delta, defaults)
         refresh()
     }
 
-    /// Folds the card to its header row at the same top-left corner, or unfolds it to the size it had. The body keeps
-    /// its scroll position across the fold.
-    func setCollapsed(_ collapsed: Bool) {
-        guard let panel, collapsed == (unfoldedSize == nil) else { return }
-        isPlacing = true
-        defer { isPlacing = false }
-        if collapsed {
-            unfoldedSize = panel.frame.size
-            panel.card.setCollapsed(true)
-            panel.contentMinSize = NSSize(width: CueCardPlacement.minSize.width, height: CueCardPlacement.headerHeight)
-            panel.contentMaxSize = NSSize(width: CueCardPlacement.maxWidth, height: CueCardPlacement.headerHeight)
-            panel.setFrame(CueCardPlacement.collapsed(from: panel.frame), display: true)
-        } else {
-            let size = unfoldedSize ?? CueCardPlacement.defaultSize
-            unfoldedSize = nil
-            panel.card.setCollapsed(false)
-            panel.contentMinSize = CueCardPlacement.minSize
-            panel.contentMaxSize = (panel.screen ?? NSScreen.main).map { CueCardPlacement.maxSize(on: $0.visibleFrame) }
-                ?? NSSize(width: CueCardPlacement.maxWidth, height: CGFloat.greatestFiniteMagnitude)
-            panel.setFrame(CueCardPlacement.expanded(strip: panel.frame, size: size), display: true)
-        }
-        syncFollow()
-        refreshHints()
-    }
-
-    var isCollapsed: Bool { unfoldedSize != nil }
-
     private func makePanel() -> CueCardPanel {
-        let panel = CueCardPanel()
+        let panel = CueCardPanel(row: plate)
         let card = panel.card
         card.onSmaller = { [weak self] in self?.changeTextStep(by: -1) }
         card.onLarger = { [weak self] in self?.changeTextStep(by: 1) }
-        card.onCollapse = { [weak self] in
-            guard let self else { return }
-            self.setCollapsed(!self.isCollapsed)
-        }
-        card.onClose = { [weak self] in self?.hide() }
+        card.onOpenLive = { [weak self] in self?.plate.onOpenLive?() }
         card.onOpenEditor = { [weak self] in self?.openEditor() }
         card.onOpenSettings = { [weak self] in self?.openSettings() }
         card.onMode = { [weak self] in self?.setMode($0) }
@@ -454,34 +614,25 @@ public final class CueCard: NSObject {
         let centre = NotificationCenter.default
         for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
             observers.append(centre.addObserver(forName: name, object: panel, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.rememberFrame() }
+                MainActor.assumeIsolated { self?.userMoved() }
             })
         }
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.refresh() }
             })
+        observers.append(centre.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil,
+                                            queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.screensChanged() }
+        })
         return panel
     }
 
-    /// The remembered frame for the display the card opens on (the one with the keyboard focus); none remembered, or
-    /// one dragged mostly off that display since, falls back to the default place.
-    private func place(_ panel: CueCardPanel) {
-        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
-        let visible = screen.visibleFrame
-        panel.contentMaxSize = CueCardPlacement.maxSize(on: visible)
-        let saved = PlateDisplay.key(screen).flatMap { CueCardFrames.frame(for: $0, defaults) }
-        isPlacing = true
-        panel.setFrame(CueCardPlacement.frame(saved: saved, on: visible), display: true)
-        isPlacing = false
-    }
-
-    /// The display under the panel after the user's drag or resize owns the remembered frame: moving the card to
-    /// another screen files it under that screen's UUID. A folded card is filed at its unfolded size.
-    private func rememberFrame() {
-        guard !isPlacing, let panel, let key = displayKey(panel) else { return }
-        let frame = unfoldedSize.map { CueCardPlacement.expanded(strip: panel.frame, size: $0) } ?? panel.frame
-        CueCardFrames.save(frame, for: key, defaults)
+    /// A display was plugged, unplugged or changed its size: the surface that is up is placed again on a screen that
+    /// still exists (#342.4), the card re-clamped to that screen's limits.
+    private func screensChanged() {
+        guard panelUp, presentation != .hidden else { return }
+        update(freshContent: false)
     }
 
     /// The transcript's «captions are off» button: opens the main window on Settings; the card stays, so the switch can be

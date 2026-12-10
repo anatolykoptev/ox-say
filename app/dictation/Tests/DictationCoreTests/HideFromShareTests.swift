@@ -7,7 +7,7 @@ import XCTest
 /// a panel that is already up follows a flip at once, and with the switch off a window keeps the system default
 /// (`.readOnly`). A panel that misses the setting shows private notes during a screen share and nothing in the app
 /// says so, so the guard is here.
-/// The panels themselves (`MeetingBadge`, `Overlay`) are in the app target, which the shim does not compile: the tests
+/// The panels themselves (`Overlay`) is in the app target, which the shim does not compile: the tests
 /// build real `NSPanel`s through the one function both call, and read the app sources for what calls it.
 final class HideFromShareTests: XCTestCase {
     @MainActor
@@ -75,7 +75,7 @@ final class HideFromShareTests: XCTestCase {
     }
 
     /// The re-show path: a panel hidden from view while the switch flips takes the new value at its next `apply`.
-    /// Mutation: MeetingBadge / Overlay re-show, delete `PlateWindowSpec.apply` there -> RED (the wiring test below).
+    /// Mutation: Overlay re-show, delete `PlateWindowSpec.apply` there -> RED (the wiring test below).
     @MainActor
     func testApplyAtTheNextShowPicksUpAFlipMadeWhileHidden() {
         withSetting(false) { d in
@@ -134,10 +134,10 @@ final class HideFromShareTests: XCTestCase {
     }
 
     /// Every overlay panel the app builds goes through `PlateWindowSpec.apply` right after it is made, so a new one
-    /// cannot skip the setting. The inventory: `MeetingBadge` (the plate and its prompt), `Overlay` (the dictation pill).
+    /// cannot skip the setting. The inventory: `Overlay` (the dictation pill); the plate is the cue card's panel in DictationCore.
     /// `NSWindow(` is the main window only (a normal window, not an overlay). A new panel or window class fails here and
     /// has to be classified on purpose.
-    /// Mutation: MeetingBadge.init or Overlay.init, delete `PlateWindowSpec.apply(...)` after `NSPanel(` -> RED.
+    /// Mutation: Overlay.init, delete `PlateWindowSpec.apply(...)` after `NSPanel(` -> RED.
     func testEveryOverlayPanelIsBuiltThroughThePlateWindowSpec() throws {
         let dir = appSources.appendingPathComponent("OxSayDictation")
         let files = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".swift") }.sorted()
@@ -154,7 +154,7 @@ final class HideFromShareTests: XCTestCase {
             }
             if text.contains("NSWindow(") { windows.append(file) }
         }
-        XCTAssertEqual(panels, ["MeetingBadge.swift", "Overlay.swift"], "the overlay panels changed: classify the new one")
+        XCTAssertEqual(panels, ["Overlay.swift"], "the overlay panels changed: classify the new one")
         XCTAssertEqual(windows, ["MainWindow.swift"], "a new NSWindow: is it an overlay? Then build it through PlateWindowSpec.apply")
     }
 
@@ -175,11 +175,10 @@ final class HideFromShareTests: XCTestCase {
         XCTAssertEqual(panels, ["CueCardPanel.swift"], "the core's overlay panels changed: classify the new one")
     }
 
-    /// The re-show paths keep asserting the spec (and so the setting): the plate's layout and watchdog, the pill's
-    /// show and watchdog. Mutation: delete any of the four `PlateWindowSpec.apply` there -> RED.
+    /// The pill's re-show paths keep asserting the spec (and so the setting): its show and watchdog. The surface's are
+    /// behavioural (`PlateCardTests`). Mutation: delete any of the `PlateWindowSpec.apply` there -> RED.
     func testTheReShowPathsApplyTheSpecAgain() throws {
-        let badge = try source("OxSayDictation/MeetingBadge.swift"), overlay = try source("OxSayDictation/Overlay.swift")
-        XCTAssertEqual(badge.components(separatedBy: "PlateWindowSpec.apply(to: panel)").count - 1, 3)
+        let overlay = try source("OxSayDictation/Overlay.swift")
         XCTAssertEqual(overlay.components(separatedBy: "PlateWindowSpec.apply(to: panel, extra: .ignoresCycle)").count - 1, 3)
     }
 

@@ -75,8 +75,7 @@ final class CueCardHintsTests: XCTestCase {
                               language: { "en" }, recordingID: { [box] in box.id },
                               pause: { await notesPause.sleep($0) })
             hints.setOn(hintsOn)
-            card = CueCard(defaults: defaults, present: { _ in }, dismiss: { _ in }, displayKey: { _ in "test-display" },
-                           captions: source, recordingID: { [box] in box.id }, hints: hints)
+            card = PlateCardRig.card(defaults: defaults, captions: source, recordingID: { [box] in box.id }, hints: hints)
         }
 
         var strip: String { card.panel?.card.hintsStrip.string ?? "" }
@@ -175,7 +174,7 @@ final class CueCardHintsTests: XCTestCase {
         r.card.panel!.setContentSize(NSSize(width: 280, height: 160))
         card.layoutSubtreeIfNeeded()
         XCTAssertFalse(card.hintsScroll.isHidden)
-        XCTAssertLessThanOrEqual(card.hintsScroll.frame.height, 160 - CueCardPlacement.headerHeight - CueCardPlacement.minBodyHeight - CueCardPlacement.stripGap)
+        XCTAssertLessThanOrEqual(card.hintsScroll.frame.height, 160 - CueCardPlacement.chromeHeight - CueCardPlacement.minBodyHeight - CueCardPlacement.stripGap)
         XCTAssertGreaterThanOrEqual(card.scroll.frame.height, CueCardPlacement.minBodyHeight)
         // The preview footer sits under the body: its height, inset and gap come out of the strip too, never the body.
         card.setFooter(["The call is still being processed.", "Preview text, the final one replaces it."])
@@ -187,20 +186,21 @@ final class CueCardHintsTests: XCTestCase {
 
     func testTheHintsHeightIsBoundedByTheCardAndTheFooter() {
         XCTAssertEqual(CueCardPlacement.hintsHeight(content: 30, card: 260), 30)
-        XCTAssertEqual(CueCardPlacement.hintsHeight(content: 400, card: 260), 260 - 28 - 2 - 60)
-        XCTAssertEqual(CueCardPlacement.hintsHeight(content: 400, card: 260, footer: 40), 260 - 28 - 2 - 60 - 40)
+        XCTAssertEqual(CueCardPlacement.hintsHeight(content: 400, card: 260), 260 - 64 - 2 - 60)
+        XCTAssertEqual(CueCardPlacement.hintsHeight(content: 400, card: 260, footer: 40), 260 - 64 - 2 - 60 - 40)
         XCTAssertEqual(CueCardPlacement.hintsHeight(content: 400, card: 50), 0)
     }
 
-    /// A folded card hides the strip, so it stops asking for hints; unfolding asks again.
-    /// Mutation: CueCard.syncFollow, `wants: isShown` (without `!isCollapsed`) -> RED.
+    /// A folded surface (the plate) hides the strip, so it stops asking for hints; unfolding asks again.
+    /// Mutation: CueCard.syncFollow, `wants: isShown` -> `wants: true` -> RED.
     func testAFoldedCardAsksForNoHints() async {
         let r = Rig(hintsOn: true)
-        r.card.show()
+        r.card.plate.showRecording(auto: false, elapsed: 0)
+        r.card.toggle()
         await until("put") { r.daemon.puts.count == 1 }
-        r.card.setCollapsed(true)
+        r.card.toggle()
         await until("delete") { r.daemon.deletes == ["m1"] }
-        r.card.setCollapsed(false)
+        r.card.toggle()
         await until("put again") { r.daemon.puts.count == 2 }
         r.stop()
     }

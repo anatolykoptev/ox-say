@@ -259,8 +259,6 @@ final class LiveCaptionsControlsTests: XCTestCase {
         let controller = try source("OxSayDictation/MeetingController.swift")
         XCTAssertTrue(controller.contains("badge.onOpenLive = { [weak self] in self?.openLive() }"))
         XCTAssertTrue(controller.contains("host.openRoute(PlateClick.route(recordingID: current?.info.id))"))
-        XCTAssertTrue(try source("OxSayDictation/MeetingBadge.swift").contains(
-            "iconButton(\"text.bubble\", L10nKey.badgeOpenLive.text) { [weak self] in self?.onOpenLive?() }"), "the button's action calls onOpenLive")
         XCTAssertTrue(try source("OxSayDictation/AppDelegate.swift").contains("openRoute: { [unowned self] route in self.mainWindow.show(route) }"))
     }
 
