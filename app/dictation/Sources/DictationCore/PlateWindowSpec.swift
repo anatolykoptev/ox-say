@@ -34,6 +34,8 @@ public enum PlateWindowSpec {
     public static func apply(to panel: NSPanel, extra: NSWindow.CollectionBehavior = []) {
         panel.isFloatingPanel = true
         panel.hidesOnDeactivate = false
+        // The overlays are used while another app is frontmost: their tooltips must work then.
+        panel.allowsToolTipsWhenApplicationIsInactive = true
         panel.level = level
         panel.collectionBehavior = collectionBehavior.union(extra)
         panel.sharingType = sharingType(hide: DictationSettings.hideFromShare(defaults))

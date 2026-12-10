@@ -149,7 +149,7 @@ final class CueCardTests: XCTestCase {
         XCTAssertEqual(h.dismissed, 1, "× takes the panel off the screen")
 
         var opened = 0
-        h.card.onOpenEditor = { opened += 1 }
+        h.card.onOpenSettings = { _ in opened += 1 }
         CueCardStore.setText("", h.defaults)
         h.card.show()
         XCTAssertFalse(view.empty.isHidden, "an empty card shows its empty state")
@@ -444,11 +444,11 @@ final class CueCardTests: XCTestCase {
     }
 
     /// The empty card's button opens the main window on the Settings section (where «Шпаргалка» lives).
-    /// Mutation: the onOpenEditor wiring, point it at another section -> RED.
+    /// Mutation: the onOpenSettings wiring, point it at another section or drop the anchor -> RED.
     func testTheEmptyCardOpensTheSettingsSection() throws {
         let app = try source("OxSayDictation/AppDelegate.swift")
-        XCTAssertTrue(app.contains("cueCard.onOpenEditor = { [weak self] in self?.mainWindow.show(MainRoute(section: .settings)) }"),
-                      "the empty card's button opens the window on Settings")
+        XCTAssertTrue(app.contains("cueCard.onOpenSettings = { [weak self] anchor in self?.mainWindow.show(MainRoute(section: .settings, settingsAnchor: anchor)) }"),
+                      "the card's Settings buttons open the window on Settings, at their anchor")
     }
 
     /// The card joins the overlays the hide-from-share copy promises: the footer names it in both languages.

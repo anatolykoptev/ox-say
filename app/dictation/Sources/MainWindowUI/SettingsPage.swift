@@ -124,7 +124,7 @@ struct SettingsPage: View {
             }
         } label: {
             Text(L10nKey.settingsNotesWriter.text)
-            Text(L10nKey.settingsNotesWriterFooter.text)
+            Text(s.wrappedValue.notesWriterFooter.text)
         }
     }
 
@@ -144,7 +144,7 @@ struct SettingsPage: View {
         } header: {
             Text(L10nKey.hintsTitle.text)
         } footer: {
-            Text(L10nKey.hintsFooterLocal.text)
+            Text(L10nKey.hintsFooterLocal.text).sectionFooterStyle()
         }
         .id(SettingsAnchor.hints)
     }
