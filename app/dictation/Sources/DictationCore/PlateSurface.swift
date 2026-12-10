@@ -24,55 +24,90 @@ public struct PlateSurface: Equatable {
         public var shrink: Bool
         /// The card row's × (hides the card): only while no meeting content is on the row.
         public var close: Bool
-        public init(toggle: Toggle, shrink: Bool, close: Bool) { self.toggle = toggle; self.shrink = shrink; self.close = close }
+        /// The mini plate's hide: nothing on screen while the recording runs.
+        public var hide: Bool
+        public init(toggle: Toggle, shrink: Bool, close: Bool, hide: Bool = false) {
+            self.toggle = toggle; self.shrink = shrink; self.close = close; self.hide = hide
+        }
     }
 
     public private(set) var row: RowKind?
     public private(set) var cardOpen = false
     public private(set) var mini = false
+    /// The user hid the mini plate: nothing is on screen while the recording runs. Any new row content, ⌃⌥K or the menu
+    /// brings the surface back.
+    public private(set) var concealed = false
 
     public init() {}
 
     /// A recording or its reminder is on the row: the surface must never be invisible (#517/#518).
     private var isRecording: Bool { row == .recording || row == .reminder }
 
+    /// The one rule for shrinking to mini: only a plain recording. The plate's and the card's controls and the action
+    /// guard all read this.
+    public var canShrink: Bool { row == .recording }
+
     public var presentation: Presentation {
+        if concealed { return .hidden }
         if cardOpen { return .card }
         guard let row else { return .hidden }
-        return row == .recording && mini ? .mini : .plate
+        return canShrink && mini ? .mini : .plate
     }
 
     public var controls: Controls {
         switch presentation {
-        case .hidden, .mini:
+        case .hidden:
             return Controls(toggle: .none, shrink: false, close: false)
+        case .mini:
+            return Controls(toggle: .none, shrink: false, close: false, hide: true)
         case .plate:
-            return Controls(toggle: isRecording ? .expand : .none, shrink: row == .recording, close: false)
+            return Controls(toggle: isRecording ? .expand : .none, shrink: canShrink, close: false, hide: canShrink)
         case .card:
-            return Controls(toggle: isRecording ? .fold : .none, shrink: row == .recording, close: row == nil)
+            return Controls(toggle: isRecording ? .fold : .none, shrink: canShrink, close: row == nil)
         }
     }
 
     /// The row's content changed. A recording starts as the plate (mini resets); the card's openness survives every row
     /// change, so a card opened before a call becomes the unfolded recording and a card open at the call's end stays.
     public mutating func setRow(_ new: RowKind?) {
-        if !(new == .recording && row == .recording) { mini = false }
+        if !(new == .recording && row == .recording) {
+            mini = false
+            concealed = false
+        }
         row = new
     }
 
     /// The plate's own fold. Only a plain recording shrinks; a prompt, a question, an error or the reminder is shown whole.
     /// Shrinking from the unfolded card goes straight to mini: the card closes in the same step.
     public mutating func setMini(_ on: Bool) {
-        guard row == .recording else { return }
+        guard canShrink else { return }
         mini = on
         if on { cardOpen = false }
     }
 
     /// ⌃⌥K and the status-menu row. Folds and unfolds; with no recording it also opens and hides.
-    public mutating func toggle() { cardOpen.toggle() }
+    public mutating func toggle() {
+        if concealed {
+            // Back from hidden: the plate, never the card and never mini.
+            concealed = false
+            mini = false
+            return
+        }
+        cardOpen.toggle()
+    }
 
     /// Settings' «Показать шпаргалку»: unfolds during a recording, opens the card otherwise.
-    public mutating func show() { cardOpen = true }
+    public mutating func show() {
+        concealed = false
+        cardOpen = true
+    }
+
+    /// The mini plate's hide (owner 12-09): only a plain recording, and the recording keeps running.
+    public mutating func conceal() {
+        guard canShrink else { return }
+        cardOpen = false
+        concealed = true
+    }
 
     /// The card's ×. During a recording there is no × and this only folds to the plate (D8).
     public mutating func hide() { cardOpen = false }
@@ -97,9 +132,15 @@ public enum SurfaceGeometry {
     /// expansion, so it is a floor. The caller passes nil for a fresh expansion and after an explicit resize (the
     /// baseline reset); then the stored size is the base.
     static func expandedWidth(stored: CGFloat?, rowWidth: CGFloat, currentWidth: CGFloat? = nil, visible: NSRect) -> CGFloat {
-        let cap = min(CueCardPlacement.maxWidth, visible.width)
         let base = max(stored ?? CueCardPlacement.defaultSize.width, CueCardPlacement.minSize.width)
-        return min(max(base, rowWidth, currentWidth ?? 0), cap)
+        return min(max(base, widthFloor(rowWidth: rowWidth, visible: visible), currentWidth ?? 0),
+                   min(CueCardPlacement.maxWidth, visible.width))
+    }
+
+    /// The narrowest an open card may be: the card's own minimum or the row, whichever is wider, held to the display.
+    /// The expansion and the live resize limit both read this one value.
+    static func widthFloor(rowWidth: CGFloat, visible: NSRect) -> CGFloat {
+        min(max(CueCardPlacement.minSize.width, rowWidth), min(CueCardPlacement.maxWidth, visible.width))
     }
 
     static func expandedHeight(stored: CGFloat?, visible: NSRect) -> CGFloat {

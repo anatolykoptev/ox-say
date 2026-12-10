@@ -351,7 +351,7 @@ final class LiveHintsTests: XCTestCase {
         let defaults = UserDefaults(suiteName: "live-hints-\(UUID().uuidString)")!
         let hints = LiveHints(defaults: defaults, source: source, put: { try await d.put($0, $1, $2, $3) }, delete: { try await d.delete($0) },
                               notes: { box.notes }, language: { "" }, recordingID: { box.id }, pause: { await notesPause.sleep($0) })
-        if on { hints.setOn(true) }
+        hints.setOn(on)
         return Rig(d: d, ticker: ticker, source: source, hints: hints, notesPause: notesPause, recording: box)
     }
 
@@ -414,6 +414,25 @@ final class LiveHintsTests: XCTestCase {
         XCTAssertEqual(r.source.polling, [], "notes mode + no hints: nothing is read")
         XCTAssertEqual(r.d.reads.count, 1)
         stop(r)
+    }
+
+    /// Owner 12-10: hints are ON until the user turns them off (the local model only; nothing leaves the Mac). An
+    /// explicit off survives a restart; the Settings model starts from the same default.
+    /// Mutation: `LiveHints.preference`, default `?? true` -> `?? false` -> RED.
+    func testHintsAreOnByDefaultAndAnExplicitOffSticks() {
+        let defaults = UserDefaults(suiteName: "live-hints-default-\(UUID().uuidString)")!
+        let source = makeSource(Daemon(), Ticker())
+        func make() -> LiveHints {
+            LiveHints(defaults: defaults, source: source, put: { _, _, _, _ in "" }, delete: { _ in },
+                      notes: { "" }, language: { "" }, recordingID: { nil })
+        }
+        let fresh = make()
+        XCTAssertTrue(fresh.isOn, "no stored value: on")
+        XCTAssertTrue(fresh.enabled, "the observable value starts from the same default")
+        fresh.setOn(false)
+        let later = make()
+        XCTAssertFalse(later.isOn, "an explicit off sticks")
+        XCTAssertFalse(later.enabled)
     }
 
     func testTurningHintsOffEndsTheSession() async {

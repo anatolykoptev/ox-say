@@ -25,18 +25,18 @@ final class CueCardTests: XCTestCase {
     /// A controller whose show and hide are recorded, never drawn.
     @MainActor
     private final class Harness {
-        var presented = 0
-        var dismissed = 0
+        let spy = PlateCardRig.Spy()
         let defaults: UserDefaults
         private(set) var card: CueCard!
+        var presented: Int { spy.presented.count }
+        var dismissed: Int { spy.dismissed }
 
         /// The display every moved panel is filed under here.
-        static let display = "test-display"
+        static let display = PlateCardRig.key
 
         init(_ defaults: UserDefaults) {
             self.defaults = defaults
-            card = CueCard(defaults: defaults, present: { [unowned self] _ in self.presented += 1 },
-                           dismiss: { [unowned self] _ in self.dismissed += 1 }, displayKey: { _ in Harness.display })
+            card = PlateCardRig.card(defaults: defaults, spy: spy)
         }
     }
 
@@ -57,7 +57,7 @@ final class CueCardTests: XCTestCase {
     @MainActor
     func testTheCardIsBornUnderThePanelSpec() {
         withHideFromShare(true) { _ in
-            let panel = CueCardPanel()
+            let panel = CueCardPanel(row: PlateRow())
             XCTAssertEqual(panel.level, PlateWindowSpec.level, "the card must float where the plate does")
             XCTAssertTrue(panel.collectionBehavior.contains(.canJoinAllApplications),
                           "the card must reach another app's full-screen Space")
@@ -65,7 +65,7 @@ final class CueCardTests: XCTestCase {
             XCTAssertFalse(panel.hidesOnDeactivate, "the card stays up while the call app is frontmost")
         }
         withHideFromShare(false) { d in
-            let panel = CueCardPanel()
+            let panel = CueCardPanel(row: PlateRow())
             XCTAssertEqual(panel.level, PlateWindowSpec.level)
             XCTAssertTrue(panel.collectionBehavior.contains(.canJoinAllApplications))
             XCTAssertEqual(panel.sharingType, .readOnly, "hide-from-share off: the system default")
@@ -74,7 +74,7 @@ final class CueCardTests: XCTestCase {
             XCTAssertEqual(panel.sharingType, hidden, "a flip while the card exists changes it without a re-show")
         }
         withHideFromShare(nil) { _ in
-            let panel = CueCardPanel()
+            let panel = CueCardPanel(row: PlateRow())
             XCTAssertEqual(panel.sharingType, hidden, "no stored value: the default hides the card")
         }
     }
@@ -83,7 +83,7 @@ final class CueCardTests: XCTestCase {
     /// Mutation: CueCardPanel.init, remove `.nonactivatingPanel` from the style mask -> RED.
     @MainActor
     func testTheCardNeverTakesFocus() {
-        let panel = CueCardPanel()
+        let panel = CueCardPanel(row: PlateRow())
         XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel), "a key-capable card would steal the call app's focus")
         XCTAssertTrue(panel.styleMask.contains(.borderless), "no title bar that can never look active")
         XCTAssertTrue(panel.styleMask.contains(.resizable), "edge resize")
@@ -98,7 +98,7 @@ final class CueCardTests: XCTestCase {
     /// Mutation: CueCardPanel.init, `isOpaque = false` -> `isOpaque = true` -> RED.
     @MainActor
     func testTheCardIsSeeThrough() throws {
-        let panel = CueCardPanel()
+        let panel = CueCardPanel(row: PlateRow())
         XCTAssertFalse(panel.isOpaque, "an opaque window hides what is behind the card")
         XCTAssertEqual(panel.backgroundColor, .clear)
         XCTAssertEqual(panel.appearance?.name, .vibrantDark, "always dark, like the pill")
@@ -116,8 +116,8 @@ final class CueCardTests: XCTestCase {
 
     /// F4 — every header button and the empty state's button is an AppKit button wired to the controller, and the views
     /// under the pointer take the first click while the panel is not key.
-    /// Mutations: CueCardView.acceptsFirstMouse returns false -> RED; CueCard.makePanel, delete
-    /// `card.onClose = { [weak self] in self?.hide() }` -> RED.
+    /// Mutations: CueCardView.acceptsFirstMouse returns false -> RED; CueCard.init, delete
+    /// `plate.onClose = { [weak self] in self?.hide() }` -> RED.
     @MainActor
     func testEveryControlFiresOnTheFirstClick() throws {
         let h = Harness(suite())
@@ -128,7 +128,7 @@ final class CueCardTests: XCTestCase {
         XCTAssertTrue(view.acceptsFirstMouse(for: nil), "the card's content takes the first click")
         XCTAssertTrue(view.text.acceptsFirstMouse(for: nil), "the body takes the first click (a drag)")
         XCTAssertTrue(view.mouseDownCanMoveWindow && view.text.mouseDownCanMoveWindow, "body and margins drag the card")
-        for button in [view.smaller, view.larger, view.collapse, view.close, view.emptyButton] as [NSButton] {
+        for button in [view.smaller, view.larger, view.hintsToggle, view.openLive, view.emptyButton] as [NSButton] {
             XCTAssertNotNil(button.target, "\(button.toolTip ?? button.title): no target")
             XCTAssertEqual(button.action, #selector(PlateControls.Action.fire))
             XCTAssertFalse(button.mouseDownCanMoveWindow, "a drag from a button must not move the card")
@@ -140,11 +140,11 @@ final class CueCardTests: XCTestCase {
         XCTAssertEqual(CueCardStore.textStep(h.defaults), step + 1, "larger")
         fire(view.smaller)
         XCTAssertEqual(CueCardStore.textStep(h.defaults), step, "smaller")
-        fire(view.collapse)
-        XCTAssertTrue(h.card.isCollapsed, "fold")
-        fire(view.collapse)
-        XCTAssertFalse(h.card.isCollapsed, "unfold")
-        fire(view.close)
+        var opensLive = 0
+        h.card.plate.onOpenLive = { opensLive += 1 }
+        fire(view.openLive)
+        XCTAssertEqual(opensLive, 1, "the window button opens OxSay on the recording")
+        fire(try XCTUnwrap(h.card.plate.closeButton))
         XCTAssertFalse(h.card.isShown, "× hides the card")
         XCTAssertEqual(h.dismissed, 1, "× takes the panel off the screen")
 
@@ -170,7 +170,7 @@ final class CueCardTests: XCTestCase {
         XCTAssertFalse(h.card.isShown, "the second press hides it")
         h.card.toggle()
         XCTAssertTrue(h.card.isShown, "the third press shows it again")
-        fire(try XCTUnwrap(h.card.panel).card.close)
+        fire(try XCTUnwrap(h.card.plate.closeButton))
         XCTAssertFalse(h.card.isShown, "× hides it")
         h.card.toggle()
         XCTAssertTrue(h.card.isShown, "after ×, one press shows the card again")
@@ -178,9 +178,9 @@ final class CueCardTests: XCTestCase {
         XCTAssertEqual(h.dismissed, 2)
     }
 
-    /// Header buttons: 24 pt targets that do not overlap, each with a tooltip and an accessibility label; smaller and
+    /// Toolbar buttons: 24 pt targets that do not overlap, each with a tooltip and an accessibility label; smaller and
     /// larger go grey at the ends of the range.
-    /// Mutation: CueCardView.makeHeader, delete the 24 pt width constraint -> RED.
+    /// Mutation: CueCardView.makeToolbar, delete the 24 pt width constraint -> RED.
     @MainActor
     func testTheHeaderButtonsAreLargeEnoughAndNamed() throws {
         let h = Harness(suite())
@@ -188,11 +188,11 @@ final class CueCardTests: XCTestCase {
         h.card.show()
         let view = try XCTUnwrap(h.card.panel).card
         view.layoutSubtreeIfNeeded()
-        let buttons = [view.smaller, view.larger, view.collapse, view.close] as [NSButton]
-        let header = try XCTUnwrap(view.close.superview)
-        XCTAssertEqual(header.frame.width, view.bounds.width, "the header spans the card")
-        XCTAssertEqual(view.close.frame.maxX, header.bounds.width - 8, accuracy: 0.5, "× sits at the right edge")
-        XCTAssertLessThan(view.title.frame.maxX, view.smaller.frame.minX, "the title is left of the buttons")
+        let buttons = [view.hintsToggle, view.smaller, view.larger, view.openLive] as [NSButton]
+        let toolbar = try XCTUnwrap(view.openLive.superview)
+        XCTAssertEqual(toolbar.frame.width, view.bounds.width, "the toolbar spans the card")
+        XCTAssertEqual(view.openLive.frame.maxX, toolbar.bounds.width - 8, accuracy: 0.5, "the window button sits at the right edge")
+        XCTAssertLessThanOrEqual(toolbar.frame.maxY, view.rowView.frame.minY + 0.5, "the toolbar is under the row")
         for (i, b) in buttons.enumerated() {
             XCTAssertGreaterThanOrEqual(b.frame.width, 24, "\(b.toolTip ?? "")")
             XCTAssertGreaterThanOrEqual(b.frame.height, 24, "\(b.toolTip ?? "")")
@@ -207,33 +207,6 @@ final class CueCardTests: XCTestCase {
         h.card.refresh()
         XCTAssertFalse(view.larger.isEnabled, "no step over 20 pt")
         XCTAssertTrue(view.smaller.isEnabled)
-    }
-
-    /// Folding leaves the 28 pt header strip at the same top-left corner; unfolding restores the size and the body's
-    /// scroll position, and neither is remembered as the user's frame.
-    /// Mutation: CueCardPlacement.collapsed, keep `frame.minY` as the origin -> RED (the top edge moves).
-    @MainActor
-    func testFoldingKeepsTheTopLeftCornerAndUnfoldingRestores() throws {
-        let h = Harness(suite())
-        CueCardStore.setText(Array(repeating: "line", count: 200).joined(separator: "\n"), h.defaults)
-        h.card.show()
-        let panel = try XCTUnwrap(h.card.panel)
-        let before = panel.frame
-        panel.card.layoutSubtreeIfNeeded()
-        XCTAssertEqual(panel.card.text.frame.width, panel.card.scroll.contentSize.width, accuracy: 0.5,
-                       "the text is as wide as the body")
-        XCTAssertGreaterThan(panel.card.scroll.contentSize.width, 200)
-        XCTAssertGreaterThan(panel.card.text.frame.height, panel.card.scroll.contentSize.height, "200 lines overflow the body")
-        panel.card.scroll.contentView.scroll(to: NSPoint(x: 0, y: 100))
-        h.card.setCollapsed(true)
-        XCTAssertEqual(panel.frame.height, CueCardPlacement.headerHeight)
-        XCTAssertEqual(panel.frame.minX, before.minX)
-        XCTAssertEqual(panel.frame.maxY, before.maxY, "the top edge stays put")
-        XCTAssertTrue(panel.card.scroll.isHidden, "folded, only the header is left")
-        h.card.setCollapsed(false)
-        XCTAssertEqual(panel.frame, before)
-        XCTAssertEqual(panel.card.scroll.contentView.bounds.origin.y, 100, "the scroll position survives the fold")
-        XCTAssertTrue(CueCardFrames.load(h.defaults).isEmpty, "the card's own moves are not the user's frame")
     }
 
     /// Show on a card that is already up brings it to the front with the newest text, and moves nothing: not its place,
@@ -256,27 +229,6 @@ final class CueCardTests: XCTestCase {
         XCTAssertEqual(panel.frame, moved, "a second show does not re-place the card")
         XCTAssertEqual(panel.card.scroll.contentView.bounds.origin.y, 100, "nor scroll it to the top")
         XCTAssertTrue(panel.card.text.string.hasPrefix("new "), "it shows the newest text")
-    }
-
-    /// The user's drag or resize is remembered under the panel's display; a folded card is filed at its unfolded
-    /// size under the strip's top-left corner, so the next show opens the whole card where the strip was left.
-    /// Mutation: CueCard.makePanel, the didMove/didResize observer's `self?.rememberFrame()` -> `_ = self` -> RED.
-    @MainActor
-    func testTheUsersMoveAndResizeAreRememberedPerDisplay() throws {
-        let h = Harness(suite())
-        CueCardStore.setText("notes", h.defaults)
-        h.card.show()
-        let panel = try XCTUnwrap(h.card.panel)
-        let moved = NSRect(x: 120, y: 340, width: 420, height: 300)
-        panel.setFrame(moved, display: false)
-        XCTAssertEqual(CueCardFrames.frame(for: Harness.display, h.defaults), moved, "a drag or resize is remembered")
-
-        h.card.setCollapsed(true)
-        let strip = panel.frame.offsetBy(dx: 30, dy: -50)
-        panel.setFrame(strip, display: false)
-        XCTAssertEqual(CueCardFrames.frame(for: Harness.display, h.defaults),
-                       NSRect(x: strip.minX, y: strip.maxY - moved.height, width: moved.width, height: moved.height),
-                       "a folded card is filed at its unfolded size, under the strip's corner")
     }
 
     // MARK: the text
@@ -340,37 +292,14 @@ final class CueCardTests: XCTestCase {
 
     // MARK: the store
 
-    /// F7 — the notes, the text size and the frame per display round-trip: two displays keep their own frames.
-    /// Mutation: CueCardFrames.save, drop the `all[displayKey] = ...` write -> RED.
-    func testTextStepAndPerDisplayFrameRoundTrip() {
+    /// F7 — the notes and the text size round-trip.
+    /// Mutation: CueCardStore.setText, drop the `d.set` -> RED.
+    func testTextAndTextStepRoundTrip() {
         let d = suite()
-        let displayA = "display-uuid-a", displayB = "display-uuid-b"
-        let frameA = NSRect(x: 10, y: 20, width: 300, height: 200)
-        let frameB = NSRect(x: 400, y: 500, width: 560, height: 400)
         CueCardStore.setText("**facts**\n- 42", d)
         CueCardStore.setTextStep(3, d)
-        CueCardFrames.save(frameA, for: displayA, d)
-        CueCardFrames.save(frameB, for: displayB, d)
         XCTAssertEqual(CueCardStore.text(d), "**facts**\n- 42")
         XCTAssertEqual(CueCardStore.textStep(d), 3)
-        XCTAssertEqual(CueCardFrames.frame(for: displayA, d), frameA, "display A keeps its own frame")
-        XCTAssertEqual(CueCardFrames.frame(for: displayB, d), frameB, "display B keeps its own frame")
-        let moved = NSRect(x: 1, y: 2, width: 320, height: 220)
-        CueCardFrames.save(moved, for: displayA, d)
-        XCTAssertEqual(CueCardFrames.frame(for: displayA, d), moved, "a drag re-files the frame")
-        XCTAssertEqual(CueCardFrames.frame(for: displayB, d), frameB, "the other display is not disturbed")
-    }
-
-    /// A malformed entry is skipped on its own; the other displays' frames survive it and the next save.
-    /// Mutation: CueCardFrames.load, cast the whole dictionary to `[String: [Double]]` again -> RED.
-    func testOneBadFrameEntryDoesNotWipeTheOthers() {
-        let d = suite()
-        d.set(["good": [1.0, 2.0, 300.0, 200.0], "text": "x", "short": [1.0, 2.0]], forKey: CueCardFrames.key)
-        XCTAssertEqual(CueCardFrames.frame(for: "good", d), NSRect(x: 1, y: 2, width: 300, height: 200))
-        XCTAssertNil(CueCardFrames.frame(for: "short", d))
-        CueCardFrames.save(NSRect(x: 5, y: 6, width: 320, height: 220), for: "other", d)
-        XCTAssertEqual(CueCardFrames.frame(for: "good", d), NSRect(x: 1, y: 2, width: 300, height: 200),
-                       "saving another display's frame keeps this one")
     }
 
     /// The text step defaults to 15 pt and stays inside 13–20 pt.
@@ -430,33 +359,10 @@ final class CueCardTests: XCTestCase {
         XCTAssertEqual(CueCardStore.consentAppended(to: "notes\n", line: "L"), "notes\nL")
     }
 
-    /// A remembered frame is taken back while it still overlaps the screen; with none, or one dragged nearly off the
-    /// screen, the card opens top-centre, 56 pt under the top of the usable area, at 380×260.
-    /// Mutation: CueCardPlacement.frame, return `saved` unconditionally -> RED.
-    func testTheDefaultPlaceIsTopCentreAndARememberedFrameWins() {
-        let visible = NSRect(x: 0, y: 0, width: 1280, height: 800)
-        let saved = NSRect(x: 100, y: 100, width: 460, height: 320)
-        XCTAssertEqual(CueCardPlacement.frame(saved: saved, on: visible), saved)
-        let offscreen = NSRect(x: 5000, y: 100, width: 460, height: 320)
-        XCTAssertNotEqual(CueCardPlacement.frame(saved: offscreen, on: visible), offscreen,
-                          "a frame off the display falls back to the default")
-        let first = CueCardPlacement.frame(saved: nil, on: visible)
-        XCTAssertEqual(first.midX, visible.midX, "no saved frame: centred horizontally")
-        XCTAssertEqual(first.maxY, visible.maxY - CueCardPlacement.topGap, "under the plate's row")
-        XCTAssertEqual(first.size, NSSize(width: 380, height: 260))
-        XCTAssertEqual(CueCardPlacement.maxSize(on: visible), NSSize(width: 560, height: 560))
-    }
-
-    /// A remembered frame bigger than this display allows (saved on a taller display) comes back inside the limits,
-    /// at its top-left corner; one smaller than the minimum is grown to it.
-    /// Mutation: CueCardPlacement.frame, return `saved` instead of `clamped` -> RED.
-    func testARememberedFrameIsClampedToTheDisplay() {
-        let visible = NSRect(x: 0, y: 0, width: 1000, height: 500)
-        let tall = NSRect(x: 100, y: 50, width: 700, height: 450)
-        XCTAssertEqual(CueCardPlacement.frame(saved: tall, on: visible), NSRect(x: 100, y: 150, width: 560, height: 350),
-                       "at most 560 wide and 70 % of the usable height, top-left kept")
-        let tiny = NSRect(x: 200, y: 300, width: 100, height: 50)
-        XCTAssertEqual(CueCardPlacement.frame(saved: tiny, on: visible), NSRect(x: 200, y: 230, width: 280, height: 120))
+    /// The card's size limits on a display: at most 560 wide and 70 % of the usable height.
+    /// Mutation: CueCardPlacement.maxSize, drop the 0.7 share -> RED.
+    func testTheCardSizeLimitsFollowTheDisplay() {
+        XCTAssertEqual(CueCardPlacement.maxSize(on: NSRect(x: 0, y: 0, width: 1280, height: 800)), NSSize(width: 560, height: 560))
     }
 
     // MARK: the app's side
@@ -473,22 +379,11 @@ final class CueCardTests: XCTestCase {
     /// One code path from macOS 14.2 to 26: no availability branch in the card's files.
     /// Mutation: add an `if #available(macOS 26, *)` branch to CueCardPanel.swift -> RED.
     func testTheCardHasOneCodePath() throws {
-        for file in ["DictationCore/CueCard.swift", "DictationCore/CueCardPanel.swift", "DictationCore/PlateControls.swift"] {
+        for file in ["DictationCore/CueCard.swift", "DictationCore/CueCardPanel.swift", "DictationCore/PlateControls.swift", "DictationCore/PlateRow.swift"] {
             let text = try source(file)
             XCTAssertFalse(text.contains("#available"), "\(file): one code path for every supported macOS")
             XCTAssertFalse(text.contains("glassEffect"), "\(file): the plate's material, not a newer one")
         }
-    }
-
-    /// The plate and the card make their buttons with the one shared helper, not two copies.
-    /// Mutation: give MeetingBadge its own `private func iconButton` again -> RED.
-    func testThePlateAndTheCardShareTheButtonHelper() throws {
-        let badge = try source("OxSayDictation/MeetingBadge.swift"), card = try source("DictationCore/CueCardPanel.swift")
-        XCTAssertFalse(badge.contains("func iconButton("), "the plate must not keep its own copy")
-        XCTAssertFalse(badge.contains("func button("), "the plate must not keep its own copy")
-        XCTAssertTrue(badge.contains("PlateControls.iconButton("))
-        XCTAssertTrue(card.contains("PlateControls.iconButton("))
-        XCTAssertTrue(card.contains("PlateControls.button("))
     }
 
     /// The ⌃⌥K press and the status-menu row both land on `cueCard.toggle()` — the one controller method the toggle test

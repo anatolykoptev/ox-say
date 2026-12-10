@@ -73,14 +73,16 @@ final class CueCardCaptionsTests: XCTestCase {
     @MainActor private final class Harness {
         let defaults: UserDefaults
         var recordingID: String?
-        var presented = 0
+        let spy: PlateCardRig.Spy
+        var presented: Int { spy.presented.count }
         private(set) var card: CueCard!
 
         init(_ defaults: UserDefaults, source: LiveCaptionsSource, recordingID: String?) {
             self.defaults = defaults
             self.recordingID = recordingID
-            card = CueCard(defaults: defaults, present: { [unowned self] _ in self.presented += 1 }, dismiss: { _ in },
-                           displayKey: { _ in "test-display" }, captions: source, recordingID: { [unowned self] in self.recordingID })
+            let spy = PlateCardRig.Spy()
+            self.spy = spy
+            card = PlateCardRig.card(defaults: defaults, spy: spy, captions: source, recordingID: { [unowned self] in self.recordingID })
         }
 
         var bodyText: String { card.panel?.card.text.string ?? "" }
@@ -231,7 +233,7 @@ final class CueCardCaptionsTests: XCTestCase {
         let target = try XCTUnwrap(view.modeControl.target as? NSObject)
         target.perform(try XCTUnwrap(view.modeControl.action), with: view.modeControl)
         XCTAssertEqual(CueCardStore.mode(defaults), .transcript)
-        XCTAssertEqual(view.title.stringValue, L10nKey.cueCardModeTranscript.text, "the title names the mode shown")
+        XCTAssertEqual(h.card.plate.cardTitle, L10nKey.cueCardModeTranscript.text, "the row's title names the mode shown")
         XCTAssertFalse(view.quiet.isHidden, "nothing is recording: one quiet line")
     }
 

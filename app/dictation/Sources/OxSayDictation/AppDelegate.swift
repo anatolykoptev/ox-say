@@ -168,9 +168,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The cue card («Шпаргалка»): panel, store and toggle live in DictationCore; the
     /// app side holds the menu row, the global key and the empty card's way into the window.
     private lazy var cueCard = CueCard(captions: liveCaptions, recordingID: { [unowned self] in self.meetings?.recordingID },
-                                       hints: liveHints)
+                                       hints: liveHints, probe: { panel in
+        let state = PlateProbe.state(panel)
+        return (state.onscreen, state.alpha, PlateProbe.expectsOnscreen(panel))
+    })
     /// The live hints: one preference and one session with the daemon, shared by the card (and later the notch panel) and
-    /// the Settings switch. Off until the user turns it on; the call's text goes to the notes model only then.
+    /// the Settings switch. On until the user turns it off (owner 12-10); the call's text goes to the notes model on this Mac only.
     private lazy var liveHints = LiveHints(
         defaults: .standard, source: liveCaptions,
         put: { [unowned self] id, notes, language, demand in
@@ -897,7 +900,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             },
             daemonStatus: { [unowned self] in self.serviceStatus },
             updateInstalling: { [unowned self] in self.updateInstalling },
-            openRoute: { [unowned self] route in self.mainWindow.show(route) }))
+            openRoute: { [unowned self] route in self.mainWindow.show(route) },
+            plate: cueCard.plate))
     }
 
     /// The meetings switch changed in the main window: the feature, its menu item and the icon follow at once.

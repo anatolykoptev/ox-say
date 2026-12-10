@@ -1,13 +1,15 @@
 import AppKit
 
-/// The window configuration of every always-on-top panel the app draws over the user's work: the meeting plate (the
-/// recording clock, the record prompt, its questions and errors) and the dictation pill.
+/// The window configuration of every always-on-top panel the app draws over the user's work: the one surface of the
+/// recording plate and the cue card (the recording clock, the record prompt, its questions and errors, the notes) and
+/// the dictation pill.
 ///
 /// Over ANOTHER app's full-screen Space a panel needs a non-activating panel, level `.screenSaver` (`.statusBar` and
 /// `.floating` sit below full-screen content) and `.canJoinAllApplications` (`.canJoinAllSpaces` alone spans the app's
 /// own Spaces): Apple DTS, Developer Forums thread 826308; Granola uses `screen-saver` for its recording notices. Apple
-/// DTS also asks for an `.accessory` policy, but shipping apps (Granola, Anarlog) draw the same panels from a
-/// `.regular` app, so the policy is NOT changed here: it is logged beside every miss, and a live run decides. Applied
+/// DTS also asks for an `.accessory` policy, which is what this menu-bar app has while no window is open (it is
+/// `.regular` only while the main window is up), so the policy is NOT changed here: it is logged beside every miss,
+/// and a live run decides. Applied
 /// at construction and again at every show, so nothing that changed the window since leaves it behind.
 ///
 /// «Hide OxSay overlays from screen sharing and recordings» is applied here too, so every panel that goes through

@@ -98,6 +98,80 @@ final class PlateSurfaceTests: XCTestCase {
         XCTAssertFalse(none.mini)
     }
 
+    /// One predicate decides shrinking: the plate's control, the card's control and the action guard agree with it for
+    /// every row kind.
+    /// Mutation: `canShrink` returns true for every row -> RED; any of the three stops reading it -> RED.
+    func testOneRuleDecidesShrinkEverywhere() {
+        let kinds: [PlateSurface.RowKind?] = [.recording, .reminder, .question, .failed, nil]
+        for row in kinds {
+            let expected = surface(row).canShrink
+            XCTAssertEqual(expected, row == .recording, "\(String(describing: row))")
+            XCTAssertEqual(surface(row).presentation == .plate ? surface(row).controls.shrink : expected, expected)
+            XCTAssertEqual(surface(row, card: true).controls.shrink, expected, "card \(String(describing: row))")
+            var s = surface(row, card: row == nil)
+            s.setMini(true)
+            XCTAssertEqual(s.mini, expected, "action \(String(describing: row))")
+        }
+    }
+
+    /// Owner 12-09: the mini plate can be hidden completely while the recording runs; ⌃⌥K (toggle) brings back the
+    /// plate, `show` the card.
+    /// Mutation: `toggle`, drop the `concealed = false` -> RED; `presentation`, ignore `concealed` -> RED.
+    func testAMiniPlateCanBeHiddenAndToggleRestoresThePlate() {
+        var s = surface(.recording, mini: true)
+        XCTAssertTrue(s.controls.hide, "the mini plate offers the hide")
+        XCTAssertTrue(surface(.recording).controls.hide, "the plain recording plate offers the hide too")
+        XCTAssertFalse(surface(.reminder).controls.hide)
+        XCTAssertFalse(surface(.question).controls.hide)
+        s.conceal()
+        XCTAssertEqual(s.presentation, .hidden)
+        XCTAssertEqual(s.controls, .init(toggle: .none, shrink: false, close: false))
+        s.toggle()
+        XCTAssertEqual(s.presentation, .plate, "toggle restores the plate, not the card")
+        var c = surface(.recording, mini: true)
+        c.conceal()
+        c.show()
+        XCTAssertEqual(c.presentation, .card)
+    }
+
+    /// A question, an error or the reminder shows its row again; so does a new recording.
+    /// Mutation: `setRow`, keep `concealed` across a new row kind -> RED.
+    func testAQuestionWhileHiddenShowsItsRow() {
+        for row in [PlateSurface.RowKind.question, .failed, .reminder] {
+            var s = surface(.recording, mini: true)
+            s.conceal()
+            s.setRow(row)
+            XCTAssertEqual(s.presentation, .plate, "\(row)")
+        }
+        var s = surface(.recording, mini: true)
+        s.conceal()
+        s.setRow(nil)
+        s.setRow(.recording)
+        XCTAssertEqual(s.presentation, .plate, "a new recording starts as the plate")
+        var stays = surface(.recording, mini: true)
+        stays.conceal()
+        stays.setRow(.recording)
+        XCTAssertEqual(stays.presentation, .hidden, "the same recording's updates do not bring it back")
+    }
+
+    /// Only a plain recording can be hidden; the recording ending clears it.
+    /// Mutation: `conceal`, drop the `canShrink` guard -> RED.
+    func testOnlyAPlainRecordingConceals() {
+        for row in [PlateSurface.RowKind.reminder, .question, .failed] {
+            var s = surface(row)
+            s.conceal()
+            XCTAssertNotEqual(s.presentation, .hidden, "\(row)")
+        }
+        var none = surface(nil, card: true)
+        none.conceal()
+        XCTAssertEqual(none.presentation, .card)
+        var s = surface(.recording, mini: true)
+        s.conceal()
+        s.setRow(nil)
+        s.setRow(.question)
+        XCTAssertEqual(s.presentation, .plate)
+    }
+
     /// The card's recording row keeps its shrink; pressing it goes straight to mini (card closed, mini set).
     /// Mutation: `setMini`, drop `cardOpen = false` -> RED; `controls`, `.card` shrink false -> RED.
     func testShrinkInTheCardGoesStraightToMini() {
@@ -126,12 +200,23 @@ final class PlateSurfaceTests: XCTestCase {
         XCTAssertFalse(open.controls.close, "no × while recording (D8)")
     }
 
+    /// The row renders as mini exactly when the one shrink rule allows it (Codex #807: presentation read its own copy).
+    /// Mutation: `PlateSurface.canShrink` widened to `row != nil` -> a mini question renders as `.mini` -> RED.
+    func testOnlyARowThatCanShrinkRendersAsMini() {
+        for row in [PlateSurface.RowKind.reminder, .question, .failed] {
+            var s = surface(row)
+            s.setMini(true)
+            XCTAssertEqual(s.presentation, .plate, "\(row)")
+        }
+        XCTAssertEqual(surface(.recording, mini: true).presentation, .mini)
+    }
+
     /// Controls per presentation (§2, §3, D7).
     /// Mutation: `controls`, swap `.expand` and `.fold` -> RED.
     func testControlsPerPresentation() {
-        XCTAssertEqual(surface(.recording).controls, .init(toggle: .expand, shrink: true, close: false))
+        XCTAssertEqual(surface(.recording).controls, .init(toggle: .expand, shrink: true, close: false, hide: true))
         XCTAssertEqual(surface(.recording, card: true).controls, .init(toggle: .fold, shrink: true, close: false))
-        XCTAssertEqual(surface(.recording, mini: true).controls, .init(toggle: .none, shrink: false, close: false))
+        XCTAssertEqual(surface(.recording, mini: true).controls, .init(toggle: .none, shrink: false, close: false, hide: true))
         XCTAssertEqual(surface(.reminder).controls, .init(toggle: .expand, shrink: false, close: false))
         XCTAssertEqual(surface(nil, card: true).controls, .init(toggle: .none, shrink: false, close: true))
         XCTAssertEqual(surface(nil).controls, .init(toggle: .none, shrink: false, close: false))

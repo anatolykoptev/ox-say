@@ -23,38 +23,23 @@ final class MeetingPlateWiringTests: XCTestCase {
     }
 
     private func controller() throws -> String { try source("OxSayDictation/MeetingController.swift") }
-    private func badge() throws -> String { try source("OxSayDictation/MeetingBadge.swift") }
     private func overlay() throws -> String { try source("OxSayDictation/Overlay.swift") }
 
     // MARK: #517 windows
 
-    /// Mutation: MeetingBadge.init, replace `PlateWindowSpec.apply(to: panel)` with `panel.level = .statusBar` -> RED.
-    func testBothPanelsTakeTheirWindowConfigurationFromTheOneSpec() throws {
-        let b = try badge()
-        XCTAssertTrue(b.contains("PlateWindowSpec.apply(to: panel)"))
-        XCTAssertFalse(b.contains("panel.level ="), "no second, hand-written level")
-        XCTAssertFalse(b.contains("collectionBehavior"), "no second, hand-written behaviour")
+    /// The pill takes its window configuration from the one spec (the surface's half is behavioural: `PlateCardTests`).
+    /// Mutation: Overlay.init, replace `PlateWindowSpec.apply(to: panel, extra: .ignoresCycle)` with `panel.level = .statusBar` -> RED.
+    func testTheDictationPillTakesItsWindowConfigurationFromTheOneSpec() throws {
         let o = try overlay()
         XCTAssertTrue(o.contains("PlateWindowSpec.apply(to: panel, extra: .ignoresCycle)"))
         XCTAssertFalse(o.contains("panel.level ="))
         XCTAssertFalse(o.contains("collectionBehavior"))
     }
 
-    /// The plate is checked while it is up, not only when it appears: the user changes Space after it was shown. A
-    /// miss configures the panel again and orders it front; the process type is NOT flipped (Granola and Anarlog draw
-    /// the same panels from a `.regular` app); the policy is in the log line so a live run can say whether it matters.
-    /// Mutation: MeetingBadge.verifyOnScreen, delete `PlateWindowSpec.apply(to: panel)` after `case .reorder:` -> RED.
-    func testTheBadgeChecksItselfAgainstTheWindowServerAndReconfigures() throws {
-        let b = try badge()
-        let verify = try XCTUnwrap(body(b, of: "func verifyOnScreen() {"))
-        XCTAssertTrue(verify.contains("watch.observe(onscreen: state.onscreen && state.alpha >= 1, expected: PlateProbe.expectsOnscreen(panel))"))
-        XCTAssertTrue(verify.contains("case .reorder:\n                PlateWindowSpec.apply(to: panel)\n                panel.orderFrontRegardless()"),
-                      "level and behaviour are asserted again before the plate is ordered front")
-        XCTAssertTrue(verify.contains("case .tell: onNotVisible?()"))
-        XCTAssertTrue(verify.contains("badgeLog.fault("), "a plate that cannot be seen is a fault in the log")
-        XCTAssertTrue(verify.contains("policy=\\(policy)"), "the activation policy is in the miss line")
-        let layout = try XCTUnwrap(body(b, of: "private func layout(_ views: [NSView], keepingPlace: Bool = false, capLabel: Bool = false) {"))
-        XCTAssertTrue(layout.contains("PlateWindowSpec.apply(to: panel)\n        panel.orderFrontRegardless()"), "asserted again at every show")
+    /// The owner of the plate tells the user another way when the plate cannot be seen, and drives the check every poll
+    /// (the check itself is behavioural: `PlateCardTests`).
+    /// Mutation: MeetingController.refreshBadge, delete `badge.verifyOnScreen()` -> RED.
+    func testTheControllerTellsTheUserWhenThePlateCannotBeSeen() throws {
         let c = try controller()
         XCTAssertTrue(c.contains("badge.onNotVisible = { [weak self] in self?.plateNotVisible() }"))
         let tell = try XCTUnwrap(body(c, of: "private func plateNotVisible() {"))
@@ -74,9 +59,9 @@ final class MeetingPlateWiringTests: XCTestCase {
     }
 
     /// The process type is not flipped by this change: only a live full-screen run can show that it matters.
-    /// Mutation: add `NSApp.setActivationPolicy(.accessory)` to MeetingBadge or Overlay -> RED.
+    /// Mutation: add `NSApp.setActivationPolicy(.accessory)` to PlateRow, CueCard or Overlay -> RED.
     func testTheActivationPolicyIsNotTouchedByThePlates() throws {
-        for file in ["OxSayDictation/MeetingBadge.swift", "OxSayDictation/Overlay.swift", "OxSayDictation/PlateProbe.swift"] {
+        for file in ["DictationCore/PlateRow.swift", "DictationCore/CueCard.swift", "OxSayDictation/Overlay.swift", "OxSayDictation/PlateProbe.swift"] {
             let text = try source(file)
             XCTAssertFalse(text.contains("setActivationPolicy"), file)
         }
@@ -202,11 +187,6 @@ final class MeetingPlateWiringTests: XCTestCase {
         XCTAssertTrue(received.contains("info[Self.reminderKey] != nil"))
         XCTAssertTrue(received.contains("self?.reminderOpened.fire()"), "through the latch, not a bare closure")
         XCTAssertTrue(n.contains("let reminderOpened = LatchedSignal()"))
-        let showReminder = try XCTUnwrap(body(try badge(), of: "func showReminder(_ text: String, onOK: @escaping () -> Void) -> Bool {"))
-        XCTAssertTrue(showReminder.contains("guard case .recording? = mode"), "false when nothing is recording")
-        XCTAssertFalse(showReminder.contains("runModal"))
-        let b = try badge()
-        XCTAssertTrue(b.contains("reminderOK = nil\n        restoreSingleLineLabel()"), "a plate taken down unanswered drops the acknowledgement")
     }
 
     /// Mutation: MeetingController.recordFromPrompt, delete `case .nothing: trace(.checkSuperseded)` -> RED.
@@ -238,25 +218,4 @@ final class MeetingPlateWiringTests: XCTestCase {
     }
 
     // MARK: #520 drag + collapse
-
-    func testThePlateIsMovableAndRemembersWhereItWasLeft() throws {
-        let b = try badge()
-        XCTAssertTrue(b.contains("panel.isMovableByWindowBackground = true"))
-        XCTAssertTrue(b.contains("NSWindow.didMoveNotification"))
-        XCTAssertTrue(b.contains("BadgePositions.save(key:"))
-        XCTAssertTrue(b.contains("BadgePositions.save(key: PlateDisplay.key(screen)"), "keyed by the display's UUID, not its numeric id")
-        let display = try source("DictationCore/PlateControls.swift")
-        XCTAssertTrue(display.contains("CGDisplayCreateUUIDFromDisplayID"), "the shared display key is the UUID")
-        XCTAssertTrue(b.contains("BadgePositions.load("))
-        XCTAssertTrue(b.contains("saved: BadgePositions.load(defaults)"))
-    }
-
-    /// Mutation: MeetingBadge.showRecording, delete the collapse button -> RED.
-    func testTheRecordingPlateCollapsesToAPillThatStaysOnScreen() throws {
-        let b = try badge()
-        XCTAssertTrue(b.contains("L10nKey.badgeCollapse.text"))
-        XCTAssertTrue(b.contains("PlateCollapse.presentation(isRecording:"))
-        let toggle = try XCTUnwrap(body(b, of: "func setCollapsed(_ collapsed: Bool) {"))
-        XCTAssertFalse(toggle.contains("orderOut"), "collapsing never takes the panel off the screen")
-    }
 }
