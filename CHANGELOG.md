@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.48](https://github.com/anatolykoptev/ox-say/compare/v0.1.47...v0.1.48) (2026-12-10)
+
+
+### Added
+
+* **hints:** app feed for live hints ([#795](https://github.com/anatolykoptev/ox-say/issues/795)) ([eaa279f](https://github.com/anatolykoptev/ox-say/commit/eaa279ff73e15f8c74c51811cc153fa3e0af8aa5))
+* **meetings:** live hints worker, session manager and routes (daemon) ([#801](https://github.com/anatolykoptev/ox-say/issues/801)) ([fd12290](https://github.com/anatolykoptev/ox-say/commit/fd1229095241db783358757f9b875c9cbd21b116))
+* **meetings:** live-hint core and streaming chat ([#796](https://github.com/anatolykoptev/ox-say/issues/796)) ([0649ade](https://github.com/anatolykoptev/ox-say/commit/0649adeda3398d8d307d1b483127a306f036f153))
+* **meetings:** name the far side from the call window roster (daemon) ([#793](https://github.com/anatolykoptev/ox-say/issues/793)) ([71275ee](https://github.com/anatolykoptev/ox-say/commit/71275ee5434923a634645f5bf5f321739dc33a48))
+* **meetings:** pin the audio player above the tabs ([#790](https://github.com/anatolykoptev/ox-say/issues/790)) ([fa974c3](https://github.com/anatolykoptev/ox-say/commit/fa974c395fcd30c5cb0093b169f1e14c324830ac))
+
 ## [0.1.47](https://github.com/anatolykoptev/ox-say/compare/v0.1.46...v0.1.47) (2026-12-09)
 
 
