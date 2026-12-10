@@ -92,27 +92,29 @@ func TestHintReplyCannotCommitBetweenTheCloseAndTheStatusWrite(t *testing.T) {
 }
 
 // Boundary 2: after admit and before the request leaves. Every closer revokes the admitted request by cancelling it,
-// so the fake server sees no request. Mutations: meetings_hints_gate.go closeLocked, drop revokeLocked -> RED for every
-// closer (the server is hit once); runner.go Finish without BeforeRecordingEnd -> RED for "recording end";
-// hintManager.del without gate.close/finish -> RED for "DELETE"; put without closing the replaced gate -> RED for
-// "replacing PUT".
+// so the fake server sees no request. The asynchronous closers (DELETE, replacing PUT, daemon stop) are held after
+// they closed and unpublished the session and before finish() runs, so only the pre-publication close can have
+// revoked the request when it leaves. Mutations: meetings_hints_gate.go closeLocked, drop revokeLocked -> RED for
+// every closer (the server is hit once); runner.go Finish without BeforeRecordingEnd -> RED for "recording end";
+// del / put / stopAll without their pre-publication gate.close -> RED for "DELETE" / "replacing PUT" / "daemon stop".
 func TestHintCloserAfterAdmitRevokesTheRequestBeforeItLeaves(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
+		async bool
 		close func(*testing.T, *hintDaemonRig)
 	}{
-		{"recording end", func(t *testing.T, r *hintDaemonRig) {
+		{"recording end", false, func(t *testing.T, r *hintDaemonRig) {
 			if _, err := r.d.Meet.Finish(r.id, r.clock.Now()); err != nil {
 				t.Error(err)
 			}
 		}},
-		{"DELETE", func(t *testing.T, r *hintDaemonRig) { r.d.hints.del(r.id) }},
-		{"replacing PUT", func(t *testing.T, r *hintDaemonRig) {
+		{"DELETE", true, func(t *testing.T, r *hintDaemonRig) { r.d.hints.del(r.id) }},
+		{"replacing PUT", true, func(t *testing.T, r *hintDaemonRig) {
 			if _, code := putHintSession(t, r.mux, r.id, gateTestNotes); code != http.StatusOK {
 				t.Errorf("PUT = %d", code)
 			}
 		}},
-		{"daemon stop", func(t *testing.T, r *hintDaemonRig) { go r.d.hints.stopAll() }},
+		{"daemon stop", true, func(t *testing.T, r *hintDaemonRig) { r.d.hints.stopAll() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newHintDaemonRig(t, gateTestReply, false)
@@ -120,22 +122,44 @@ func TestHintCloserAfterAdmitRevokesTheRequestBeforeItLeaves(t *testing.T) {
 				t.Fatalf("PUT = %d", code)
 			}
 			sess := hintSessionOf(t, r.d, r.id)
+			unpublished, proceed := make(chan struct{}), make(chan struct{})
+			var unpublishOnce, proceedOnce sync.Once
+			release := func() { proceedOnce.Do(func() { close(proceed) }) }
+			t.Cleanup(release)
+			r.d.hints.afterUnpublish = func() {
+				unpublishOnce.Do(func() { close(unpublished) })
+				select {
+				case <-proceed:
+				case <-time.After(10 * time.Second):
+				}
+			}
 			var fired atomic.Bool
 			r.d.hints.afterAdmit = func() {
-				if fired.CompareAndSwap(false, true) {
+				if !fired.CompareAndSwap(false, true) {
+					return
+				}
+				if !tc.async {
 					tc.close(t, r)
+					return
+				}
+				go tc.close(t, r)
+				select {
+				case <-unpublished: // the session is closed and unpublished; finish() has not run
+				case <-time.After(5 * time.Second):
+					t.Error("the closer never unpublished the session")
 				}
 			}
 			r.captionAndFire(t, gateTestCaption)
 			waitUntil(t, 5*time.Second, "the closer to run after admit", fired.Load)
 			waitUntil(t, 5*time.Second, "the call to end", func() bool {
 				select {
-				case <-sess.stopped: // the closer ended the worker: its call is over
+				case <-sess.stopped:
 					return true
 				default:
 					return sess.worker.State().Status != "thinking"
 				}
 			})
+			release()
 			if got := r.model.requestCount(); got != 0 {
 				t.Fatalf("a request admitted and then revoked still reached the model %d times", got)
 			}
@@ -143,6 +167,120 @@ func TestHintCloserAfterAdmitRevokesTheRequestBeforeItLeaves(t *testing.T) {
 				t.Fatalf("a revoked call left %d hints in the ring", len(items))
 			}
 		})
+	}
+}
+
+// parkCommit parks the first reply at the commit boundary (grounded, past the evidence check, gate not yet taken).
+// It returns the channel that signals the parking and the function that lets the reply go on.
+func parkCommit(t *testing.T, r *hintDaemonRig) (parked <-chan struct{}, release func()) {
+	t.Helper()
+	atCommit, go_ := make(chan struct{}), make(chan struct{})
+	var first, once sync.Once
+	r.d.hints.beforeCommit = func() {
+		first.Do(func() {
+			close(atCommit)
+			select {
+			case <-go_:
+			case <-time.After(10 * time.Second):
+			}
+		})
+	}
+	release = func() { once.Do(func() { close(go_) }) }
+	t.Cleanup(release)
+	return atCommit, release
+}
+
+// waitDecided waits (bounded, not an assertion) until the parked reply has been decided by the worker.
+func waitDecided(sess *hintSession) {
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) && sess.worker.State().Status == "thinking" {
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// A completed reply parked at the commit boundary is released between a closer's unpublication and its finish(): the
+// pre-publication close alone must refuse it. Mutations: del / put (replace) / stopAll without the gate.close before
+// the session is unpublished -> RED for that closer (the hint lands in the old ring).
+func TestHintClosersCloseBeforeTheyUnpublish(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		close func(*testing.T, *hintDaemonRig)
+	}{
+		{"DELETE", func(t *testing.T, r *hintDaemonRig) { r.d.hints.del(r.id) }},
+		{"replacing PUT", func(t *testing.T, r *hintDaemonRig) {
+			if _, code := putHintSession(t, r.mux, r.id, gateTestNotes); code != http.StatusOK {
+				t.Errorf("PUT = %d", code)
+			}
+		}},
+		{"daemon stop", func(t *testing.T, r *hintDaemonRig) { r.d.hints.stopAll() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newHintDaemonRig(t, gateTestReply, false)
+			if _, code := putHintSession(t, r.mux, r.id, gateTestNotes); code != http.StatusOK {
+				t.Fatalf("PUT = %d", code)
+			}
+			sess := hintSessionOf(t, r.d, r.id)
+			parked, release := parkCommit(t, r)
+			r.d.hints.afterUnpublish = func() {
+				release()
+				waitDecided(sess) // the reply commits here iff the gate is still open
+			}
+			r.captionAndFire(t, gateTestCaption)
+			select {
+			case <-parked:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the reply never reached the commit boundary")
+			}
+			done := make(chan struct{})
+			go func() { defer close(done); tc.close(t, r) }()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the closer did not return")
+			}
+			if items, _ := sess.worker.Hints(0); len(items) != 0 {
+				t.Fatalf("a reply committed to the old ring after the closer unpublished it (%d hints)", len(items))
+			}
+		})
+	}
+}
+
+// A same-token PUT with edited notes is a state change ordered by the gate: the generation is invalidated before the
+// new context is published, both under the gate lock, so a reply already grounded in the old notes and parked at the
+// commit boundary cannot enter the kept ring. Mutations: meetings_hints.go put, drop the Invalidate in the context
+// update -> RED; publish the context, then Invalidate, outside the gate lock (the seam sits between them) -> RED.
+func TestHintNotesEditDropsAParkedReplyOfTheOldNotes(t *testing.T) {
+	r := newHintDaemonRig(t, gateTestReply, false)
+	first, code := putHintDemand(t, r, gateTestNotes, "d-1")
+	if code != http.StatusOK {
+		t.Fatalf("PUT = %d", code)
+	}
+	sess := hintSessionOf(t, r.d, r.id)
+	parked, release := parkCommit(t, r)
+	r.d.hints.afterContextUpdate = func() {
+		release()
+		waitDecided(sess) // bounded: with the commit ordered by the gate it only decides after this update returns
+	}
+	r.captionAndFire(t, gateTestCaption)
+	select {
+	case <-parked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the reply never reached the commit boundary")
+	}
+	edited := gateTestNotes + " Second note."
+	again, code := putHintDemand(t, r, edited, "d-1")
+	if code != http.StatusOK || again != first {
+		t.Fatalf("PUT with the same demand = %q (%d), want the same session %q", again, code, first)
+	}
+	waitUntil(t, 5*time.Second, "the parked reply to be decided", func() bool { return sess.worker.State().Status != "thinking" })
+	if items, _ := sess.worker.Hints(0); len(items) != 0 {
+		t.Fatalf("a reply grounded in the old notes entered the ring after the edit (%d hints)", len(items))
+	}
+	r.d.hints.mu.Lock()
+	notes := sess.context.Notes
+	r.d.hints.mu.Unlock()
+	if notes != edited {
+		t.Fatalf("the context was not updated: %q", notes)
 	}
 }
 

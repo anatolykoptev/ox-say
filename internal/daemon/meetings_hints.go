@@ -86,6 +86,10 @@ type hintManager struct {
 	newSessionID func() string
 	// afterAdmit is a test seam: it runs between a request's admission and its send.
 	afterAdmit func()
+	// afterUnpublish is a test seam: it runs after a closer closed the gate and removed the session, before finish().
+	afterUnpublish func()
+	// afterContextUpdate is a test seam: it runs under the gate lock at the end of a same-token context update.
+	afterContextUpdate func()
 	// beforeCommit is a test seam: it runs between a finished reply and its commit through the gate.
 	beforeCommit func()
 }
@@ -166,15 +170,24 @@ func (m *hintManager) put(id string, hintContext meeting.HintContext, demand str
 		return "", errHintManagerStop
 	}
 	replaced := m.sessions[id]
-	if replaced != nil && demand != "" && replaced.demand == demand && replaced.gate.renewIfOpen() {
-		changed := replaced.context != hintContext
-		replaced.context = hintContext
-		session, worker := replaced.session, replaced.worker
-		m.mu.Unlock()
-		if changed {
-			worker.Invalidate() // a reply built on the old notes must not enter the feed
+	if replaced != nil && demand != "" && replaced.demand == demand {
+		// A context update is a state change like a reply commit: it runs under the gate lock, and the generation is
+		// invalidated BEFORE the new context is published, so a reply grounded in the old notes can never commit
+		// after the edit is visible. The ring stays.
+		kept := replaced.gate.renewRun(func() {
+			if replaced.context != hintContext {
+				replaced.worker.Invalidate()
+				replaced.context = hintContext
+			}
+			if m.afterContextUpdate != nil {
+				m.afterContextUpdate()
+			}
+		})
+		if kept {
+			session := replaced.session
+			m.mu.Unlock()
+			return session, nil
 		}
-		return session, nil
 	}
 	if replaced != nil {
 		replaced.gate.close() // close first, then publish the replacement
@@ -253,6 +266,7 @@ func (m *hintManager) put(id string, hintContext meeting.HintContext, demand str
 	session := sess.session
 	m.mu.Unlock()
 	if replaced != nil {
+		m.unpublished()
 		replaced.finish()
 	}
 	return session, nil
@@ -271,6 +285,7 @@ func (m *hintManager) watchLease(id string, sess *hintSession) {
 		if expired {
 			delete(m.sessions, id)
 			m.mu.Unlock()
+			m.unpublished()
 			sess.finish()
 			return
 		}
@@ -297,6 +312,7 @@ func (m *hintManager) del(id string) {
 	delete(m.sessions, id)
 	m.mu.Unlock()
 	if sess != nil {
+		m.unpublished()
 		sess.finish()
 	}
 }
@@ -312,6 +328,12 @@ func (m *hintManager) caption(id string, seg meeting.LiveSegment) {
 	m.mu.Unlock()
 	if sess != nil && !closed {
 		sess.worker.OnCaption(seg)
+	}
+}
+
+func (m *hintManager) unpublished() {
+	if m.afterUnpublish != nil {
+		m.afterUnpublish()
 	}
 }
 
@@ -436,6 +458,7 @@ func (m *hintManager) stopAll() {
 		delete(m.sessions, id)
 	}
 	m.mu.Unlock()
+	m.unpublished()
 	for _, sess := range sessions {
 		sess.finish()
 	}
@@ -625,16 +648,21 @@ func (p localHintProvider) streamChild(ctx context.Context, system, user string,
 		return p.hintAdmissionError(err)
 	}
 	defer release()
+	// Everything that can block or fail is prepared before the final admission: the key read and the backend lookup.
+	key, err := p.d.notesKey()
+	if err != nil {
+		return err
+	}
+	backend, spawned := p.d.spawnedBackend()
 	ctx, done, err := p.admission(ctx)
 	if err != nil {
 		return err
 	}
 	defer done()
-	backend, spawned := p.d.spawnedBackend()
 	sent()
 	return meeting.HTTPChat{
 		BaseURL: base,
-		Key:     p.d.notesKey,
+		Key:     func() (string, error) { return key, nil },
 		Model:   backend.Model(spawned),
 		Extra:   backend.ThinkingOff(),
 	}.Stream(ctx, hintChatRequest(system, user), onDelta)

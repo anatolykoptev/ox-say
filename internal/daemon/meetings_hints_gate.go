@@ -107,14 +107,17 @@ func (g *hintGate) renew() bool {
 	return true
 }
 
-// renewIfOpen is renew for a session that must also still be authorized (a repeated PUT with an unchanged demand).
-func (g *hintGate) renewIfOpen() bool {
+// renewRun is run for a session-state change (a context update by a repeated PUT with an unchanged demand): if the
+// gate still authorizes, the lease is renewed and the change runs under the gate lock, so it is ordered against every
+// reply commit and closer.
+func (g *hintGate) renewRun(change func()) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if !g.liveLocked() {
 		return false
 	}
 	g.lease = g.now().Add(meeting.HintLease)
+	change()
 	return true
 }
 
