@@ -23,14 +23,22 @@ enum PlateCardRig {
         /// With this on, a frame animation moves the frame but its completion waits in `held` until a test delivers it.
         var holdCompletions = false
         var held: [() -> Void] = []
-        /// The clock the surface reads and the timers it asked for (a test advances the first and runs the second).
-        var clock = Date(timeIntervalSince1970: 1_800_000_000)
-        var timers: [(after: TimeInterval, due: Date, work: @MainActor () -> Void)] = []
-        func advance(_ seconds: TimeInterval) { clock = clock.addingTimeInterval(seconds) }
-        /// Runs the timers whose time has come on the test clock, as a real timer would; the rest wait.
+        /// The monotonic clock the surface reads and the deadlines it asked for (a test advances the first and fires
+        /// the second; a cancelled deadline never fires).
+        var clock: TimeInterval = 1000
+        final class Timer {
+            let due: TimeInterval
+            let work: @MainActor () -> Void
+            var cancelled = false
+            init(due: TimeInterval, work: @escaping @MainActor () -> Void) { self.due = due; self.work = work }
+        }
+        var timers: [Timer] = []
+        var liveTimers: [Timer] { timers.filter { !$0.cancelled } }
+        func advance(_ seconds: TimeInterval) { clock += seconds }
+        /// Runs the deadlines whose time has come on the test clock, as a real timer would; the rest wait.
         func fireTimers() {
-            let ready = timers.filter { $0.due <= clock }
-            timers.removeAll { $0.due <= clock }
+            let ready = timers.filter { !$0.cancelled && $0.due <= clock }
+            timers.removeAll { $0.cancelled || $0.due <= clock }
             for timer in ready { timer.work() }
         }
         var distinctPresented: Int { presented.reduce(into: [ObjectIdentifier]()) { if !$0.contains(ObjectIdentifier($1)) { $0.append(ObjectIdentifier($1)) } }.count }
@@ -60,7 +68,11 @@ enum PlateCardRig {
                     spy.probes.append(state)
                     return state
                 }, verifyEvery: 0, captions: captions, recordingID: recordingID, hints: hints,
-                now: now, schedule: { seconds, work in spy.timers.append((seconds, spy.clock.addingTimeInterval(seconds), work)) })
+                now: now, schedule: { seconds, work in
+                    let timer = Spy.Timer(due: spy.clock + seconds, work: work)
+                    spy.timers.append(timer)
+                    return { timer.cancelled = true }
+                })
     }
 }
 

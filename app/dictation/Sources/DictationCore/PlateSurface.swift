@@ -125,11 +125,17 @@ public enum SurfaceGeometry {
         BadgePositions.load(d)[displayKey]
     }
 
-    /// The row's frame at the anchor: what folding returns to.
-    public static func row(anchor: BadgePlacement.Saved, rowSize: NSSize, visible: NSRect) -> NSRect {
-        NSRect(x: visible.minX + anchor.dx, y: visible.maxY - anchor.topInset - rowSize.height,
-               width: rowSize.width, height: rowSize.height)
+    /// The row's frame at the anchor: what folding returns to. `extra` is the height that hangs under the row (the
+    /// peek's line): the top-left corner stays and a frame that would leave the display at the bottom is moved up just
+    /// enough. The frame is derived from the anchor and never written back to it.
+    public static func row(anchor: BadgePlacement.Saved, rowSize: NSSize, extra: CGFloat = 0, visible: NSRect) -> NSRect {
+        let height = rowSize.height + extra
+        return NSRect(x: visible.minX + anchor.dx, y: max(visible.maxY - anchor.topInset - height, visible.minY),
+                      width: rowSize.width, height: height)
     }
+
+    /// The widest any surface may be on this display: the one cap the expansion and the live minimum both read.
+    static func widthCap(visible: NSRect) -> CGFloat { min(CueCardPlacement.maxWidth, visible.width) }
 
     /// The card's width: the stored one, never narrower than the row, held to the display's limits. `currentWidth` is
     /// the width the open card has now: a row that gets narrower again must not shrink the card in the middle of an
@@ -137,14 +143,13 @@ public enum SurfaceGeometry {
     /// baseline reset); then the stored size is the base.
     static func expandedWidth(stored: CGFloat?, rowWidth: CGFloat, currentWidth: CGFloat? = nil, visible: NSRect) -> CGFloat {
         let base = max(stored ?? CueCardPlacement.defaultSize.width, CueCardPlacement.minSize.width)
-        return min(max(base, widthFloor(rowWidth: rowWidth, visible: visible), currentWidth ?? 0),
-                   min(CueCardPlacement.maxWidth, visible.width))
+        return min(max(base, widthFloor(rowWidth: rowWidth, visible: visible), currentWidth ?? 0), widthCap(visible: visible))
     }
 
     /// The narrowest an open card may be: the card's own minimum or the row, whichever is wider, held to the display.
     /// The expansion and the live resize limit both read this one value.
     static func widthFloor(rowWidth: CGFloat, visible: NSRect) -> CGFloat {
-        min(max(CueCardPlacement.minSize.width, rowWidth), min(CueCardPlacement.maxWidth, visible.width))
+        min(max(CueCardPlacement.minSize.width, rowWidth), widthCap(visible: visible))
     }
 
     static func expandedHeight(stored: CGFloat?, visible: NSRect) -> CGFloat {

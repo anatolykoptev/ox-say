@@ -7,6 +7,8 @@ public struct LiveHintsView: Equatable {
     public var lines: [LiveHint]
     public var quiet: L10nKey?
     public var cloud: String?
+    /// The daemon's hint session the lines belong to: a hint's number is only meaningful within it.
+    public var session: String = ""
 
     public static let empty = LiveHintsView(lines: [], quiet: nil, cloud: nil)
 }
@@ -93,10 +95,7 @@ public final class LiveHints: ObservableObject {
     }
 
     /// A surface that shows hints says whether it is up.
-    public func setConsumer(_ consumer: Consumer, wants: Bool) {
-        if wants { consumers.insert(consumer) } else { consumers.remove(consumer) }
-        reconcile()
-    }
+    public func setConsumer(_ consumer: Consumer, wants: Bool) { setConsumers([consumer: wants]) }
 
     /// Several surfaces change what they want at once (a fold hands the strip's demand to the peek): one step, so the
     /// session never sees an instant with nobody asking and ends.
@@ -202,7 +201,8 @@ public final class LiveHints: ObservableObject {
         guard let id = active, let feed = source.feeds[id] else { return .empty }
         let lines = Array(feed.hints.suffix(Self.shownMax).reversed())
         let state = feed.hintsState
-        return LiveHintsView(lines: lines, quiet: Self.quiet(state), cloud: state.flatMap { $0.cloud ? $0.provider : nil })
+        return LiveHintsView(lines: lines, quiet: Self.quiet(state), cloud: state.flatMap { $0.cloud ? $0.provider : nil },
+                             session: feed.hintsSession)
     }
 
     /// The sentence for a state worth saying: a worker that is held or failed, or that is off with a reason the user can

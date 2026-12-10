@@ -14,6 +14,9 @@ final class CueCardHintsTests: XCTestCase {
         var items: [LiveHint] = []
         var status: LiveHintsState.Status = .idle
         var reason: String?
+        /// The daemon's hint session; a new one numbers its hints from 1 again and serves its items from the start.
+        var session = "h-1"
+        private var served = "h-1"
         private(set) var reads: [(id: String, after: Int, hintsAfter: Int?)] = []
         private(set) var puts: [(id: String, notes: String, language: String, demand: String)] = []
         private(set) var deletes: [String] = []
@@ -22,8 +25,10 @@ final class CueCardHintsTests: XCTestCase {
             reads.append((id, after, hintsAfter))
             var hints: LiveHintsAnswer?
             if let h = hintsAfter {
-                let page = items.filter { $0.seq > h }
-                hints = LiveHintsAnswer(session: "h-1", items: page, next: page.last?.seq ?? h,
+                let from = session == served ? h : 0
+                served = session
+                let page = items.filter { $0.seq > from }
+                hints = LiveHintsAnswer(session: session, items: page, next: page.last?.seq ?? from,
                                         state: LiveHintsState(status: status, reason: reason))
             }
             return LiveAnswer(captions: [], next: after, state: LiveCaptionState(recording: true), hints: hints)
@@ -252,12 +257,14 @@ final class CueCardHintsTests: XCTestCase {
         XCTAssertTrue(r.card.panel!.card.peek.stringValue.contains("price is 40"))
         XCTAssertEqual(r.spy.animated.last?.reduceMotion, false, "the growth goes through the animation seam")
         XCTAssertEqual(r.card.panel!.contentMinSize, peeking.size, "still not resizable")
-        XCTAssertEqual(r.spy.timers.last?.after ?? 0, HintPeek.duration, accuracy: 0.01)
+        XCTAssertEqual(r.spy.liveTimers.count, 1)
+        XCTAssertEqual((r.spy.liveTimers.last?.due ?? 0) - r.spy.clock, HintPeek.duration, accuracy: 0.01)
         // A newer hint 5 s later replaces the line and starts the 12 s again.
         r.spy.advance(5)
         r.daemon.items.append(note(2, "net 30", label: "from notes"))
         r.poll.release()
         await until("the newer hint") { r.card.panel?.card.peek.stringValue.contains("net 30") == true }
+        XCTAssertEqual(r.spy.liveTimers.count, 1, "the newer hint replaced the deadline, it did not add one")
         XCTAssertEqual(r.card.panel!.frame, peeking, "same height: the line is replaced, not added")
         r.spy.advance(8)
         r.spy.fireTimers()
@@ -266,6 +273,73 @@ final class CueCardHintsTests: XCTestCase {
         r.spy.fireTimers()
         XCTAssertTrue(r.card.panel!.card.peek.isHidden)
         XCTAssertEqual(r.card.panel!.frame, plate, "the plate folds back to its row")
+        r.stop()
+    }
+
+    /// The daemon's hint numbers belong to a session: a new session that starts again at 1 is a new hint.
+    /// Mutation: `HintPeek.Key`, compare `seq` only -> RED.
+    func testANewSessionWithTheSameNumberPeeksAgain() async {
+        let r = Rig(hintsOn: true)
+        r.daemon.items = [note(1, "first session hint")]
+        r.card.plate.showRecording(auto: false, elapsed: 0)
+        await until("the hint") { r.card.panel?.card.peek.isHidden == false }
+        r.spy.advance(HintPeek.duration)
+        r.spy.fireTimers()
+        XCTAssertTrue(r.card.panel!.card.peek.isHidden, "the first hint expired")
+        r.daemon.session = "h-2"
+        r.daemon.items = [note(1, "second session hint")]
+        r.poll.release()
+        await until("the second session's hint") { r.card.panel?.card.peek.stringValue.contains("second session hint") == true }
+        r.stop()
+    }
+
+    /// One cancellable deadline: it is gone the moment the plate stops watching, whatever the reason.
+    /// Mutation: `CueCard.refreshPeek`, drop `cancelPeekDeadline()` from the `else` -> RED (unfold, mini, stop, hints off);
+    /// `CueCard.surfaceEnded`, drop `cancelPeekDeadline()` -> RED (conceal).
+    func testTheDeadlineIsCancelledWhenThePlateStopsWatching() async {
+        let reasons: [(String, (Rig) -> Void)] = [
+            ("unfold", { $0.card.toggle() }),
+            ("mini", { PlateCardRig.fire($0.card.plate.shrinkButton!) }),
+            ("hide", { PlateCardRig.fire($0.card.plate.concealButton!) }),
+            ("the recording ends", { $0.card.plate.hide() }),
+            ("hints off", { $0.hints.setOn(false) }),
+        ]
+        for (name, stop) in reasons {
+            let r = Rig(hintsOn: true)
+            r.daemon.items = [note(1, "a hint")]
+            r.card.plate.showRecording(auto: false, elapsed: 0)
+            await until("\(name): the hint") { r.card.panel?.card.peek.isHidden == false }
+            XCTAssertEqual(r.spy.liveTimers.count, 1, name)
+            stop(r)
+            await settle()
+            XCTAssertEqual(r.spy.liveTimers.count, 0, "\(name): no deadline is left pending")
+            r.stop()
+        }
+    }
+
+    /// The peek never moves the plate's saved place: a plate dragged near the bottom edge is lifted for the peek and comes
+    /// back to where the user left it.
+    /// Mutation: `CueCard.frame(for:)`, place the row with `rowSize.height + peek` and keep the result as the anchor -> RED.
+    func testAPeekAtTheBottomEdgeNeverMovesTheAnchor() async {
+        let r = Rig(hintsOn: true)
+        r.card.plate.showRecording(auto: false, elapsed: 0)
+        let panel = r.card.panel!
+        let size = panel.frame.size
+        // The user drops the plate 10 pt above the bottom of the display: the peek's line does not fit under it.
+        panel.setFrame(NSRect(x: 300, y: 10, width: size.width, height: size.height), display: false)
+        let dropped = panel.frame
+        let saved = BadgePositions.load(r.defaults)
+        XCTAssertEqual(saved.count, 1)
+        r.daemon.items = [note(1, "a hint")]
+        r.poll.release()
+        await until("the hint") { r.card.panel?.card.peek.isHidden == false }
+        XCTAssertEqual(panel.frame.minY, 0, "lifted to stay on the display")
+        XCTAssertEqual(panel.frame.maxY, dropped.maxY + 12, "the peek grew upward by what did not fit")
+        XCTAssertEqual(BadgePositions.load(r.defaults), saved, "nothing is saved for the peek")
+        r.spy.advance(HintPeek.duration)
+        r.spy.fireTimers()
+        XCTAssertEqual(panel.frame, dropped, "back exactly where the user left it")
+        XCTAssertEqual(BadgePositions.load(r.defaults), saved)
         r.stop()
     }
 

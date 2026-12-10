@@ -214,10 +214,13 @@ public final class CueCard: NSObject {
     private var peekLine: LiveHint?
     private var peekState = HintPeek()
     private var refreshingPeek = false
-    /// The peek's timer is armed for this hint's arrival; a later hint arms it again.
-    private var peekTimerFor: Date?
-    private let clock: () -> Date
-    private let schedule: (TimeInterval, @escaping @MainActor () -> Void) -> Void
+    /// The peek's one deadline: armed for the hint that is showing, cancelled when it is replaced and when the plate
+    /// stops watching (unfold, mini, hide, the recording's end, hints off).
+    private var peekDeadline: (since: TimeInterval, cancel: () -> Void)?
+    /// The next time the card opens it starts at the top: true until a card has been opened since the surface last ended.
+    private var scrollPending = true
+    private let clock: () -> TimeInterval
+    private let schedule: (TimeInterval, @escaping @MainActor () -> Void) -> () -> Void
     /// The display the surface is on and where its top-left corner sits on it: what a fold returns to.
     private var placedOn: UInt32?
     private var anchorOffset: Double?
@@ -244,8 +247,8 @@ public final class CueCard: NSObject {
          reduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion },
          probe: @escaping (NSPanel) -> PlateProbeState = { _ in (true, 1, true) }, verifyEvery: TimeInterval = 2,
          captions: LiveCaptionsSource? = nil, recordingID: @escaping () -> String? = { nil }, hints: LiveHints? = nil,
-         now: @escaping () -> Date = Date.init,
-         schedule: @escaping (TimeInterval, @escaping @MainActor () -> Void) -> Void = CueCard.systemSchedule) {
+         now: @escaping () -> TimeInterval = CueCard.monotonicNow,
+         schedule: @escaping (TimeInterval, @escaping @MainActor () -> Void) -> () -> Void = CueCard.systemSchedule) {
         self.clock = now
         self.schedule = schedule
         self.defaults = defaults
@@ -368,12 +371,7 @@ public final class CueCard: NSObject {
                 panelUp = false
             }
             watch = PlateWatch()
-            peekLine = nil
-            peekState = HintPeek()
-            // An animation still running when the panel goes away must not touch the next placement.
-            placementGeneration += 1
-            isPlacing = false
-            rowResizePending = false
+            surfaceEnded()
             if previous == .card { follow.reset() }
             syncFollow()
             return
@@ -411,8 +409,12 @@ public final class CueCard: NSObject {
                 finishPlacing(panel, now, target, generation: generation)
             }
         }
-        // A fresh open starts at the top; a fold and an unfold of the same content keep the place the user reads at.
-        if now == .card, previous == .hidden { panel.card.scrollToStart() }
+        // The first card after the surface ended starts at the top; a fold and an unfold of the same content keep the
+        // place the user reads at.
+        if now == .card, previous != .card, scrollPending {
+            scrollPending = false
+            panel.card.scrollToStart()
+        }
         if now != .card, previous == .card, now != .hidden, !isShown { follow.reset() }
         syncFollow()
         // Level and behaviour are asserted again at every presentation change, not only when the panel was built.
@@ -424,6 +426,24 @@ public final class CueCard: NSObject {
         refreshPeek()
     }
 
+    /// The one "surface ended" hook: the panel went away. Everything that belongs to the surface's life and not to a
+    /// presentation is dropped here: an animation still running must not touch the next placement, the peek (its line,
+    /// its baseline and its deadline) starts clean, and the next card opens at the top.
+    private func surfaceEnded() {
+        placementGeneration += 1
+        isPlacing = false
+        rowResizePending = false
+        peekLine = nil
+        peekState = HintPeek()
+        cancelPeekDeadline()
+        scrollPending = true
+    }
+
+    private func cancelPeekDeadline() {
+        peekDeadline?.cancel()
+        peekDeadline = nil
+    }
+
     /// The folded plate's peek: the newest hint that arrived while the plate was watching shows under the row for
     /// `HintPeek.duration`; the panel grows by that line (animated, or at once under Reduce Motion) and folds back when
     /// it ends. Asked after every presentation change, every feed change and by its own timer; each time it only
@@ -433,9 +453,11 @@ public final class CueCard: NSObject {
         refreshingPeek = true
         defer { refreshingPeek = false }
         let wants = panelUp && surface.peeks && (hints?.isOn ?? false)
-        let newest = wants ? hints?.shown().lines.first : nil
+        let shown = wants ? hints?.shown() : nil
+        let newest = shown?.lines.first
         let time = clock()
-        peekState.observe(wants: wants, newest: newest?.seq, now: time)
+        let key = newest.map { HintPeek.Key(session: shown?.session ?? "", seq: $0.seq) }
+        peekState.observe(wants: wants, newest: key, now: time)
         let line = wants && peekState.isActive(now: time) ? newest : nil
         let grew = (line != nil) != (peekLine != nil)
         let changed = line != peekLine
@@ -445,9 +467,13 @@ public final class CueCard: NSObject {
         } else if changed, let panel {
             panel.card.setPeek(line)
         }
-        if let seconds = peekState.remaining(now: time), peekTimerFor != peekState.since {
-            peekTimerFor = peekState.since
-            schedule(seconds) { [weak self] in self?.refreshPeek() }
+        if let seconds = peekState.remaining(now: time), let since = peekState.since {
+            if peekDeadline?.since != since {
+                cancelPeekDeadline()
+                peekDeadline = (since, schedule(seconds) { [weak self] in self?.refreshPeek() })
+            }
+        } else {
+            cancelPeekDeadline()
         }
     }
 
@@ -491,7 +517,7 @@ public final class CueCard: NSObject {
                                               anchoredOffset: keepingPlace ? anchorOffset : nil,
                                               anchoredInset: keepingPlace ? anchorInset : nil,
                                               saved: BadgePositions.load(defaults), width: Double(rowSize.width),
-                                              height: Double(rowSize.height + peek)),
+                                              height: Double(rowSize.height)),
               let screen = screens.first(where: { $0.id == spot.screenID }) else { return nil }
         placedOn = spot.screenID
         anchorOffset = spot.offset
@@ -499,7 +525,8 @@ public final class CueCard: NSObject {
         visible = Self.rect(screen)
         displayKey = screen.key
         guard presentation == .card else {
-            return NSRect(x: spot.x, y: spot.y, width: rowSize.width, height: rowSize.height + peek)
+            return SurfaceGeometry.row(anchor: BadgePlacement.Saved(dx: spot.offset, topInset: spot.topInset), rowSize: rowSize,
+                                       extra: peek, visible: visible)
         }
         return SurfaceGeometry.card(anchor: BadgePlacement.Saved(dx: spot.offset, topInset: spot.topInset),
                                     storedSize: CueCardSizes.size(for: screen.key, defaults), rowSize: rowSize,
@@ -510,8 +537,13 @@ public final class CueCard: NSObject {
         NSRect(x: screen.minX, y: screen.minY, width: screen.maxX - screen.minX, height: screen.maxY - screen.minY)
     }
 
-    nonisolated static func systemSchedule(_ seconds: TimeInterval, _ work: @escaping @MainActor () -> Void) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { MainActor.assumeIsolated { work() } }
+    /// Seconds on the monotonic clock the deadline is scheduled with (a wall-clock jump moves neither).
+    nonisolated static func monotonicNow() -> TimeInterval { TimeInterval(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000 }
+
+    nonisolated static func systemSchedule(_ seconds: TimeInterval, _ work: @escaping @MainActor () -> Void) -> () -> Void {
+        let item = DispatchWorkItem { MainActor.assumeIsolated { work() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
+        return { item.cancel() }
     }
 
     nonisolated static func systemScreens() -> [BadgePlacement.Screen] {
