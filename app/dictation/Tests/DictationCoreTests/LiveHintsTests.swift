@@ -593,4 +593,52 @@ final class LiveHintsTests: XCTestCase {
         XCTAssertEqual(r.d.puts.count, 1, "no notes after the recording ended")
         stop(r)
     }
+
+    /// A feed evicted after the daemon said "not recording" must not make the meeting eligible again (card hidden with the
+    /// window closed, then reopened for the same ended recording). #799 item 1.
+    /// Mutation: LiveCaptionsSource.hintsEligible, back to `feeds[id]?.state?.recording ?? true` -> RED (the
+    /// `endedRecordings` insert in `store` is the guard this test isolates; the drained `targeting.stopped` case below
+    /// is covered by both guards, so reverting only one of those two stays green there).
+    func testAnEndedRecordingStaysIneligibleAfterItsFeedIsEvicted() async {
+        let d = Daemon()
+        d.recording = false
+        d.caption = LiveCaption(seq: 1, channel: .them, start: 0, end: 1, text: "bye")
+        let ticker = Ticker()
+        let source = makeSource(d, ticker)
+        XCTAssertTrue(source.hintsEligible("m1"), "a recording never seen is eligible: a fresh one has no feed yet")
+        source.setCard(.init(meeting: "m1", polling: true, recording: true))
+        await until("first poll") { source.feeds["m1"]?.state?.recording == false }
+        XCTAssertFalse(source.hintsEligible("m1"))
+        source.setCard(nil)
+        XCTAssertNil(source.feeds["m1"], "the feed is evicted")
+        XCTAssertFalse(source.hintsEligible("m1"), "the daemon's word outlives the feed")
+        source.setHints(.init(meeting: "m1", recording: true))
+        await settle()
+        XCTAssertEqual(d.reads.count, 1, "no hints read for a recording the daemon ended")
+        source.setHints(nil)
+        ticker.release()
+    }
+
+    /// Off then on again while the DELETE and the replacement PUT wait behind a PUT in flight: no hints are read until
+    /// they are done (a read could renew the old session); captions keep polling. #799 item 2.
+    /// Mutation: LiveHints.publishDemand, `recording: settled` -> `recording: true` -> RED.
+    func testHintsAreNotReadWhileTheTeardownAndReplacementPutAreQueued() async {
+        let r = rig()
+        r.source.setCard(.init(meeting: "m1", polling: true, recording: true))
+        r.d.holdNextPut = true
+        r.hints.setConsumer(.card, wants: true)
+        await until("put out") { r.d.putGate != nil }
+        await until("captions read") { r.d.reads.count == 1 }
+        r.hints.setOn(false)
+        r.hints.setOn(true)
+        await settle()
+        r.ticker.release()
+        await until("captions keep polling") { r.d.reads.count == 2 }
+        XCTAssertEqual(r.d.reads.map(\.hintsAfter), [nil, nil], "no hints cursor while the session is not settled")
+        r.d.putGate?.resume()
+        await until("replacement put") { r.d.log == ["put", "delete", "put"] }
+        r.ticker.release()
+        await until("hints read") { r.d.reads.contains { $0.hintsAfter != nil } }
+        stop(r)
+    }
 }
