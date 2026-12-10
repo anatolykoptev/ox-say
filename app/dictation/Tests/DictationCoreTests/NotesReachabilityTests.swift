@@ -104,22 +104,105 @@ final class NotesReachabilityTests: XCTestCase {
         }
     }
 
+    // MARK: the projection (the refresh -> settings boundary)
+
+    private func notes(_ engine: String?) -> NotesStatus { NotesStatus(available: true, engine: engine) }
+
+    @MainActor private final class Box {
+        var values = MeetingSettingsValues(enabled: true, callMode: .ask, apps: [], folderPath: "/tmp", retention: .month,
+                                           liveCaptions: true, yourName: "", yourNameFallback: "", notesWriter: .ready)
+        var status: NotesStatus?
+        var answer: Result<NotesReachability, Error> = .success(.reachable)
+        var asked = 0
+        lazy var projection = NotesReachProjection(get: { self.values }, set: { self.values = $0 }, notes: { self.status },
+                                                   ask: { self.asked += 1; return try self.answer.get() })
+    }
+
+    /// The probe's answer reaches the Settings values.
+    /// Mutation: `probe`, drop the closing `apply(currentNotes(), reach: reach)` -> RED (the answer is discarded).
+    @MainActor func testTheProbeAnswerLandsInTheSettingsValues() async {
+        let b = Box()
+        b.status = notes("external")
+        b.projection.apply(b.status)
+        XCTAssertEqual(b.values.notesReach, .unknown)
+        await b.projection.probe()
+        XCTAssertEqual(b.values.notesReach, .reachable)
+        XCTAssertEqual(HintsReadiness.resolve(on: true, b.values), .ready)
+        b.answer = .success(.modelNotServed(model: "m"))
+        await b.projection.probe()
+        XCTAssertEqual(b.values.notesReach, .modelNotServed(model: "m"))
+    }
+
+    /// A probe that fails is `unknown`, never the previous green; so is a pass that starts again.
+    /// Mutations: `probe`, `?? .unknown` -> keep the old (`?? b.values.notesReach`) -> RED; `beginPass`, drop the reset -> RED.
+    @MainActor func testGreenDoesNotOutliveTheServer() async {
+        let b = Box()
+        b.status = notes("external")
+        b.projection.apply(b.status)
+        await b.projection.probe()
+        XCTAssertEqual(b.values.notesReach, .reachable)
+        b.answer = .failure(URLError(.cannotConnectToHost))
+        await b.projection.probe()
+        XCTAssertEqual(b.values.notesReach, .unknown, "a failed probe clears the green")
+        XCTAssertEqual(HintsReadiness.resolve(on: true, b.values), .modelUnconfirmed)
+        b.answer = .success(.reachable)
+        await b.projection.probe()
+        b.projection.beginPass()
+        XCTAssertEqual(b.values.notesReach, .unknown, "a new pass starts with nothing confirmed")
+        XCTAssertTrue(b.values.notesExternal, "only the answer is cleared")
+    }
+
+    /// A settings-only reload re-applies the status without a probe and keeps the answer; a local engine forgets it and is never asked.
+    /// Mutations: `apply`, `else if let reach` -> always assign (`values.notesReach = reach ?? .unknown`) -> RED; drop the
+    /// `!external` reset -> RED; `probe`, drop the external guard -> RED.
+    @MainActor func testApplyKeepsTheAnswerAndALocalEngineIsNeverAsked() async {
+        let b = Box()
+        b.status = notes("external")
+        b.projection.apply(b.status)
+        await b.projection.probe()
+        b.projection.apply(b.status)
+        XCTAssertEqual(b.values.notesReach, .reachable, "a settings-only reload keeps the answer")
+        b.status = notes(nil)
+        b.projection.apply(b.status)
+        XCTAssertEqual(b.values.notesReach, .unknown)
+        XCTAssertFalse(b.values.notesExternal)
+        let asked = b.asked
+        await b.projection.probe()
+        XCTAssertEqual(b.asked, asked, "no probe for a local engine")
+    }
+
+    /// The page asks again only while it is on screen with an external engine.
+    /// Mutation: drop any of the three conditions -> RED.
+    func testRecheckOnlyWhileSettingsShowsAnExternalServer() {
+        let ext = notes("external")
+        XCTAssertEqual(NotesReachProjection.recheckDelay(visible: true, section: .settings, notes: ext), 30)
+        XCTAssertNil(NotesReachProjection.recheckDelay(visible: false, section: .settings, notes: ext))
+        XCTAssertNil(NotesReachProjection.recheckDelay(visible: true, section: .meetings, notes: ext))
+        XCTAssertNil(NotesReachProjection.recheckDelay(visible: true, section: .settings, notes: notes(nil)))
+    }
+
+    /// A reason this app does not know ("not_discovered_yet" included) is never green.
+    /// Mutation: `decode`, default -> `.reachable` -> RED.
+    func testUnknownReasonsStayNeutral() {
+        XCTAssertEqual(decode(#"{"engine":"external","reachable":false,"model":"","reason":"not_discovered_yet"}"#), .unknown)
+        XCTAssertEqual(HintsReadiness.resolve(on: true, MeetingSettingsValues(enabled: true, callMode: .ask, apps: [], folderPath: "/", retention: .month, liveCaptions: true, yourName: "", yourNameFallback: "", notesWriter: .ready, notesExternal: true, notesReach: .unknown)), .modelUnconfirmed)
+    }
+
     private func windowSource() throws -> String {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         return MeetingWiringTests.stripComments(try String(contentsOf: root.appendingPathComponent("Sources/OxSayDictation/MainWindowSource.swift"), encoding: .utf8))
     }
 
-    /// The projection is the one writer: a status that is not external forgets the answer, a new answer replaces it, none
-    /// keeps it; the probe runs once per pass, after the status, and only for an external engine.
-    /// Mutations: drop `notesReach = .unknown`, drop the `engine == "external"` guard of the probe, drop the pass's
-    /// `probeNotesReachability()` call, or apply the answer elsewhere than `applyNotesStatus` -> RED.
-    func testTheProbeRidesTheNotesStatusProjection() throws {
+    /// The window calls the projection at the right moments (what the projection does is tested above).
+    /// Mutations: drop `beginPass()` from the pass, `notesReach.probe()` after the status, the `keptReach` carry-over, or
+    /// the timer's arm in `schedulePolling` / its cancel when the window hides -> RED.
+    func testTheWindowDrivesTheProjection() throws {
         let source = try windowSource()
-        XCTAssertTrue(source.contains("await status.value"))
-        XCTAssertTrue(source.contains("applyNotesStatus(host.daemonStatus()?.notes)\n                await probeNotesReachability()"))
-        XCTAssertTrue(source.contains("if !external {\n            model.data.meetingSettings.notesReach = .unknown\n        } else if let reach {\n            model.data.meetingSettings.notesReach = reach\n        }"))
-        XCTAssertTrue(source.contains("guard let notes = host.daemonStatus()?.notes, notes.engine == \"external\" else { return }"))
-        XCTAssertEqual(source.components(separatedBy: "notesReach = ").count - 1, 2, "one writer: only the projection assigns notesReach")
-        XCTAssertEqual(source.components(separatedBy: "notesModelReachability()").count - 1, 1, "one probe call")
+        XCTAssertTrue(source.contains("repeat {\n                notesReach.beginPass()"))
+        XCTAssertTrue(source.contains("applyNotesStatus(host.daemonStatus()?.notes)\n                await notesReach.probe()"))
+        XCTAssertTrue(source.contains("let keptReach = model.data.meetingSettings.notesReach"))
+        XCTAssertTrue(source.contains("pollTask = nil\n        scheduleReachRecheck()"))
+        XCTAssertTrue(source.contains("visible = false\n        reachTask?.cancel()"))
+        XCTAssertEqual(source.components(separatedBy: "meetingSettings.notesReach = ").count - 1, 0, "only the projection writes notesReach")
     }
 }

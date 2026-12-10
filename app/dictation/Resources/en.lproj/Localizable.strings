@@ -261,7 +261,7 @@
 "hints.status.model_not_answering" = "The notes model server is not answering.";
 "hints.status.model_not_served" = "The notes model server does not serve model %@.";
 "hints.status.model_key_unreadable" = "Can't read the notes model server's key.";
-"hints.status.model_unconfirmed" = "The notes model runs on a separate server; OxSay does not check that it answers.";
+"hints.status.model_unconfirmed" = "The notes model runs on a separate server. Server reachability could not be confirmed.";
 "settings.llm_endpoint.section" = "Model for other apps";
 "cuecard.hints" = "Live hints";
 "meeting.audio_deleted" = "The audio was deleted after the keep period. The notes and the transcript are still here.";

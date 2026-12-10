@@ -76,6 +76,11 @@ final class MainWindowSource {
     private let host: MainWindowHost
     private let service: MeetingWindowService
     private var visible = false
+    private var reachTask: Task<Void, Never>?
+    /// The one writer of the notes engine's Settings row (see `NotesReachProjection`).
+    private lazy var notesReach = NotesReachProjection(
+        get: { [unowned self] in self.model.data.meetingSettings }, set: { [unowned self] in self.model.data.meetingSettings = $0 },
+        notes: { [unowned self] in self.host.daemonStatus()?.notes }, ask: { [unowned self] in try await self.host.client.notesModelReachability() })
     private var pollTask: Task<Void, Never>?
     private var clockTimer: Timer?
     /// The code vocabulary switches: one save at a time, the latest choice last, the page shows the daemon's answer.
@@ -295,6 +300,8 @@ final class MainWindowSource {
 
     private func stopClocks() {
         visible = false
+        reachTask?.cancel()
+        reachTask = nil
         stopLive()
         pollTask?.cancel()
         pollTask = nil
@@ -490,6 +497,7 @@ final class MainWindowSource {
         guard gate.request() else { return }
         Task { @MainActor in
             repeat {
+                notesReach.beginPass()
                 syncRecording()
                 loadSimpleSections()
                 voiceSource.reload()
@@ -519,7 +527,7 @@ final class MainWindowSource {
                 await status.value
                 // The settings read may have finished before /status: the writer row follows the status of this pass.
                 applyNotesStatus(host.daemonStatus()?.notes)
-                await probeNotesReachability()
+                await notesReach.probe()
                 updateDesignAvailability()
                 speakSource.statusRead()
                 cleanSource.statusRead()
@@ -531,6 +539,7 @@ final class MainWindowSource {
     private func schedulePolling() {
         pollTask?.cancel()
         pollTask = nil
+        scheduleReachRecheck()
         syncLive()
         // The next read is due when a meeting is still being processed, or when Озвучка is in view and the daemon does not
         // answer (it backs off, so a daemon that never comes up is asked rarely): whichever is sooner.
@@ -614,27 +623,21 @@ final class MainWindowSource {
         updateDesignAvailability()
     }
 
-    /// The notes model's row of Settings from a daemon status: the writer state, and whether the notes run on a server that
-    /// was only configured or discovered (`engine == "external"`), whose reachability /status does not check.
-    /// `reach` is the daemon's last probe of that server: a new answer replaces the old one, nil keeps it (the settings
-    /// read re-applies the status without a probe), and a status that is not external forgets it.
-    private func applyNotesStatus(_ notes: NotesStatus?, reach: NotesReachability? = nil) {
-        model.data.meetingSettings.notesWriter = NotesWriterState.of(notes)
-        let external = notes?.engine == "external"
-        model.data.meetingSettings.notesExternal = external
-        if !external {
-            model.data.meetingSettings.notesReach = .unknown
-        } else if let reach {
-            model.data.meetingSettings.notesReach = reach
-        }
-    }
+    /// The notes model's row of Settings: one projection writes the writer state, the external flag and the server's answer.
+    private func applyNotesStatus(_ notes: NotesStatus?, reach: NotesReachability? = nil) { notesReach.apply(notes, reach: reach) }
 
-    /// One probe of the external notes server per refresh pass (Settings appearing and every settings refresh), never for
-    /// a local engine. A daemon that cannot be asked keeps the last answer; an older one without the route is `unknown`.
-    private func probeNotesReachability() async {
-        guard let notes = host.daemonStatus()?.notes, notes.engine == "external" else { return }
-        let reach = try? await host.client.notesModelReachability()
-        applyNotesStatus(host.daemonStatus()?.notes, reach: reach)
+    /// While Settings is on screen and the notes run on an external server, ask it again on a timer: green must not
+    /// outlive the server. Re-armed by every pass and section change (`schedulePolling`); stopped when the window hides.
+    private func scheduleReachRecheck() {
+        reachTask?.cancel()
+        reachTask = nil
+        guard let delay = NotesReachProjection.recheckDelay(visible: visible, section: model.section, notes: host.daemonStatus()?.notes) else { return }
+        reachTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            await self.notesReach.probe()
+            self.scheduleReachRecheck()
+        }
     }
 
     /// Whether «Описать словами» can be used, from the daemon's last /status.
@@ -666,6 +669,7 @@ final class MainWindowSource {
         // Read after the last await, with no suspension before the assignment: a rotation that finished while the
         // settings request was in flight is in here, so the key the page already shows survives the reload.
         let shown = model.data.meetingSettings.llmEndpoint
+        let keptReach = model.data.meetingSettings.notesReach
         let endpoint = LLMEndpointValues.of(daemon)
         let loaded = pickedFolder.map {
             MeetingSettingsModel.folderPicked($0, defaults: host.defaults, daemonRetention: daemon?.retention,
@@ -677,7 +681,8 @@ final class MainWindowSource {
             liveCaptionsDefault: daemon?.liveCaptionsDefault, llmEndpoint: endpoint, notesWriter: NotesWriterState.of(notes),
             fullName: NSFullUserName())
         model.data.meetingSettings = stale ? MeetingSettingsModel.keepingPendingEdit(loaded, current: model.data.meetingSettings) : loaded
-        applyNotesStatus(notes)
+        // A settings-only reload (a picked folder, a failed save) asks nothing, so it carries the last answer over.
+        applyNotesStatus(notes, reach: keptReach)
         if shown.on, model.data.meetingSettings.llmEndpoint.on {
             model.data.meetingSettings.llmEndpoint.key = shown.key
             model.data.meetingSettings.llmEndpoint.keyUnavailable = shown.keyUnavailable
