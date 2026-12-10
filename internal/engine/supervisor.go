@@ -500,6 +500,16 @@ func (s *Supervisor) Name() string { return s.leaseOwner() }
 func (s *Supervisor) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.statusLocked()
+}
+
+// statusLocked is Status under s.mu. A child whose process has exited is not
+// reported: the waiter closes c.done before onExit takes the lock to clear
+// s.child, so in that gap s.child is a dead process. Reporting its PID let a
+// caller that had just waited out a stop (Recycle, Stop) still see the engine
+// resident — and the notes-model trial's memory gate count a model the stop
+// had already freed.
+func (s *Supervisor) statusLocked() Status {
 	st := Status{
 		State:    s.state,
 		Starts:   s.starts,
@@ -511,14 +521,24 @@ func (s *Supervisor) Status() Status {
 	if s.lastErr != nil {
 		st.LastErr = s.lastErr.Error()
 	}
-	if s.child != nil {
-		st.PID = s.child.cmd.Process.Pid
-		st.BaseURL = s.child.baseURL
-		if !s.child.readyAt.IsZero() {
-			st.UptimeS = time.Since(s.child.readyAt).Seconds()
+	if c := s.child; c != nil && !childExited(c) {
+		st.PID = c.cmd.Process.Pid
+		st.BaseURL = c.baseURL
+		if !c.readyAt.IsZero() {
+			st.UptimeS = time.Since(c.readyAt).Seconds()
 		}
 	}
 	return st
+}
+
+// childExited reports whether c's process has exited (the waiter closed done).
+func childExited(c *child) bool {
+	select {
+	case <-c.done:
+		return true
+	default:
+		return false
+	}
 }
 
 // Idle reports whether the engine holds a ready child that no request is using (a guard that only prefers the child
