@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.1.49](https://github.com/anatolykoptev/ox-say/compare/v0.1.48...v0.1.49) (2026-12-10)
+
+
+### Added
+
+* **cue-card:** labeled hints button, listening line, settings anchors (H1b) ([#812](https://github.com/anatolykoptev/ox-say/issues/812)) ([d96ca1e](https://github.com/anatolykoptev/ox-say/commit/d96ca1e3b7937385c780ae607f2ae708862f6c9e))
+* **cue-card:** the folded plate peeks at a new hint (S2) ([#810](https://github.com/anatolykoptev/ox-say/issues/810)) ([d1fad57](https://github.com/anatolykoptev/ox-say/commit/d1fad575720065ae611afd9d3949115175276cd4))
+* **daemon:** confirm an external notes server answers ([#813](https://github.com/anatolykoptev/ox-say/issues/813)) ([0b8e733](https://github.com/anatolykoptev/ox-say/commit/0b8e733f1e461c58914d4a885387d5b13ce31b3a))
+* **hints:** one authorization gate per live-hints session + demand token ([#803](https://github.com/anatolykoptev/ox-say/issues/803)) ([ffc4a4d](https://github.com/anatolykoptev/ox-say/commit/ffc4a4d5b488ccf8b4d42f74e3c6d1efd135b1ce))
+* **meetings:** the recording plate unfolds into the cue card (S1b) ([#807](https://github.com/anatolykoptev/ox-say/issues/807)) ([c6289d6](https://github.com/anatolykoptev/ox-say/commit/c6289d6ddf82acb2431f66db3b85423289ce47b9))
+* **settings:** confirm the external notes model server answers (app side of [#813](https://github.com/anatolykoptev/ox-say/issues/813)) ([#814](https://github.com/anatolykoptev/ox-say/issues/814)) ([687fd31](https://github.com/anatolykoptev/ox-say/commit/687fd31f8d0b9696900dde7f3fdb78e6c6e3b0b9))
+* **settings:** hints section, status and native rows (H1a) ([#808](https://github.com/anatolykoptev/ox-say/issues/808)) ([158f334](https://github.com/anatolykoptev/ox-say/commit/158f334ab380563bd2a3282cc3a13b26aea93b18))
+* **surface:** plate/card state reducer, geometry and size migration ([#797](https://github.com/anatolykoptev/ox-say/issues/797)) ([bfa2853](https://github.com/anatolykoptev/ox-say/commit/bfa285337489ba16b9a1de5c665f0793bf56bb33))
+
+
+### Fixed
+
+* **engine:** Status no longer reports a child that has already exited ([#806](https://github.com/anatolykoptev/ox-say/issues/806)) ([0ffdce2](https://github.com/anatolykoptev/ox-say/commit/0ffdce26848a333620ce5811afb58acee2334c56))
+
 ## [0.1.48](https://github.com/anatolykoptev/ox-say/compare/v0.1.47...v0.1.48) (2026-12-10)
 
 
