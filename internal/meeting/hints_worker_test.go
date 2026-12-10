@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -136,6 +137,8 @@ type hintWorkerRig struct {
 	noProvider bool
 	// hook runs (once, outside mu) the next time the worker reads the captions.
 	hook func()
+	// guard, when set, is the session gate the commit passes through.
+	guard func(effect func()) bool
 
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -177,6 +180,16 @@ func newHintWorkerRig(t *testing.T, notes string, fn hintStreamFunc) *hintWorker
 				}
 			}
 			return out
+		},
+		Guard: func(effect func()) bool {
+			r.mu.Lock()
+			guard := r.guard
+			r.mu.Unlock()
+			if guard == nil {
+				effect()
+				return true
+			}
+			return guard(effect)
 		},
 		Now:   clock.Now,
 		After: clock.After,
@@ -788,5 +801,23 @@ func TestHintWorkerLaterCaptionsStayPendingForTheNextCall(t *testing.T) {
 	mu.Unlock()
 	if !strings.Contains(second, "second marker") {
 		t.Fatalf("the pending question never reached the next prompt:\n%s", second)
+	}
+}
+
+// The commit of a reply passes the session's gate: a refused effect never runs, so the ring stays empty, and the
+// input is retried rather than consumed. Mutation: hints_worker.go runOne, call commitReply directly instead of
+// through deps.Guard -> RED: the hint is in the ring.
+func TestHintWorkerCommitPassesTheGuard(t *testing.T) {
+	var refused atomic.Int32
+	r := newHintWorkerRig(t, "The synthetic budget is 150 units.", immediateHintStream("{\"t\":\"answer\",\"src\":\"notes\",\"id\":\"N1\"}\n"))
+	r.mu.Lock()
+	r.guard = func(func()) bool { refused.Add(1); return false }
+	r.mu.Unlock()
+	r.appendCaption("What is the synthetic budget?")
+	r.fireQuestionTimer(t)
+	waitFor(t, "the guard to be asked", func() bool { return refused.Load() == 1 })
+	waitFor(t, "the call to end", func() bool { return r.worker.State().Status != "thinking" })
+	if items, _ := workerHints(t, r.worker, 0); len(items) != 0 {
+		t.Fatalf("a reply refused by the guard entered the feed: %+v", items)
 	}
 }

@@ -339,12 +339,14 @@ extension StudioClient {
 
     /// PUT /v1/meetings/{id}/hints: starts or refreshes the hint session of a recording with the cue-card notes (all of
     /// them, capped like the daemon caps them) and the language to write hints in ("" = the language Them speaks).
+    /// `demand` names the demand for hints: the daemon keeps its session while it is unchanged and starts a new one when it differs.
     /// Returns the session id. 409 (`StudioError.refused`) when the meeting is not recording.
     @discardableResult
-    public func putHints(id: String, notes: String, language: String) async throws -> String {
+    public func putHints(id: String, notes: String, language: String, demand: String) async throws -> String {
         let body = try JSONSerialization.data(withJSONObject: [
             "notes": MeetingLimits.cap(notes, to: HintsLimits.notesMax),
             "language": MeetingLimits.cap(language, to: HintsLimits.languageMax),
+            "demand": MeetingLimits.cap(demand, to: HintsLimits.demandMax),
         ])
         var request = post(try meetingPath(id, "/hints"), body: body, timeout: Self.quickTimeout)
         request.httpMethod = "PUT"
@@ -367,6 +369,7 @@ public enum HintsLimits {
     /// The whole card is sent: the cue card's own cap, defined once there.
     public static let notesMax = CueCardStore.textLimit
     public static let languageMax = 16
+    public static let demandMax = 128
 }
 
 /// Which meeting the window reads live captions for, and which it has been told are over. A meeting that answered

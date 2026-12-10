@@ -22,6 +22,7 @@ import (
 const (
 	hintNotesMaxChars     = 20000
 	hintLanguageMaxChars  = 16
+	hintDemandMaxChars    = 128
 	hintLocalProviderName = "local"
 )
 
@@ -49,18 +50,22 @@ type hintStatusAnswer struct {
 }
 
 type hintSession struct {
-	session    string
-	context    meeting.HintContext
-	worker     *meeting.HintWorker
-	cancel     context.CancelFunc
-	leaseUntil time.Time
-	end        chan struct{}
-	endOnce    sync.Once
-	// inflight cancels the model request admitted for this session (one at a time), under hintManager.mu.
-	inflight context.CancelFunc
+	session string
+	// demand is the app's token of the call this session serves; "" never matches (every PUT then rotates).
+	demand  string
+	context meeting.HintContext
+	worker  *meeting.HintWorker
+	cancel  context.CancelFunc
+	// gate authorizes every effect of the session and owns its lease (meetings_hints_gate.go).
+	gate    *hintGate
+	end     chan struct{}
+	endOnce sync.Once
+	// stopped is closed when the worker loop has returned (its call, if any, is over).
+	stopped chan struct{}
 }
 
 func (s *hintSession) finish() {
+	s.gate.close()
 	s.endOnce.Do(func() {
 		close(s.end)
 		s.worker.Invalidate()
@@ -79,12 +84,14 @@ type hintManager struct {
 	now          func() time.Time
 	after        func(time.Duration) <-chan time.Time
 	newSessionID func() string
-}
-
-// activeLocked is the lease half of session liveness: the manager is open and the deadline has not arrived. The caller
-// proves the session is still the meeting's current one (by lookup or pointer equality); m.mu must be held.
-func (m *hintManager) activeLocked(sess *hintSession, now time.Time) bool {
-	return sess != nil && !m.closed && now.Before(sess.leaseUntil)
+	// afterAdmit is a test seam: it runs between a request's admission and its send.
+	afterAdmit func()
+	// afterUnpublish is a test seam: it runs after a closer closed the gate and removed the session, before finish().
+	afterUnpublish func()
+	// afterContextUpdate is a test seam: it runs under the gate lock at the end of a same-token context update.
+	afterContextUpdate func()
+	// beforeCommit is a test seam: it runs between a finished reply and its commit through the gate.
+	beforeCommit func()
 }
 
 func newHintManager(d *Daemon) *hintManager {
@@ -137,13 +144,14 @@ func (m *hintManager) captions(id string, afterSeq int) []meeting.LiveSegment {
 	return segments
 }
 
-// put starts a fresh session for a recording meeting. Every PUT is a new session: a new id, an empty ring, cursor 0
-// and a new worker, even when the previous session is still leased (its DELETE failed or never arrived). The app
-// forgets what it holds when the id changes, so nothing of the old context can leak into the new one; the old session
-// is ended and a reply of its call in flight is dropped. The status check and the install of the session share
-// rosterMu with the recording-end status write (Runner.RosterMu), so a session can never be created after the
-// recording has ended.
-func (m *hintManager) put(id string, hintContext meeting.HintContext) (string, error) {
+// put installs the session of one demand for a recording meeting. The status check and the install share rosterMu
+// with the recording-end status write (Runner.RosterMu), so a session can never be created after the recording ended.
+//
+// The demand token is the app's name for one call's demand. A PUT with the token of the live, authorized session
+// (a notes edit) keeps it: same id, ring, cursor and hints on screen; only the context changes and a reply built on
+// the old notes is dropped. Any other PUT (a new token, no token, an expired or closed session, none) rotates: a new
+// id, an empty ring, cursor 0 and a new worker; the old session is closed first and its call in flight is revoked.
+func (m *hintManager) put(id string, hintContext meeting.HintContext, demand string) (string, error) {
 	if m == nil {
 		return "", errHintManagerStop
 	}
@@ -156,35 +164,61 @@ func (m *hintManager) put(id string, hintContext meeting.HintContext) (string, e
 	if mf.Status != meeting.StatusRecording {
 		return "", errHintNotRecording
 	}
-	now := m.now()
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		return "", errHintManagerStop
 	}
-	// Whatever is there, leased or expired, ends: a later PUT is a new session with a fresh cursor and ring, never a
-	// refresh of the old one.
 	replaced := m.sessions[id]
+	if replaced != nil && demand != "" && replaced.demand == demand {
+		// A context update is a state change like a reply commit: it runs under the gate lock, and the generation is
+		// invalidated BEFORE the new context is published, so a reply grounded in the old notes can never commit
+		// after the edit is visible. The ring stays.
+		kept := replaced.gate.renewRun(func() {
+			if replaced.context != hintContext {
+				replaced.worker.Invalidate()
+				replaced.context = hintContext
+			}
+			if m.afterContextUpdate != nil {
+				m.afterContextUpdate()
+			}
+		})
+		if kept {
+			session := replaced.session
+			m.mu.Unlock()
+			return session, nil
+		}
+	}
+	if replaced != nil {
+		replaced.gate.close() // close first, then publish the replacement
+	}
 	delete(m.sessions, id)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	sess := &hintSession{
-		session:    m.newSessionID(),
-		context:    hintContext,
-		cancel:     cancel,
-		leaseUntil: now.Add(meeting.HintLease),
-		end:        make(chan struct{}),
+		session: m.newSessionID(),
+		demand:  demand,
+		context: hintContext,
+		cancel:  cancel,
+		gate:    newHintGate(m.now),
+		end:     make(chan struct{}),
+		stopped: make(chan struct{}),
 	}
 	gate := func() string {
-		now := m.now()
 		m.mu.Lock()
-		current := m.sessions[id]
-		active := current == sess && m.activeLocked(sess, now)
+		current := m.sessions[id] == sess
 		m.mu.Unlock()
-		if !active {
+		alive, open, _ := sess.gate.state()
+		if !current || !alive {
 			return "no_session"
 		}
-		return m.liveGateReason(id)
+		if reason := m.liveGateReason(id); reason != "" {
+			return reason
+		}
+		if !open {
+			return "no_session"
+		}
+		return ""
 	}
 	sess.worker = meeting.NewHintWorker(meeting.HintWorkerDeps{
 		Provider: func() (meeting.HintProvider, string) {
@@ -192,7 +226,11 @@ func (m *hintManager) put(id string, hintContext meeting.HintContext) (string, e
 				return nil, reason
 			}
 			return localHintProvider{d: m.d, gate: gate, admit: func(ctx context.Context) (context.Context, func(), error) {
-				return m.admit(ctx, id, sess)
+				reqCtx, done, err := sess.gate.admit(ctx)
+				if err == nil && m.afterAdmit != nil {
+					m.afterAdmit()
+				}
+				return reqCtx, done, err
 			}}, ""
 		},
 		Context: func() meeting.HintContext {
@@ -204,14 +242,21 @@ func (m *hintManager) put(id string, hintContext meeting.HintContext) (string, e
 			return sess.context
 		},
 		Captions: func(afterSeq int) []meeting.LiveSegment { return m.captions(id, afterSeq) },
-		Now:      m.now,
-		After:    m.after,
-		Log:      m.d.log,
+		Guard: func(effect func()) bool {
+			if m.beforeCommit != nil {
+				m.beforeCommit()
+			}
+			return sess.gate.run(effect)
+		},
+		Now:   m.now,
+		After: m.after,
+		Log:   m.d.log,
 	})
 	m.sessions[id] = sess
 	m.wg.Add(2)
 	go func() {
 		defer m.wg.Done()
+		defer close(sess.stopped)
 		sess.worker.Run(ctx)
 	}()
 	go func() {
@@ -221,13 +266,14 @@ func (m *hintManager) put(id string, hintContext meeting.HintContext) (string, e
 	session := sess.session
 	m.mu.Unlock()
 	if replaced != nil {
+		m.unpublished()
 		replaced.finish()
 	}
 	return session, nil
 }
 
-// watchLease ends an abandoned session when its lease runs out. Renewal only moves leaseUntil; the watcher
-// re-reads the deadline under the manager lock when a wait ends, so a stale timer cannot end a renewed session.
+// watchLease ends an abandoned session when its lease runs out. Renewal only moves the gate's deadline; the watcher
+// reads the clock and the deadline under the gate lock, so a stale timer cannot end a renewed session.
 func (m *hintManager) watchLease(id string, sess *hintSession) {
 	for {
 		m.mu.Lock()
@@ -235,18 +281,16 @@ func (m *hintManager) watchLease(id string, sess *hintSession) {
 			m.mu.Unlock()
 			return
 		}
-		// The clock is sampled under the same lock a renewal takes, so "expired" and "renewed" cannot both be
-		// decided on stale readings: while this session is current the watcher keeps watching its moving deadline.
-		now := m.now()
-		until := sess.leaseUntil
-		if !now.Before(until) {
+		expired, left := sess.gate.expire() // closes the gate when expired: close first, then unpublish
+		if expired {
 			delete(m.sessions, id)
 			m.mu.Unlock()
+			m.unpublished()
 			sess.finish()
 			return
 		}
 		m.mu.Unlock()
-		timer := m.after(until.Sub(now))
+		timer := m.after(left)
 		select {
 		case <-timer:
 		case <-sess.end:
@@ -262,9 +306,13 @@ func (m *hintManager) del(id string) {
 	}
 	m.mu.Lock()
 	sess := m.sessions[id]
+	if sess != nil {
+		sess.gate.close()
+	}
 	delete(m.sessions, id)
 	m.mu.Unlock()
 	if sess != nil {
+		m.unpublished()
 		sess.finish()
 	}
 }
@@ -283,53 +331,43 @@ func (m *hintManager) caption(id string, seg meeting.LiveSegment) {
 	}
 }
 
-// recordingEnded invalidates a reply in flight. It does not end the session or drop the ring: DELETE does that, and
-// the app may still read the hints already fetched while the recording finishes.
-func (m *hintManager) recordingEnded(id string) {
+func (m *hintManager) unpublished() {
+	if m.afterUnpublish != nil {
+		m.afterUnpublish()
+	}
+}
+
+// closeForRecordingEnd is the recording-end closer. Runner.Finish calls it under rosterMu BEFORE it writes the
+// queued status: from here no dispatch or reply commit of this meeting's session can pass the gate, and the request
+// in flight is cancelled. It does not end the session or drop the ring: DELETE does that, and the app may still read
+// the hints already fetched while the recording finishes.
+func (m *hintManager) closeForRecordingEnd(id string) {
 	if m == nil {
 		return
 	}
 	m.mu.Lock()
 	sess := m.sessions[id]
-	var cancel context.CancelFunc
 	if sess != nil {
-		cancel = sess.inflight
+		sess.gate.close()
+	}
+	m.mu.Unlock()
+}
+
+// revokeInflight cancels the request in flight and drops its reply without closing the gate: the live caption worker
+// stopped (captions turned off), and the session may serve a later one.
+func (m *hintManager) revokeInflight(id string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	sess := m.sessions[id]
+	if sess != nil {
+		sess.gate.revoke()
 	}
 	m.mu.Unlock()
 	if sess != nil {
 		sess.worker.Invalidate()
 	}
-	if cancel != nil {
-		cancel()
-	}
-}
-
-// admit is the final admission step of one model request, run after every slow check (settings, power state, slot
-// waits) and immediately before the request leaves. Under rosterMu (the recording-end status write's lock) it
-// validates the recording, the current session and its lease together, and registers the request's cancel function
-// with the session: a recording that ends afterwards cancels it (recordingEnded runs under the same lock), so a stale
-// authorization can never dispatch. done unregisters and cancels.
-func (m *hintManager) admit(ctx context.Context, id string, sess *hintSession) (context.Context, func(), error) {
-	m.d.rosterMu.Lock()
-	defer m.d.rosterMu.Unlock()
-	if !m.recording(id) {
-		return nil, nil, meeting.ErrHintHeld{Reason: "not_recording"}
-	}
-	reqCtx, cancel := context.WithCancel(ctx)
-	m.mu.Lock()
-	if m.sessions[id] != sess || !m.activeLocked(sess, m.now()) {
-		m.mu.Unlock()
-		cancel()
-		return nil, nil, meeting.ErrHintHeld{Reason: "no_session"}
-	}
-	sess.inflight = cancel
-	m.mu.Unlock()
-	return reqCtx, func() {
-		m.mu.Lock()
-		sess.inflight = nil
-		m.mu.Unlock()
-		cancel()
-	}, nil
 }
 
 // stateWithGate overlays the gates that make the loop off right now. The worker learns the same reason when the next
@@ -354,12 +392,12 @@ func (m *hintManager) read(id string, after int) (hintsAnswer, bool) {
 	}
 	recording := m.recording(id)
 	m.mu.Lock()
-	now := m.now()
 	sess := m.sessions[id]
-	active := m.activeLocked(sess, now)
+	active := sess != nil && !m.closed && sess.gate.renew()
 	var worker *meeting.HintWorker
+	open := false
 	if active {
-		sess.leaseUntil = now.Add(meeting.HintLease)
+		_, open, _ = sess.gate.state()
 		worker = sess.worker
 		out.Session = sess.session
 	}
@@ -370,6 +408,9 @@ func (m *hintManager) read(id string, after int) (hintsAnswer, bool) {
 		if out.State.Provider == "" {
 			out.State.Provider = hintLocalProviderName
 		}
+		// A gate closed while the meeting is still recording (a recording-end write that failed) can never serve
+		// again: ask the app for a new demand rather than leaving it on a dead session.
+		out.NeedsContext = recording && !open
 	} else {
 		out.NeedsContext = recording
 	}
@@ -383,12 +424,15 @@ func (m *hintManager) snapshot(id string) hintStatusAnswer {
 		return out
 	}
 	m.mu.Lock()
-	now := m.now()
 	sess := m.sessions[id]
-	active := m.activeLocked(sess, now)
+	var active bool
+	var left time.Duration
+	if sess != nil && !m.closed {
+		active, _, left = sess.gate.state()
+	}
 	if active {
 		out.Session = sess.session
-		out.LeaseS = math.Max(0, sess.leaseUntil.Sub(now).Seconds())
+		out.LeaseS = math.Max(0, left.Seconds())
 	}
 	m.mu.Unlock()
 	if active {
@@ -409,10 +453,12 @@ func (m *hintManager) stopAll() {
 	m.closed = true
 	sessions := make([]*hintSession, 0, len(m.sessions))
 	for id, sess := range m.sessions {
+		sess.gate.close()
 		sessions = append(sessions, sess)
 		delete(m.sessions, id)
 	}
 	m.mu.Unlock()
+	m.unpublished()
 	for _, sess := range sessions {
 		sess.finish()
 	}
@@ -422,6 +468,9 @@ func (m *hintManager) stopAll() {
 type hintPutRequest struct {
 	Notes    string `json:"notes"`
 	Language string `json:"language"`
+	// Demand is the app-generated token of one demand for hints (off to on, or a new recording). Optional: without
+	// it every PUT is a new session.
+	Demand string `json:"demand"`
 }
 
 func (d *Daemon) handleMeetingHintsPut(w http.ResponseWriter, r *http.Request) {
@@ -438,7 +487,11 @@ func (d *Daemon) handleMeetingHintsPut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("language must be at most %d characters", hintLanguageMaxChars))
 		return
 	}
-	session, err := d.hints.put(r.PathValue("id"), meeting.HintContext{Notes: in.Notes, Language: in.Language})
+	if utf8.RuneCountInString(in.Demand) > hintDemandMaxChars {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("demand must be at most %d characters", hintDemandMaxChars))
+		return
+	}
+	session, err := d.hints.put(r.PathValue("id"), meeting.HintContext{Notes: in.Notes, Language: in.Language}, in.Demand)
 	if err != nil {
 		if errors.Is(err, errHintNotRecording) {
 			writeErr(w, http.StatusConflict, "This meeting is not recording.")
@@ -466,8 +519,8 @@ type localHintProvider struct {
 	// gate is the session/recording/captions gate of the session that owns this call. Admission can outlive any of
 	// those, so hold checks it again before the request is sent.
 	gate func() string
-	// admit is the final step after every hold check: it validates recording, session and lease together and
-	// registers the request with the session; nil (tests that build a bare provider) skips it.
+	// admit is the final step after every hold check: the session gate authorizes the request and registers it for
+	// revocation; nil (tests that build a bare provider) skips it.
 	admit func(context.Context) (context.Context, func(), error)
 }
 
@@ -595,16 +648,21 @@ func (p localHintProvider) streamChild(ctx context.Context, system, user string,
 		return p.hintAdmissionError(err)
 	}
 	defer release()
+	// Everything that can block or fail is prepared before the final admission: the key read and the backend lookup.
+	key, err := p.d.notesKey()
+	if err != nil {
+		return err
+	}
+	backend, spawned := p.d.spawnedBackend()
 	ctx, done, err := p.admission(ctx)
 	if err != nil {
 		return err
 	}
 	defer done()
-	backend, spawned := p.d.spawnedBackend()
 	sent()
 	return meeting.HTTPChat{
 		BaseURL: base,
-		Key:     p.d.notesKey,
+		Key:     func() (string, error) { return key, nil },
 		Model:   backend.Model(spawned),
 		Extra:   backend.ThinkingOff(),
 	}.Stream(ctx, hintChatRequest(system, user), onDelta)

@@ -15,7 +15,7 @@ final class CueCardHintsTests: XCTestCase {
         var status: LiveHintsState.Status = .idle
         var reason: String?
         private(set) var reads: [(id: String, after: Int, hintsAfter: Int?)] = []
-        private(set) var puts: [(id: String, notes: String, language: String)] = []
+        private(set) var puts: [(id: String, notes: String, language: String, demand: String)] = []
         private(set) var deletes: [String] = []
 
         func read(_ id: String, _ after: Int, _ hintsAfter: Int?) async throws -> LiveAnswer {
@@ -29,8 +29,8 @@ final class CueCardHintsTests: XCTestCase {
             return LiveAnswer(captions: [], next: after, state: LiveCaptionState(recording: true), hints: hints)
         }
 
-        func put(_ id: String, _ notes: String, _ language: String) async throws -> String {
-            puts.append((id, notes, language))
+        func put(_ id: String, _ notes: String, _ language: String, _ demand: String) async throws -> String {
+            puts.append((id, notes, language, demand))
             return "h-1"
         }
 
@@ -70,7 +70,7 @@ final class CueCardHintsTests: XCTestCase {
             let poll = poll
             let notesPause = notesPause
             source = LiveCaptionsSource(read: { try await daemon.read($0, $1, $2) }, pause: { await poll.sleep($0) })
-            hints = LiveHints(defaults: defaults, source: source, put: { try await daemon.put($0, $1, $2) },
+            hints = LiveHints(defaults: defaults, source: source, put: { try await daemon.put($0, $1, $2, $3) },
                               delete: { try await daemon.delete($0) }, notes: { [defaults] in CueCardStore.text(defaults) },
                               language: { "en" }, recordingID: { [box] in box.id },
                               pause: { await notesPause.sleep($0) })

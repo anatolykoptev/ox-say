@@ -173,7 +173,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// the Settings switch. Off until the user turns it on; the call's text goes to the notes model only then.
     private lazy var liveHints = LiveHints(
         defaults: .standard, source: liveCaptions,
-        put: { [unowned self] id, notes, language in try await self.studioClient.putHints(id: id, notes: notes, language: language) },
+        put: { [unowned self] id, notes, language, demand in
+            try await self.studioClient.putHints(id: id, notes: notes, language: language, demand: demand)
+        },
         delete: { [unowned self] id in try await self.studioClient.deleteHints(id: id) },
         notes: { CueCardStore.text(.standard) },
         // The hints and their labels are written in the language of the interface ("ru" or "en").

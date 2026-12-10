@@ -118,7 +118,7 @@ final class LiveHintsTests: XCTestCase {
     func testTheSessionCalls() async throws {
         var requests: [URLRequest] = []
         let c = client({ requests.append($0) })
-        let session = try await c.putHints(id: "m1", notes: String(repeating: "n", count: 20_050), language: "ru")
+        let session = try await c.putHints(id: "m1", notes: String(repeating: "n", count: 20_050), language: "ru", demand: "d-1")
         XCTAssertEqual(session, "h-1")
         let put = requests[0]
         XCTAssertEqual(put.httpMethod, "PUT")
@@ -126,17 +126,18 @@ final class LiveHintsTests: XCTestCase {
         let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: XCTUnwrap(put.httpBody)) as? [String: String])
         XCTAssertEqual(body["notes"]?.count, 20_000)
         XCTAssertEqual(body["language"], "ru")
+        XCTAssertEqual(body["demand"], "d-1")
         try await c.deleteHints(id: "m1")
         XCTAssertEqual(requests[1].httpMethod, "DELETE")
         XCTAssertEqual(requests[1].url?.path, "/v1/meetings/m1/hints")
         do {
-            _ = try await client({ _ in }, status: 409, body: #"{"error":{"message":"not recording"}}"#).putHints(id: "m1", notes: "", language: "")
+            _ = try await client({ _ in }, status: 409, body: #"{"error":{"message":"not recording"}}"#).putHints(id: "m1", notes: "", language: "", demand: "d")
             XCTFail("a meeting that is not recording refuses")
         } catch StudioError.refused(let status, _) {
             XCTAssertEqual(status, 409)
         }
         do {
-            _ = try await c.putHints(id: "../x", notes: "", language: "")
+            _ = try await c.putHints(id: "../x", notes: "", language: "", demand: "d")
             XCTFail("an id that is not one plain segment must not be sent")
         } catch {
             XCTAssertEqual(error as? StudioError, .badResponse)
@@ -156,7 +157,7 @@ final class LiveHintsTests: XCTestCase {
         var status: LiveHintsState.Status = .idle
         var reason: String?
         private(set) var reads: [(id: String, after: Int, hintsAfter: Int?)] = []
-        private(set) var puts: [(id: String, notes: String, language: String)] = []
+        private(set) var puts: [(id: String, notes: String, language: String, demand: String)] = []
         private(set) var deletes: [String] = []
         /// Holds a read until released, to put a demand change inside a request.
         var gate: CheckedContinuation<Void, Never>?
@@ -183,8 +184,8 @@ final class LiveHintsTests: XCTestCase {
             return LiveAnswer(captions: captions, next: captions.last?.seq ?? after, state: LiveCaptionState(recording: recording), hints: hints)
         }
 
-        func put(_ id: String, _ notes: String, _ language: String) async throws -> String {
-            puts.append((id, notes, language))
+        func put(_ id: String, _ notes: String, _ language: String, _ demand: String) async throws -> String {
+            puts.append((id, notes, language, demand))
             log.append("put")
             if holdNextPut {
                 holdNextPut = false
@@ -348,7 +349,7 @@ final class LiveHintsTests: XCTestCase {
         let source = makeSource(d, ticker)
         let box = Box(recording)
         let defaults = UserDefaults(suiteName: "live-hints-\(UUID().uuidString)")!
-        let hints = LiveHints(defaults: defaults, source: source, put: { try await d.put($0, $1, $2) }, delete: { try await d.delete($0) },
+        let hints = LiveHints(defaults: defaults, source: source, put: { try await d.put($0, $1, $2, $3) }, delete: { try await d.delete($0) },
                               notes: { box.notes }, language: { "" }, recordingID: { box.id }, pause: { await notesPause.sleep($0) })
         if on { hints.setOn(true) }
         return Rig(d: d, ticker: ticker, source: source, hints: hints, notesPause: notesPause, recording: box)
@@ -470,6 +471,30 @@ final class LiveHintsTests: XCTestCase {
         await settle()
         XCTAssertEqual(r.d.puts.count, 2)
         XCTAssertEqual(r.d.puts.dropFirst().first?.notes, "abc")
+        stop(r)
+    }
+
+    /// The demand token names one demand: a notes edit and a resend keep it (the daemon keeps its session and hints), a
+    /// new demand (the card hidden and shown again, or another recording) gets a new one.
+    /// Mutation: LiveHints.reconcile, delete the `demandToken = ...` line (a constant token) -> RED on the second half;
+    /// regenerate it in `send` -> RED on the first.
+    func testTheDemandTokenSurvivesEditsAndChangesWithTheDemand() async {
+        let r = rig()
+        r.hints.setConsumer(.card, wants: true)
+        await until("first put") { r.d.puts.count == 1 }
+        let first = r.d.puts[0].demand
+        XCTAssertFalse(first.isEmpty)
+        r.recording.notes = "edited"
+        r.hints.notesChanged()
+        await settle()
+        r.notesPause.release()
+        await until("edit put") { r.d.puts.count == 2 }
+        XCTAssertEqual(r.d.puts[1].demand, first, "a notes edit is the same demand")
+        r.hints.setConsumer(.card, wants: false)
+        await until("delete") { r.d.deletes == ["m1"] }
+        r.hints.setConsumer(.card, wants: true)
+        await until("third put") { r.d.puts.count == 3 }
+        XCTAssertNotEqual(r.d.puts[2].demand, first, "off to on is a new demand")
         stop(r)
     }
 
