@@ -30,6 +30,12 @@ public enum HintsReadiness: Equatable {
     case modelEngineFailed
     /// Notes run on a model server that is configured or discovered: /status does not ask it, so nothing here proves it answers.
     case modelUnconfirmed
+    /// The external model server did not answer the daemon's probe.
+    case modelNotAnswering
+    /// It answers but does not serve the notes model.
+    case modelNotServed(model: String)
+    /// The daemon cannot read the server's key.
+    case modelKeyUnreadable
     case ready
 
     /// The one button a row may carry.
@@ -50,7 +56,7 @@ public enum HintsReadiness: Equatable {
     /// First match wins; the order is the precedence (Meetings off wins over captions off).
     public static func resolve(on: Bool, meetingsEnabled: Bool, captionsOn: Bool, captionsVerified: Bool,
                                captionsSaving: Bool = false, notesWriter: NotesWriterState,
-                               notesExternal: Bool = false) -> HintsReadiness {
+                               notesExternal: Bool = false, notesReach: NotesReachability = .unknown) -> HintsReadiness {
         guard on else { return .off }
         guard meetingsEnabled else { return .needsMeetings }
         guard !captionsSaving else { return .checkingCaptions }
@@ -62,7 +68,15 @@ public enum HintsReadiness: Equatable {
         case .downloadFailed(let why): return .modelDownloadFailed(why)
         case .unavailable(let why): return .modelUnavailable(why)
         case .engineFailed: return .modelEngineFailed
-        case .ready: return notesExternal ? .modelUnconfirmed : .ready
+        case .ready:
+            guard notesExternal else { return .ready }
+            switch notesReach {
+            case .unknown: return .modelUnconfirmed
+            case .reachable: return .ready
+            case .notAnswering: return .modelNotAnswering
+            case .modelNotServed(let model): return .modelNotServed(model: model)
+            case .keyUnreadable: return .modelKeyUnreadable
+            }
         }
     }
 
@@ -70,13 +84,14 @@ public enum HintsReadiness: Equatable {
     public static func resolve(on: Bool, _ values: MeetingSettingsValues, captionsSaving: Bool = false) -> HintsReadiness {
         resolve(on: on, meetingsEnabled: values.enabled, captionsOn: values.liveCaptions,
                 captionsVerified: values.liveCaptionsVerified, captionsSaving: captionsSaving,
-                notesWriter: values.notesWriter, notesExternal: values.notesExternal)
+                notesWriter: values.notesWriter, notesExternal: values.notesExternal, notesReach: values.notesReach)
     }
 
     public var symbol: String? {
         switch self {
         case .off: return "lightbulb.slash"
-        case .needsMeetings, .needsCaptions, .modelDownloadFailed, .modelUnavailable, .modelEngineFailed: return "exclamationmark.triangle.fill"
+        case .needsMeetings, .needsCaptions, .modelDownloadFailed, .modelUnavailable, .modelEngineFailed,
+             .modelNotAnswering, .modelNotServed, .modelKeyUnreadable: return "exclamationmark.triangle.fill"
         case .captionsUnknown, .modelUnconfirmed: return "questionmark.circle"
         case .checkingCaptions: return "clock"
         case .modelMissing: return "arrow.down.circle"
@@ -88,7 +103,8 @@ public enum HintsReadiness: Equatable {
     public var tone: Tone {
         switch self {
         case .off, .captionsUnknown, .checkingCaptions, .modelMissing, .modelDownloading, .modelUnconfirmed: return .secondary
-        case .needsMeetings, .needsCaptions, .modelDownloadFailed, .modelUnavailable, .modelEngineFailed: return .orange
+        case .needsMeetings, .needsCaptions, .modelDownloadFailed, .modelUnavailable, .modelEngineFailed,
+             .modelNotAnswering, .modelNotServed, .modelKeyUnreadable: return .orange
         case .ready: return .green
         }
     }
@@ -102,6 +118,9 @@ public enum HintsReadiness: Equatable {
         case .checkingCaptions: return .hintsStatusCheckingCaptions
         case .modelEngineFailed: return .settingsNotesWriterEngineFailed
         case .modelUnconfirmed: return .hintsStatusModelUnconfirmed
+        case .modelNotAnswering: return .hintsStatusModelNotAnswering
+        case .modelNotServed: return .hintsStatusModelNotServed
+        case .modelKeyUnreadable: return .hintsStatusModelKeyUnreadable
         case .needsCaptions: return .hintsNeedCaptions
         case .modelMissing: return .hintsStatusModelMissing
         case .modelDownloading: return nil
@@ -110,13 +129,19 @@ public enum HintsReadiness: Equatable {
         }
     }
 
+    /// The sentence as shown: `message` with the model's id filled in where the sentence names it.
+    public var messageText: String? {
+        if case .modelNotServed(let model) = self { return String(format: L10nKey.hintsStatusModelNotServed.text, model.isEmpty ? "?" : model) }
+        return message?.text
+    }
+
     public var action: Action? {
         switch self {
         case .needsMeetings: return .goToMeetings
         case .needsCaptions: return .turnOnCaptions
         case .modelMissing, .modelDownloadFailed: return .downloadModel
         case .off, .captionsUnknown, .checkingCaptions, .modelDownloading, .modelUnavailable, .modelEngineFailed,
-             .modelUnconfirmed, .ready: return nil
+             .modelUnconfirmed, .modelNotAnswering, .modelNotServed, .modelKeyUnreadable, .ready: return nil
         }
     }
 

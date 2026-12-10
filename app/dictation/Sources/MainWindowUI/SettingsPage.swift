@@ -156,8 +156,8 @@ struct SettingsPage: View {
                     ProgressView(value: Double(percent), total: 100).frame(width: 110)
                     Text("\(percent)%").monospacedDigit().foregroundStyle(.secondary)
                 }
-            } else if let message = readiness.message {
-                Label(message.text, systemImage: readiness.symbol ?? "circle")
+            } else if let message = readiness.messageText {
+                Label(message, systemImage: readiness.symbol ?? "circle")
                     .labelStyle(.titleAndIcon).foregroundStyle(readiness.tone.color).multilineTextAlignment(.trailing)
             }
             if let action = readiness.action {

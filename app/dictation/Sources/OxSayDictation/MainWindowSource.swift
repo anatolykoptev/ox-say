@@ -519,6 +519,7 @@ final class MainWindowSource {
                 await status.value
                 // The settings read may have finished before /status: the writer row follows the status of this pass.
                 applyNotesStatus(host.daemonStatus()?.notes)
+                await probeNotesReachability()
                 updateDesignAvailability()
                 speakSource.statusRead()
                 cleanSource.statusRead()
@@ -615,9 +616,25 @@ final class MainWindowSource {
 
     /// The notes model's row of Settings from a daemon status: the writer state, and whether the notes run on a server that
     /// was only configured or discovered (`engine == "external"`), whose reachability /status does not check.
-    private func applyNotesStatus(_ notes: NotesStatus?) {
+    /// `reach` is the daemon's last probe of that server: a new answer replaces the old one, nil keeps it (the settings
+    /// read re-applies the status without a probe), and a status that is not external forgets it.
+    private func applyNotesStatus(_ notes: NotesStatus?, reach: NotesReachability? = nil) {
         model.data.meetingSettings.notesWriter = NotesWriterState.of(notes)
-        model.data.meetingSettings.notesExternal = notes?.engine == "external"
+        let external = notes?.engine == "external"
+        model.data.meetingSettings.notesExternal = external
+        if !external {
+            model.data.meetingSettings.notesReach = .unknown
+        } else if let reach {
+            model.data.meetingSettings.notesReach = reach
+        }
+    }
+
+    /// One probe of the external notes server per refresh pass (Settings appearing and every settings refresh), never for
+    /// a local engine. A daemon that cannot be asked keeps the last answer; an older one without the route is `unknown`.
+    private func probeNotesReachability() async {
+        guard let notes = host.daemonStatus()?.notes, notes.engine == "external" else { return }
+        let reach = try? await host.client.notesModelReachability()
+        applyNotesStatus(host.daemonStatus()?.notes, reach: reach)
     }
 
     /// Whether «Описать словами» can be used, from the daemon's last /status.

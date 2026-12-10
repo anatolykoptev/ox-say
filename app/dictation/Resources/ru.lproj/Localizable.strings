@@ -253,6 +253,9 @@
 "hints.status.turn_on_captions" = "Включить субтитры";
 "hints.status.model_missing" = "Модель заметок ещё не скачана.";
 "hints.status.checking_captions" = "Проверяю субтитры…";
+"hints.status.model_not_answering" = "Сервер модели заметок не отвечает.";
+"hints.status.model_not_served" = "Сервер модели заметок не отдаёт модель %@.";
+"hints.status.model_key_unreadable" = "Не удаётся прочитать ключ сервера модели заметок.";
 "hints.status.model_unconfirmed" = "Модель заметок работает на отдельном сервере; OxSay не проверяет, отвечает ли он.";
 "settings.llm_endpoint.section" = "Модель для других приложений";
 "cuecard.hints" = "Подсказки во время звонка";

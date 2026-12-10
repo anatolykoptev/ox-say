@@ -258,6 +258,9 @@
 "hints.status.turn_on_captions" = "Turn on captions";
 "hints.status.model_missing" = "The notes model is not downloaded yet.";
 "hints.status.checking_captions" = "Checking captions…";
+"hints.status.model_not_answering" = "The notes model server is not answering.";
+"hints.status.model_not_served" = "The notes model server does not serve model %@.";
+"hints.status.model_key_unreadable" = "Can't read the notes model server's key.";
 "hints.status.model_unconfirmed" = "The notes model runs on a separate server; OxSay does not check that it answers.";
 "settings.llm_endpoint.section" = "Model for other apps";
 "cuecard.hints" = "Live hints";

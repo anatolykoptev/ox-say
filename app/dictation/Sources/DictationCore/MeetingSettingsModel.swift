@@ -160,13 +160,16 @@ public struct MeetingSettingsValues: Equatable {
     /// The notes run on a model server that is already up (configured or discovered), not on the daemon's own child:
     /// /status names it without asking it, so "available" does not prove it answers.
     public var notesExternal: Bool
+    /// Whether that server answered the daemon's last probe; `unknown` for a local engine and until the first answer.
+    public var notesReach: NotesReachability
     /// The endpoint for other local apps, as the daemon answered it.
     public var llmEndpoint: LLMEndpointValues
 
     public init(enabled: Bool, callMode: CallGlobalMode, apps: [CallApp], folderPath: String, folderSyncsICloud: Bool = false,
                 retention: MeetingRetention, retentionVerified: Bool = true, liveCaptions: Bool = false,
                 liveCaptionsDefault: Bool? = nil, liveCaptionsVerified: Bool = true, yourName: String, yourNameFallback: String,
-                notesWriter: NotesWriterState, notesExternal: Bool = false, llmEndpoint: LLMEndpointValues = LLMEndpointValues()) {
+                notesWriter: NotesWriterState, notesExternal: Bool = false, notesReach: NotesReachability = .unknown,
+                llmEndpoint: LLMEndpointValues = LLMEndpointValues()) {
         self.enabled = enabled
         self.callMode = callMode
         self.apps = apps
@@ -181,6 +184,7 @@ public struct MeetingSettingsValues: Equatable {
         self.yourNameFallback = yourNameFallback
         self.notesWriter = notesWriter
         self.notesExternal = notesExternal
+        self.notesReach = notesReach
         self.llmEndpoint = llmEndpoint
     }
 }
