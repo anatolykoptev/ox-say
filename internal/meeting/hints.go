@@ -56,6 +56,13 @@ const (
 	hintUnitRunes    = 160
 )
 
+// HintLease and HintMaxTokens are the contract values the daemon-side session manager and provider use; the
+// lowercase constants above remain their single definition.
+const (
+	HintLease     = hintLease
+	HintMaxTokens = hintMaxTokens
+)
+
 // HintOutcome is how one provider call ended. HintHeld did not run; HintFailed ran or tried to run and failed.
 type HintOutcome int
 
@@ -314,8 +321,9 @@ type hintUnit struct {
 
 // Units is one raw evidence snapshot: the notes text and captions exactly as one prompt saw them, split into units.
 // It identifies a snapshot (Version, SameSnapshot) and cannot ground a reply: only the PromptEvidence a prompt was
-// built from can. Version is a hash of the notes text and the last caption sequence; a worker compares it with the
-// current snapshot and drops a reply whose version no longer matches after a notes edit or a new caption.
+// built from can. Version is a hash of the notes text and the last caption sequence; the worker rebuilds the current
+// evidence at the prompt's caption horizon and compares that snapshot, so a notes edit drops the reply while captions
+// appended after the horizon do not.
 type Units struct {
 	Version    string
 	notes      []hintUnit
