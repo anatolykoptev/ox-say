@@ -89,6 +89,53 @@ public enum CueCardFrames {
     }
 }
 
+/// The card's size, remembered per display UUID: `[displayKey: [width, height]]`. The card has no place of its own
+/// any more (the plate's spot is the surface's anchor, `SurfaceGeometry`), so only the size is kept. It replaces
+/// `CueCardFrames`: the first `load` reads `cuecard.frames` once into this key and removes the old one.
+public enum CueCardSizes {
+    public static let key = "cuecard.sizes"
+
+    /// Every well-formed entry; one bad entry is skipped on its own (see `CueCardFrames.load`). Migrates first.
+    public static func load(_ d: UserDefaults) -> [String: NSSize] {
+        migrate(d)
+        return read(d)
+    }
+
+    public static func size(for displayKey: String, _ d: UserDefaults) -> NSSize? { load(d)[displayKey] }
+
+    public static func save(_ size: NSSize, for displayKey: String, _ d: UserDefaults) {
+        var all = load(d)
+        all[displayKey] = size
+        write(all, d)
+    }
+
+    private static func read(_ d: UserDefaults) -> [String: NSSize] {
+        guard let raw = d.dictionary(forKey: key) else { return [:] }
+        var sizes: [String: NSSize] = [:]
+        for (display, value) in raw {
+            guard let n = value as? [Double], n.count == 2 else { continue }
+            sizes[display] = NSSize(width: n[0], height: n[1])
+        }
+        return sizes
+    }
+
+    private static func write(_ sizes: [String: NSSize], _ d: UserDefaults) {
+        d.set(sizes.mapValues { [Double($0.width), Double($0.height)] }, forKey: key)
+    }
+
+    /// `cuecard.frames` -> `cuecard.sizes`, origins dropped. An existing size wins over a migrated one; the old key is
+    /// removed whenever it is present, so a second run changes nothing.
+    private static func migrate(_ d: UserDefaults) {
+        guard d.object(forKey: CueCardFrames.key) != nil else { return }
+        var sizes = read(d)
+        for (display, f) in CueCardFrames.load(d) where sizes[display] == nil {
+            sizes[display] = NSSize(width: f[2], height: f[3])
+        }
+        write(sizes, d)
+        d.removeObject(forKey: CueCardFrames.key)
+    }
+}
+
 /// Where the card goes on a display and how big it may be. Pure, so it is tested without a panel.
 public enum CueCardPlacement {
     public static let defaultSize = NSSize(width: 380, height: 260)
