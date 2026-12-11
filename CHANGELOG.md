@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.50](https://github.com/anatolykoptev/ox-say/compare/v0.1.49...v0.1.50) (2026-12-11)
+
+
+### Fixed
+
+* **daemon:** reachable confirms an unlisted model with one chat ping ([#817](https://github.com/anatolykoptev/ox-say/issues/817)) ([346674b](https://github.com/anatolykoptev/ox-say/commit/346674b72774f9e2ddb3ff6a88b45b8557759167))
+* **meeting:** a recording started during a call stops when the call ends ([#819](https://github.com/anatolykoptev/ox-say/issues/819)) ([90f60cd](https://github.com/anatolykoptev/ox-say/commit/90f60cd1e8b9338ee2ee955cbc8a10ac2aac0cfd))
+
 ## [0.1.49](https://github.com/anatolykoptev/ox-say/compare/v0.1.48...v0.1.49) (2026-12-10)
 
 
