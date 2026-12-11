@@ -223,7 +223,13 @@ public enum MeetingURL {
 /// Debounced both ways — a mute releases the browser's microphone for a while,
 /// and a call that is only muted still plays the other side's voice.
 public struct CallTracker {
-    public enum Origin: Equatable { case manual, auto }
+    public enum Origin: Equatable {
+        case manual, manualInCall, auto
+
+        /// The recording belongs to a call and ends with it: an automatic one, or one the user started during a call.
+        /// A plain manual recording (an in-person meeting) does not.
+        public var endsWithCall: Bool { self == .auto || self == .manualInCall }
+    }
 
     public enum Action: Equatable {
         case nothing
@@ -276,19 +282,19 @@ public struct CallTracker {
     /// One observation. `call` is the detected source or nil; `bundleID` is the app
     /// that holds it (a change of source or app starts a new call episode);
     /// `themActive` is whether the other side was audible lately; `recording` is
-    /// nil when idle, else how the recording began (only an auto-started one is
-    /// stopped here); `callUnreadable` says a browser held the microphone but its
+    /// nil when idle, else how the recording began (only one started for a call —
+    /// auto or while a call was live — is stopped here); `callUnreadable` says a browser held the microphone but its
     /// tab could not be read — one such tick does not break the debounce.
     /// `heldOnly` says `call` is only the current episode's memory (its browser
     /// still holds the microphone, the page in front is not a call page): it keeps
     /// the episode's identity — a decline or a user stop stands — but is not a live
-    /// call: it never starts or offers a recording, and an auto recording's silence
+    /// call: it never starts or offers a recording, and a call recording's silence
     /// timer keeps running. Ignored unless `call` is the current episode.
     public mutating func observe(now: Date, call: String?, themActive: Bool, recording: Origin?,
                                  bundleID: String? = nil, callUnreadable: Bool = false, heldOnly: Bool = false) -> Action {
         let key = call.map { Self.key(call: $0, bundleID: bundleID) }
         let held = heldOnly && key != nil && key == episode
-        if held, recording != .auto {
+        if held, recording?.endsWithCall != true {
             // The call page is not in front but the browser still holds the microphone:
             // the episode goes on, nothing is offered, and the debounce starts over when
             // the call page returns.
@@ -330,8 +336,7 @@ public struct CallTracker {
         }
         unreadableTicks = 0
         callSince = nil
-        switch recording {
-        case .auto:
+        if let r = recording, r.endsWithCall {
             idleSince = nil
             if themActive {
                 quietSince = nil
@@ -344,10 +349,10 @@ public struct CallTracker {
                     return .stopRecording
                 }
             }
-        case .manual:
+        } else if recording == .manual {
             quietSince = nil
             idleSince = nil
-        case nil:
+        } else {
             // No call, no recording: after endAfter the call episode is over and the next one is new.
             quietSince = nil
             if idleSince == nil { idleSince = now }
@@ -376,7 +381,7 @@ public struct CallWatch {
         public var call: CallDetector.Detection.Call?
         /// `call` is the episode's memory, not a page that reads as a call right
         /// now: the tracker keeps its decline / user stop, never starts a recording
-        /// from it, and lets an auto recording's silence timer run.
+        /// from it, and lets a call recording's silence timer run.
         public var heldOnly = false
         /// What the tracker made of the round.
         public var action: CallTracker.Action

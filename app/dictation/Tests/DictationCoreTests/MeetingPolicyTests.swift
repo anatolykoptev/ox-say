@@ -330,12 +330,35 @@ final class RetryTests: XCTestCase {
 final class MeetingPolicyTests: XCTestCase {
     /// Turning calls off mid-call must not orphan an auto recording's silence auto-stop.
     /// Mutation (F4): MeetingPolicy.watcherShouldRun, `mode != .off ||` -> `true ||` (or drop the .off test) -> RED.
+    /// Mutation: `recording?.endsWithCall == true` -> `false` -> RED (an auto recording is orphaned).
     func testTheWatcherKeepsRunningUnderAnAutoRecording() {
         XCTAssertTrue(MeetingPolicy.watcherShouldRun(mode: .off, recording: .auto))
         XCTAssertFalse(MeetingPolicy.watcherShouldRun(mode: .off, recording: .manual))
         XCTAssertFalse(MeetingPolicy.watcherShouldRun(mode: .off, recording: nil))
         XCTAssertTrue(MeetingPolicy.watcherShouldRun(mode: .ask, recording: nil))
         XCTAssertTrue(MeetingPolicy.watcherShouldRun(mode: .auto, recording: nil))
+    }
+
+    /// A recording the user started while a call was live needs the watcher even after calls are turned off: its
+    /// call-end stop is the watcher's. A plain manual recording (no call) does not keep it running.
+    /// Mutation: MeetingPolicy.watcherShouldRun, `recording?.endsWithCall == true` -> `recording == .auto` -> RED.
+    func testTheWatcherKeepsRunningUnderAManualInCallRecording() {
+        XCTAssertTrue(MeetingPolicy.watcherShouldRun(mode: .off, recording: .manualInCall))
+        XCTAssertFalse(MeetingPolicy.watcherShouldRun(mode: .off, recording: .manual))
+    }
+
+    /// How a start is stored is a pure decision: a manual start made for a call — offered by its prompt, or while a
+    /// FRESH call is live — is `.manualInCall` and ends with the call; the held-browser memory alone or no call leaves
+    /// it `.manual`. An automatic start stays `.auto`.
+    /// Mutation: MeetingPolicy.recordingOrigin, `offered || freshCall` -> `offered` -> RED (a fresh-only start stays
+    /// `.manual`); `requested == .manual` -> `true` -> RED (an auto start becomes `.manualInCall`).
+    func testTheStoredOriginFollowsTheCall() {
+        XCTAssertEqual(MeetingPolicy.recordingOrigin(requested: .manual, offered: false, freshCall: true), .manualInCall)
+        XCTAssertEqual(MeetingPolicy.recordingOrigin(requested: .manual, offered: false, freshCall: false), .manual)
+        XCTAssertEqual(MeetingPolicy.recordingOrigin(requested: .manual, offered: true, freshCall: false), .manualInCall)
+        XCTAssertEqual(MeetingPolicy.recordingOrigin(requested: .auto, offered: false, freshCall: false), .auto)
+        XCTAssertEqual(MeetingPolicy.recordingOrigin(requested: .auto, offered: false, freshCall: true), .auto)
+        XCTAssertEqual(MeetingPolicy.recordingOrigin(requested: .auto, offered: true, freshCall: true), .auto)
     }
 
     /// A manual start during an install asks the user to wait.

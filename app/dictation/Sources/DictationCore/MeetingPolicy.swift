@@ -232,10 +232,18 @@ public enum MeetingPolicy {
     public enum CallStart: Equatable { case start, prompt, ignore }
     public enum ManualStart: Equatable { case go, waitForInstall }
 
-    /// The call watcher runs while the global mode is not `off`, and also while an automatic recording is
-    /// running even if the user turned calls off meanwhile: its silence auto-stop needs the watcher.
+    /// The call watcher runs while the global mode is not `off`, and also while a recording that belongs to a call
+    /// (automatic, or started by the user during one) is running even if the user turned calls off meanwhile:
+    /// its silence auto-stop needs the watcher.
     public static func watcherShouldRun(mode: CallGlobalMode, recording: CallTracker.Origin?) -> Bool {
-        mode != .off || recording == .auto
+        mode != .off || recording?.endsWithCall == true
+    }
+
+    /// How a start is stored: a manual one made for a call — offered by its prompt, or while a FRESH call is live —
+    /// belongs to that call and ends with it (`.manualInCall`); a plain manual one stays `.manual`. An automatic start
+    /// stays `.auto`.
+    public static func recordingOrigin(requested: CallTracker.Origin, offered: Bool, freshCall: Bool) -> CallTracker.Origin {
+        requested == .manual && (offered || freshCall) ? .manualInCall : requested
     }
 
     public static func manualStart(installing: Bool) -> ManualStart { installing ? .waitForInstall : .go }
