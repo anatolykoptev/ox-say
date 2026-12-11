@@ -560,16 +560,23 @@ func (g *HintGate) takeLines() []string {
 	return out
 }
 
+// tailTooLong reports whether the buffered unterminated tail outgrew hintLineMax.
+func (g *HintGate) tailTooLong() bool { return len(g.buf) > hintLineMax }
+
 // Feed appends one content delta and returns every complete line the reply is known not to hold back for [skip].
 // ErrHintLineTooLong means the unterminated tail outgrew hintLineMax: the buffered tail is discarded and the caller
 // ends the reply as failed.
 func (g *HintGate) Feed(delta string) ([]string, error) {
 	g.buf += delta
 	if g.skipPending() {
+		if g.tailTooLong() {
+			g.buf = ""
+			return nil, ErrHintLineTooLong
+		}
 		return nil, nil
 	}
 	lines := g.takeLines()
-	if len(g.buf) > hintLineMax {
+	if g.tailTooLong() {
 		g.buf = ""
 		return lines, ErrHintLineTooLong
 	}
