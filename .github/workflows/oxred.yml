@@ -1,0 +1,38 @@
+name: oxred
+
+# Runs oxred (https://github.com/anatolykoptev/oxred) on every pull request:
+# does each new or changed Go test fail when the production change is
+# reverted? Informational: `fail-on: none` keeps a verdict from failing the
+# job; a broken run (no readable verdict, ERROR, USAGE) still does. The text
+# report lands in the job summary and the JSON summary is uploaded as artifact
+# `ox-say-<pr>`, the name red-check reads the CI verdict from.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oxred-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  oxred:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # oxred needs both the PR base and head commits
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # Same as ci.yml: the newest 1.27.x, not the `go 1.27.0` floor in go.mod.
+          go-version: '1.27'
+      - uses: anatolykoptev/oxred@v0.2.6
+        with:
+          fail-on: none
+          json-path: ox-say-${{ github.event.pull_request.number }}.json
