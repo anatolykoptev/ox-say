@@ -688,6 +688,65 @@ func TestHintGateBoundsALineWithoutANewline(t *testing.T) {
 	}
 }
 
+// Mutation: removing the new bound check from the skipPending branch turns this RED BY ASSERTION.
+func TestHintGateBoundsAWhitespaceOnlyReply(t *testing.T) {
+	var gate HintGate
+	chunk := strings.Repeat(" ", 1024)
+	var err error
+	for i := 0; i < hintLineMax/1024+2 && err == nil; i++ {
+		_, err = gate.Feed(chunk)
+	}
+	if !errors.Is(err, ErrHintLineTooLong) {
+		t.Fatalf("Feed after more than %d bytes of spaces without a newline = %v, want ErrHintLineTooLong", hintLineMax, err)
+	}
+	if len(gate.buf) > hintLineMax {
+		t.Fatalf("the gate still holds %d bytes", len(gate.buf))
+	}
+}
+
+// Mutation: changing the comparison in tailTooLong from > to >= turns this RED BY ASSERTION.
+func TestHintGateAcceptsExactlyTheLineBoundOfPendingWhitespace(t *testing.T) {
+	var gate HintGate
+	if _, err := gate.Feed(strings.Repeat(" ", hintLineMax)); err != nil {
+		t.Fatalf("Feed of exactly %d bytes of spaces = %v, want no error", hintLineMax, err)
+	}
+	if _, err := gate.Feed(" "); !errors.Is(err, ErrHintLineTooLong) {
+		t.Fatalf("Feed of one more byte = %v, want ErrHintLineTooLong", err)
+	}
+}
+
+func TestHintGateKeepsAShortSkipPrefixWithLeadingSpace(t *testing.T) {
+	var gate HintGate
+	lines, err := gate.Feed("  [sk")
+	if err != nil || len(lines) != 0 {
+		t.Fatalf("Feed(%q) = %q, %v; want no lines and no error", "  [sk", lines, err)
+	}
+	lines, err = gate.Feed("ip]")
+	if err != nil || len(lines) != 0 {
+		t.Fatalf("Feed(%q) = %q, %v; want no lines and no error", "ip]", lines, err)
+	}
+	if _, skipped := gate.Close(); !skipped {
+		t.Fatal("Close did not report the [skip] reply as skipped")
+	}
+}
+
+func TestHintGateAcceptsALongDeltaOfCompleteLines(t *testing.T) {
+	var gate HintGate
+	line := "{\"t\":\"ask\",\"text\":\"x\"}\n"
+	delta := strings.Repeat(line, hintLineMax/len(line)+2)
+	lines, err := gate.Feed(delta)
+	if err != nil {
+		t.Fatalf("Feed of %d bytes of complete lines = %v; want nil error", len(delta), err)
+	}
+	want := hintLineMax/len(line) + 2
+	if len(lines) != want {
+		t.Fatalf("Feed returned %d lines, want %d", len(lines), want)
+	}
+	if len(gate.buf) != 0 {
+		t.Fatalf("the gate still holds %d bytes", len(gate.buf))
+	}
+}
+
 // Codex gate review of #796 at 84f714c, MINOR hints.go:118: ordinary captions must not push a pending question.
 func TestOrdinaryCaptionsDoNotDelayAPendingQuestion(t *testing.T) {
 	start := hintTestTime()
