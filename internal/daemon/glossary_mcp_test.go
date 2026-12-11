@@ -98,6 +98,46 @@ func TestMCPGlossaryAddJourney(t *testing.T) {
 	}
 }
 
+// A first filing of a NEW term stays a candidate: not vetted, not active, at
+// seen=1 (#681). Only the recurrence rule — the same pair heard in enough
+// distinct sentences — promotes it. A new spelling of a term the glossary
+// already knows as vetted is the exception the journey above covers.
+// Mutation: glossary_http.go glossaryAdd, pass d.heardIsVetted(heard) to
+// AddChecked unconditionally -> RED (the first filing is stored vetted).
+func TestMCPGlossaryAddNewTermStaysCandidateUntilRecurrence(t *testing.T) {
+	d, _ := meetingFixture(t, nil)
+	t.Cleanup(d.Shutdown)
+	cs := mcpSession(t, d)
+
+	out := callMCP(t, cs, "glossary_add", map[string]any{
+		"heard": "квантекс", "meant": "Quantex", "context": "открой квантекс сегодня"})
+	if out["result"] != "filed" || out["status"] != "candidate" || out["seen"] != float64(1) {
+		t.Fatalf("first filing of a new term = %v, want filed, candidate, seen 1", out)
+	}
+	pairs, err := d.Glossary.List()
+	if err != nil || len(pairs) != 1 {
+		t.Fatalf("pairs = %+v err %v, want the one filed pair", pairs, err)
+	}
+	if p := pairs[0]; p.Status != glossary.Candidate || p.Vetted || p.Seen != 1 {
+		t.Fatalf("stored pair after one filing = %+v, want an unvetted candidate seen once", p)
+	}
+
+	// The same pair filed from N different sentences (N = the rule's
+	// threshold for this heard form) activates it.
+	for i, n := 1, glossary.Needed(pairs[0]); i < n; i++ {
+		out = callMCP(t, cs, "glossary_add", map[string]any{
+			"heard": "квантекс", "meant": "Quantex",
+			"context": []string{"запусти квантекс завтра", "закрой квантекс вечером"}[i-1]})
+		if out["result"] != "sighting" {
+			t.Fatalf("filing %d = %v, want a sighting", i+1, out)
+		}
+	}
+	pairs, err = d.Glossary.List()
+	if err != nil || len(pairs) != 1 || pairs[0].Status != glossary.Active {
+		t.Fatalf("stored pair after %d sentences = %+v err %v, want active", glossary.Needed(pairs[0]), pairs, err)
+	}
+}
+
 // The file holds only a hash of the context sentence: the sentence itself —
 // here carrying a sentinel word — never lands in glossary.json.
 // Mutation: store.go AddChecked, append context to p.Sightings instead of
