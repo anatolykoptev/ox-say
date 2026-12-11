@@ -704,6 +704,17 @@ func TestHintGateBoundsAWhitespaceOnlyReply(t *testing.T) {
 	}
 }
 
+// Mutation: changing the comparison in tailTooLong from > to >= turns this RED BY ASSERTION.
+func TestHintGateAcceptsExactlyTheLineBoundOfPendingWhitespace(t *testing.T) {
+	var gate HintGate
+	if _, err := gate.Feed(strings.Repeat(" ", hintLineMax)); err != nil {
+		t.Fatalf("Feed of exactly %d bytes of spaces = %v, want no error", hintLineMax, err)
+	}
+	if _, err := gate.Feed(" "); !errors.Is(err, ErrHintLineTooLong) {
+		t.Fatalf("Feed of one more byte = %v, want ErrHintLineTooLong", err)
+	}
+}
+
 func TestHintGateKeepsAShortSkipPrefixWithLeadingSpace(t *testing.T) {
 	var gate HintGate
 	lines, err := gate.Feed("  [sk")
