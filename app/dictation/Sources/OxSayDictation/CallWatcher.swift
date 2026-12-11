@@ -32,6 +32,8 @@ final class CallWatcher {
         /// The call that counts this round — a browser call still counts while
         /// its browser holds the microphone, whichever tab is in front.
         var call: CallDetector.Detection.Call?
+        /// `call` is only the held-browser memory, not a page that reads as a call right now: never a fresh call.
+        var heldOnly: Bool
         /// What the tracker made of the round: offer/start, stop, or nothing.
         var action: CallTracker.Action
         /// Set once: a browser held the microphone with Automation off. The app
@@ -114,7 +116,8 @@ final class CallWatcher {
         if let id = outcome.browserNoAnswer {
             log.info("browser \(id, privacy: .public) holds the microphone but macOS cannot answer for it yet (-600); asking again")
         }
-        onTick?(Tick(users: users, call: outcome.call, action: outcome.action, browserDenied: outcome.browserDenied,
+        onTick?(Tick(users: users, call: outcome.call, heldOnly: outcome.heldOnly, action: outcome.action,
+                     browserDenied: outcome.browserDenied,
                      browserNeedsPermission: outcome.browserNeedsPermission, browserNeedsConsent: outcome.browserNeedsConsent))
     }
 

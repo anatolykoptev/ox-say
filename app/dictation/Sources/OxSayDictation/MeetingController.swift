@@ -88,6 +88,9 @@ final class MeetingController: NSObject, MeetingFeature {
     /// The call the last poll saw — the held-only memory counts: the episode goes on while its browser
     /// holds the microphone. The prompt's Record check reads it, so it is the same answer OfferLifetime saw.
     private var liveCall: CallDetector.Detection.Call?
+    /// The last tick detected a call that is not only the held-browser memory. Only a FRESH call makes a manual start
+    /// belong to it; `liveCall` itself keeps the held one, which the audio tap still uses.
+    private var liveCallFresh = false
     /// The bundle id that held the microphone when the prompt went up: the press may come after the call
     /// (and the hold) ended, so it is kept. A browser's tabs are re-read at Record time; a native app's
     /// cannot be.
@@ -271,8 +274,8 @@ final class MeetingController: NSObject, MeetingFeature {
         }
         // A recording the user starts while a call is live belongs to that call and ends with it; a plain manual
         // start (no call live, an in-person meeting) is never stopped for them.
-        let storedOrigin: CallTracker.Origin = origin == .manual && (offered || callBundleID(for: source) != nil)
-            ? .manualInCall : origin
+        let storedOrigin = MeetingPolicy.recordingOrigin(requested: origin, offered: offered,
+                                                         freshCall: liveCallFresh && callBundleID(for: source) != nil)
         // Before a meeting exists in the daemon: a missing microphone permission leaves nothing to clean up.
         do { try MeetingRecorder.checkMicrophone() } catch {
             failStart(error)
@@ -303,6 +306,9 @@ final class MeetingController: NSObject, MeetingFeature {
                 try recorder.start(into: URL(fileURLWithPath: dir, isDirectory: true), callBundleID: callBundleID(for: source))
                 current = (info, storedOrigin)
                 syncCallActivity()
+                // A calls-off switch made while the meeting was being created must not leave a .manualInCall
+                // recording without its watcher.
+                applyCallMode()
                 monitor = RecordingMonitor()
                 playingSince = nil
                 outsidePlayingSince = nil
@@ -627,6 +633,7 @@ final class MeetingController: NSObject, MeetingFeature {
             // A stopped watcher no longer knows which call is live: a recording started by hand must not take the last one
             // it saw for the app of a different call (#530).
             liveCall = nil
+            liveCallFresh = false
         }
         // Off means no offers: a prompt or consent badge that is still up must not keep asking.
         if !OfferLifetime.offersAllowed(mode: mode) {
@@ -643,6 +650,7 @@ final class MeetingController: NSObject, MeetingFeature {
         badge.verifyOnScreen()
         host.callActivity.setCallSeen(tick.call != nil)
         liveCall = tick.call
+        liveCallFresh = tick.call != nil && !tick.heldOnly
         if let call = tick.call { lastSource = call.source }
         if tick.browserDenied { host.notify(L10nKey.noticeMeetingBrowserDenied.text) }
         if tick.browserNeedsPermission { host.notify(L10nKey.noticeMeetingBrowserPending.text) }

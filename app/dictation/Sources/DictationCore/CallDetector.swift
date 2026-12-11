@@ -223,7 +223,13 @@ public enum MeetingURL {
 /// Debounced both ways — a mute releases the browser's microphone for a while,
 /// and a call that is only muted still plays the other side's voice.
 public struct CallTracker {
-    public enum Origin: Equatable { case manual, manualInCall, auto }
+    public enum Origin: Equatable {
+        case manual, manualInCall, auto
+
+        /// The recording belongs to a call and ends with it: an automatic one, or one the user started during a call.
+        /// A plain manual recording (an in-person meeting) does not.
+        public var endsWithCall: Bool { self == .auto || self == .manualInCall }
+    }
 
     public enum Action: Equatable {
         case nothing
@@ -288,7 +294,7 @@ public struct CallTracker {
                                  bundleID: String? = nil, callUnreadable: Bool = false, heldOnly: Bool = false) -> Action {
         let key = call.map { Self.key(call: $0, bundleID: bundleID) }
         let held = heldOnly && key != nil && key == episode
-        if held, recording != .auto, recording != .manualInCall {
+        if held, recording?.endsWithCall != true {
             // The call page is not in front but the browser still holds the microphone:
             // the episode goes on, nothing is offered, and the debounce starts over when
             // the call page returns.
@@ -330,8 +336,7 @@ public struct CallTracker {
         }
         unreadableTicks = 0
         callSince = nil
-        switch recording {
-        case .auto, .manualInCall:
+        if let r = recording, r.endsWithCall {
             idleSince = nil
             if themActive {
                 quietSince = nil
@@ -344,10 +349,10 @@ public struct CallTracker {
                     return .stopRecording
                 }
             }
-        case .manual:
+        } else if recording == .manual {
             quietSince = nil
             idleSince = nil
-        case nil:
+        } else {
             // No call, no recording: after endAfter the call episode is over and the next one is new.
             quietSince = nil
             if idleSince == nil { idleSince = now }

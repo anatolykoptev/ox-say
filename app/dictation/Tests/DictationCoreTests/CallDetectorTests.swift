@@ -179,8 +179,7 @@ final class CallDetectorTests: XCTestCase {
     }
 
     /// A recording the user started by hand is never stopped for them.
-    /// Mutation: CallTracker.observe, change `case .auto:` to `case .auto, .manual:` and delete the
-    /// `case .manual:` block -> RED.
+    /// Mutation: CallTracker.observe, merge the `else if recording == .manual` branch into the `endsWithCall` one -> RED.
     func testAManualRecordingIsNeverAutoStopped() {
         var tr = CallTracker()
         for s in stride(from: 0.0, through: 600.0, by: 10.0) {
@@ -188,10 +187,18 @@ final class CallDetectorTests: XCTestCase {
         }
     }
 
+    /// One definition of "ends with its call": an automatic recording and one started during a call do; a plain
+    /// manual one (an in-person meeting) does not. The tracker, the watcher policy and the stored origin all use it.
+    /// Mutation: CallTracker.Origin.endsWithCall, `self == .auto || self == .manualInCall` -> `self == .auto` -> RED.
+    func testOnlyRecordingsThatBelongToACallEndWithIt() {
+        XCTAssertTrue(CallTracker.Origin.auto.endsWithCall)
+        XCTAssertTrue(CallTracker.Origin.manualInCall.endsWithCall)
+        XCTAssertFalse(CallTracker.Origin.manual.endsWithCall)
+    }
+
     /// A recording the user started while a call was live ends with that call: no call app on the microphone and the
     /// far side silent for endAfter -> .stopRecording, just like an automatic one.
-    /// Mutation: CallTracker.observe, change `case .auto, .manualInCall:` back to `case .auto:` with a
-    /// `case .manualInCall: quietSince = nil; idleSince = nil` of its own -> RED.
+    /// Mutation: CallTracker.observe, `if let r = recording, r.endsWithCall` -> `recording == .auto` -> RED.
     func testAManualInCallRecordingStopsWhenTheCallEnds() {
         var tr = CallTracker()
         _ = tr.observe(now: t0, call: "meet", themActive: true, recording: .manualInCall)
@@ -213,7 +220,7 @@ final class CallDetectorTests: XCTestCase {
 
     /// A recording started by hand with no call live (an in-person meeting) is never stopped for the user, even
     /// through the same call-vanishes-then-silence sequence.
-    /// Mutation: CallTracker.observe, merge `case .manual:` into `case .auto, .manualInCall:` -> RED.
+    /// Mutation: CallTracker.observe, `else if recording == .manual` merged into the `endsWithCall` branch -> RED.
     func testAManualRecordingOutsideACallIsNeverStoppedByTheCallSequence() {
         var tr = CallTracker()
         _ = tr.observe(now: t0, call: "meet", themActive: true, recording: .manual)
@@ -488,8 +495,8 @@ final class CallDetectorTests: XCTestCase {
 
     /// A call-bound manual recording ends even when its browser keeps the microphone on another page: the held-only
     /// memory keeps the episode but lets the silence timer run, just as for an automatic recording.
-    /// Mutation: CallTracker.observe, `if held, recording != .auto, recording != .manualInCall` -> drop the
-    /// `.manualInCall` exclusion (`if held, recording != .auto`) -> RED (the held branch resets the timer).
+    /// Mutation: CallTracker.observe, `if held, recording?.endsWithCall != true` -> drop the `.manualInCall` exclusion
+    /// (`if held, recording != .auto`) -> RED (the held branch resets the timer).
     func testAHeldManualInCallRecordingStillStopsOnSilence() {
         var tr = CallTracker()
         _ = tr.observe(now: t0, call: "meet", themActive: false, recording: nil, bundleID: "com.google.Chrome")
