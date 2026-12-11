@@ -360,6 +360,52 @@ final class MeetingWiringTests: XCTestCase {
         XCTAssertTrue(reconcile.contains("currentID: current?.info.id"))
     }
 
+    /// A manual start that belongs to a live call (the prompt's Record, or the menu/hotkey while a FRESH call is up) is
+    /// stored as `.manualInCall`, so the call's end stops it; a manual start with no call stays `.manual`. The install
+    /// wait applies to every non-auto origin, `.manualInCall` included.
+    /// Mutation: MeetingController.start, `MeetingPolicy.recordingOrigin(requested: origin, offered: offered,` ->
+    /// the old inline `origin == .manual && (offered || callBundleID(for: source) != nil) ? .manualInCall : origin` -> RED
+    /// (the fresh-call test below pins the difference); `current = (info, storedOrigin)` -> `current = (info, origin)` -> RED.
+    func testACallBoundManualStartIsStoredAsManualInCall() throws {
+        let start = try XCTUnwrap(body(try controller(), of: "private func start(origin: CallTracker.Origin, source: String, offered: Bool = false) {"))
+        XCTAssertTrue(start.contains("let storedOrigin = MeetingPolicy.recordingOrigin(requested: origin, offered: offered,"),
+                      "the classification is the pure policy's")
+        XCTAssertTrue(start.contains("freshCall: liveCallFresh && callBundleID(for: source) != nil)"),
+                      "only a fresh call that is the one being recorded counts; the held memory does not")
+        XCTAssertTrue(start.contains("current = (info, storedOrigin)"))
+        XCTAssertTrue(start.contains("if origin != .auto, MeetingPolicy.manualStart(installing: installing) == .waitForInstall {"))
+    }
+
+    /// A calls-off switch made while the meeting was being created cannot leave a `.manualInCall` recording without its
+    /// watcher: the policy is applied again right after the start commits. Nothing but `syncCallActivity()` runs between
+    /// the commit and that call.
+    /// Mutation: MeetingController.start, delete `applyCallMode()` after `current = (info, storedOrigin)` -> RED.
+    func testTheStartAppliesTheCallModeAfterItCommits() throws {
+        let start = try XCTUnwrap(body(try controller(), of: "private func start(origin: CallTracker.Origin, source: String, offered: Bool = false) {"))
+        let commit = try XCTUnwrap(start.range(of: "current = (info, storedOrigin)"))
+        let mode = try XCTUnwrap(start.range(of: "applyCallMode()", range: commit.upperBound..<start.endIndex),
+                                 "the watcher is re-evaluated as soon as the recording is `current`")
+        let between = start[commit.upperBound..<mode.lowerBound].filter { !$0.isWhitespace }
+        XCTAssertEqual(between, "syncCallActivity()", "right after the commit, before the tick starts")
+    }
+
+    /// "Fresh" is the watcher's last tick detecting a call that is NOT only the held-browser memory, and it is
+    /// forgotten when the watcher stops (which is when `liveCall` is).
+    /// Mutation: MeetingController.observe, `liveCallFresh = tick.call != nil && !tick.heldOnly` -> `= tick.call != nil` -> RED.
+    /// Mutation: MeetingController.applyCallMode, delete `liveCallFresh = false` beside `liveCall = nil` -> RED.
+    /// Mutation: CallWatcher.Tick, drop `heldOnly: outcome.heldOnly` from the tick -> RED.
+    func testTheFreshCallFlagTracksTheWatchersLastTick() throws {
+        let text = try controller()
+        let observe = try XCTUnwrap(body(text, of: "private func observe(_ tick: CallWatcher.Tick) {"))
+        XCTAssertTrue(observe.contains("liveCallFresh = tick.call != nil && !tick.heldOnly"))
+        let apply = try XCTUnwrap(body(text, of: "private func applyCallMode() {"))
+        XCTAssertTrue(apply.contains("\n            liveCall = nil\n            liveCallFresh = false\n"),
+                      "a stopped watcher knows neither a live call nor a fresh one")
+        let watcher = try source("OxSayDictation/CallWatcher.swift")
+        XCTAssertTrue(watcher.contains("var heldOnly: Bool"), "the tick carries the held-only memory")
+        XCTAssertTrue(watcher.contains("heldOnly: outcome.heldOnly"), "filled from the watch's outcome")
+    }
+
     /// The one-time explanation runs at the first automatic start and at the first Record pressed on the prompt, but a
     /// menu "Record a meeting" is the user's own act and never raises it (the dialog talks about calls, and its first
     /// button would flip the global mode).
@@ -606,10 +652,13 @@ final class MeetingWiringTests: XCTestCase {
     }
 
     /// #342.8: the probe maps macOS's status in Core; the watcher logs a browser that has no answer, once per hold.
+    /// The held-only memory now reaches the controller, so a start is not bound to it.
     /// Mutation: BrowserAutomationProbe.consent, `BrowserConsent.from(status: status)` -> `.granted` -> RED.
+    /// Mutation: CallWatcher.tick, drop `heldOnly: outcome.heldOnly` -> RED.
     func testTheWatcherPassesTheHeldOnlyFlagAndTheProbeStatusToCore() throws {
         let watcher = try source("OxSayDictation/CallWatcher.swift")
-        XCTAssertFalse(watcher.contains("heldOnly"), "no prompt is withdrawn for a browser's hold (#241)")
+        XCTAssertTrue(watcher.contains("heldOnly: outcome.heldOnly"),
+                      "the held-only memory reaches the controller (#241): a manual start must not bind to it")
         XCTAssertTrue(watcher.contains("if let id = outcome.browserNoAnswer {"))
         XCTAssertTrue(watcher.contains("func offerWithdrawn() { watch.offerWithdrawn() }"))
         let probe = try XCTUnwrap(body(watcher, of: "static func consent(bundleID: String) -> BrowserConsent {"))
