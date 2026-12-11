@@ -338,6 +338,14 @@ final class MeetingPolicyTests: XCTestCase {
         XCTAssertTrue(MeetingPolicy.watcherShouldRun(mode: .auto, recording: nil))
     }
 
+    /// A recording the user started while a call was live needs the watcher even after calls are turned off: its
+    /// call-end stop is the watcher's. A plain manual recording (no call) does not keep it running.
+    /// Mutation: MeetingPolicy.watcherShouldRun, drop `|| recording == .manualInCall` -> RED.
+    func testTheWatcherKeepsRunningUnderAManualInCallRecording() {
+        XCTAssertTrue(MeetingPolicy.watcherShouldRun(mode: .off, recording: .manualInCall))
+        XCTAssertFalse(MeetingPolicy.watcherShouldRun(mode: .off, recording: .manual))
+    }
+
     /// A manual start during an install asks the user to wait.
     /// Mutation: MeetingPolicy.manualStart, return .go always -> RED.
     func testAManualStartWaitsForTheInstall() {

@@ -232,10 +232,11 @@ public enum MeetingPolicy {
     public enum CallStart: Equatable { case start, prompt, ignore }
     public enum ManualStart: Equatable { case go, waitForInstall }
 
-    /// The call watcher runs while the global mode is not `off`, and also while an automatic recording is
-    /// running even if the user turned calls off meanwhile: its silence auto-stop needs the watcher.
+    /// The call watcher runs while the global mode is not `off`, and also while a recording that belongs to a call
+    /// (automatic, or started by the user during one) is running even if the user turned calls off meanwhile:
+    /// its silence auto-stop needs the watcher.
     public static func watcherShouldRun(mode: CallGlobalMode, recording: CallTracker.Origin?) -> Bool {
-        mode != .off || recording == .auto
+        mode != .off || recording == .auto || recording == .manualInCall
     }
 
     public static func manualStart(installing: Bool) -> ManualStart { installing ? .waitForInstall : .go }

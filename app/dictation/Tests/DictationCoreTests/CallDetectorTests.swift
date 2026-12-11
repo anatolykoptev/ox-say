@@ -188,6 +188,41 @@ final class CallDetectorTests: XCTestCase {
         }
     }
 
+    /// A recording the user started while a call was live ends with that call: no call app on the microphone and the
+    /// far side silent for endAfter -> .stopRecording, just like an automatic one.
+    /// Mutation: CallTracker.observe, change `case .auto, .manualInCall:` back to `case .auto:` with a
+    /// `case .manualInCall: quietSince = nil; idleSince = nil` of its own -> RED.
+    func testAManualInCallRecordingStopsWhenTheCallEnds() {
+        var tr = CallTracker()
+        _ = tr.observe(now: t0, call: "meet", themActive: true, recording: .manualInCall)
+        _ = tr.observe(now: t0.addingTimeInterval(10), call: nil, themActive: false, recording: .manualInCall)
+        XCTAssertEqual(tr.observe(now: t0.addingTimeInterval(99), call: nil, themActive: false, recording: .manualInCall), .nothing)
+        XCTAssertEqual(tr.observe(now: t0.addingTimeInterval(100), call: nil, themActive: false, recording: .manualInCall), .stopRecording)
+    }
+
+    /// The far side talking resets a manualInCall recording's end timer: only 90 s of silence ends it.
+    /// Mutation: CallTracker.observe, `if themActive {` -> `if false {` -> RED (the timer would run from the start).
+    func testAManualInCallRecordingIsKeptGoingByTheFarSide() {
+        var tr = CallTracker()
+        _ = tr.observe(now: t0, call: nil, themActive: false, recording: .manualInCall)
+        _ = tr.observe(now: t0.addingTimeInterval(80), call: nil, themActive: true, recording: .manualInCall)
+        XCTAssertEqual(tr.observe(now: t0.addingTimeInterval(100), call: nil, themActive: false, recording: .manualInCall), .nothing)
+        XCTAssertEqual(tr.observe(now: t0.addingTimeInterval(189), call: nil, themActive: false, recording: .manualInCall), .nothing)
+        XCTAssertEqual(tr.observe(now: t0.addingTimeInterval(190), call: nil, themActive: false, recording: .manualInCall), .stopRecording)
+    }
+
+    /// A recording started by hand with no call live (an in-person meeting) is never stopped for the user, even
+    /// through the same call-vanishes-then-silence sequence.
+    /// Mutation: CallTracker.observe, merge `case .manual:` into `case .auto, .manualInCall:` -> RED.
+    func testAManualRecordingOutsideACallIsNeverStoppedByTheCallSequence() {
+        var tr = CallTracker()
+        _ = tr.observe(now: t0, call: "meet", themActive: true, recording: .manual)
+        for s in stride(from: 10.0, through: 600.0, by: 10.0) {
+            XCTAssertEqual(tr.observe(now: t0.addingTimeInterval(s), call: nil, themActive: false, recording: .manual), .nothing,
+                           "an in-person meeting is never auto-stopped (t+\(s))")
+        }
+    }
+
     /// A recording the user started during a call, then stopped, stays stopped for the rest of that call.
     /// Mutation: CallTracker.observe, delete `announced = true` in the `if recording != nil` block -> RED.
     func testAUserStopStaysStoppedWhileTheCallContinues() {
@@ -449,6 +484,23 @@ final class CallDetectorTests: XCTestCase {
                                       bundleID: "com.google.Chrome", heldOnly: true), .nothing)
         }
         XCTAssertNotNil(tr.episodeKey)
+    }
+
+    /// A call-bound manual recording ends even when its browser keeps the microphone on another page: the held-only
+    /// memory keeps the episode but lets the silence timer run, just as for an automatic recording.
+    /// Mutation: CallTracker.observe, `if held, recording != .auto, recording != .manualInCall` -> drop the
+    /// `.manualInCall` exclusion (`if held, recording != .auto`) -> RED (the held branch resets the timer).
+    func testAHeldManualInCallRecordingStillStopsOnSilence() {
+        var tr = CallTracker()
+        _ = tr.observe(now: t0, call: "meet", themActive: false, recording: nil, bundleID: "com.google.Chrome")
+        XCTAssertEqual(tr.observe(now: t0.addingTimeInterval(1), call: "meet", themActive: false, recording: .manualInCall,
+                                  bundleID: "com.google.Chrome"), .nothing)
+        XCTAssertEqual(tr.observe(now: t0.addingTimeInterval(2), call: "meet", themActive: false, recording: .manualInCall,
+                                  bundleID: "com.google.Chrome", heldOnly: true), .nothing)
+        XCTAssertEqual(tr.observe(now: t0.addingTimeInterval(91), call: "meet", themActive: false, recording: .manualInCall,
+                                  bundleID: "com.google.Chrome", heldOnly: true), .nothing)
+        XCTAssertEqual(tr.observe(now: t0.addingTimeInterval(92), call: "meet", themActive: false, recording: .manualInCall,
+                                  bundleID: "com.google.Chrome", heldOnly: true), .stopRecording)
     }
 
     /// A revoke after a working read is told again.

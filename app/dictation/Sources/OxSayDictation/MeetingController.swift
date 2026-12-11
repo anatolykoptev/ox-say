@@ -263,12 +263,16 @@ final class MeetingController: NSObject, MeetingFeature {
         // instead (MeetingPolicy.onCallStarted), a manual one asks the user to wait.
         let installing = host.updateInstalling()
         if origin == .auto, installing { trace(.startRefused(reason: "update_installing")); rejected(); return }
-        if origin == .manual, MeetingPolicy.manualStart(installing: installing) == .waitForInstall {
+        if origin != .auto, MeetingPolicy.manualStart(installing: installing) == .waitForInstall {
             trace(.startRefused(reason: "update_installing"))
             host.notify(L10nKey.noticeMeetingWaitInstall.text)
             done(false)
             return
         }
+        // A recording the user starts while a call is live belongs to that call and ends with it; a plain manual
+        // start (no call live, an in-person meeting) is never stopped for them.
+        let storedOrigin: CallTracker.Origin = origin == .manual && (offered || callBundleID(for: source) != nil)
+            ? .manualInCall : origin
         // Before a meeting exists in the daemon: a missing microphone permission leaves nothing to clean up.
         do { try MeetingRecorder.checkMicrophone() } catch {
             failStart(error)
@@ -297,7 +301,7 @@ final class MeetingController: NSObject, MeetingFeature {
                 }
                 guard let dir = info.dir else { throw StudioError.badResponse }
                 try recorder.start(into: URL(fileURLWithPath: dir, isDirectory: true), callBundleID: callBundleID(for: source))
-                current = (info, origin)
+                current = (info, storedOrigin)
                 syncCallActivity()
                 monitor = RecordingMonitor()
                 playingSince = nil

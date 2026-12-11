@@ -360,6 +360,18 @@ final class MeetingWiringTests: XCTestCase {
         XCTAssertTrue(reconcile.contains("currentID: current?.info.id"))
     }
 
+    /// A manual start that belongs to a live call (the prompt's Record, or the menu/hotkey while a call is up) is stored
+    /// as `.manualInCall`, so the call's end stops it; a manual start with no call stays `.manual`. The install wait
+    /// applies to every non-auto origin, `.manualInCall` included.
+    /// Mutation: MeetingController.start, `current = (info, storedOrigin)` -> `current = (info, origin)` (or drop the
+    /// `.manualInCall` mapping) -> RED.
+    func testACallBoundManualStartIsStoredAsManualInCall() throws {
+        let start = try XCTUnwrap(body(try controller(), of: "private func start(origin: CallTracker.Origin, source: String, offered: Bool = false) {"))
+        XCTAssertTrue(start.contains("let storedOrigin: CallTracker.Origin = origin == .manual && (offered || callBundleID(for: source) != nil)\n            ? .manualInCall : origin"))
+        XCTAssertTrue(start.contains("current = (info, storedOrigin)"))
+        XCTAssertTrue(start.contains("if origin != .auto, MeetingPolicy.manualStart(installing: installing) == .waitForInstall {"))
+    }
+
     /// The one-time explanation runs at the first automatic start and at the first Record pressed on the prompt, but a
     /// menu "Record a meeting" is the user's own act and never raises it (the dialog talks about calls, and its first
     /// button would flip the global mode).
