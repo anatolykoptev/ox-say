@@ -190,11 +190,23 @@ func parkCommit(t *testing.T, r *hintDaemonRig) (parked <-chan struct{}, release
 	return atCommit, release
 }
 
-// waitDecided waits (bounded, not an assertion) until the parked reply has been decided by the worker.
-func waitDecided(sess *hintSession) {
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) && sess.worker.State().Status == "thinking" {
-		time.Sleep(time.Millisecond)
+// observeGuardDecision installs the afterGuard seam and returns the function that observes the gate's decision on
+// the first reply: an OBSERVED decision, not a bounded poll. The wait fails the test on timeout, never returns
+// silently, so a closer can only proceed to finish() after the reply has been decided. The observation is
+// idempotent: a later closer of the same test (or the daemon's shutdown stop) sees the already-closed channel.
+func observeGuardDecision(t *testing.T, r *hintDaemonRig) func(what string) {
+	t.Helper()
+	observed := make(chan struct{})
+	var once sync.Once
+	r.d.hints.afterGuard = func(bool) {
+		once.Do(func() { close(observed) })
+	}
+	return func(what string) {
+		select {
+		case <-observed:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for %s: the gate never decided the parked reply", what)
+		}
 	}
 }
 
@@ -221,9 +233,10 @@ func TestHintClosersCloseBeforeTheyUnpublish(t *testing.T) {
 			}
 			sess := hintSessionOf(t, r.d, r.id)
 			parked, release := parkCommit(t, r)
+			waitDecided := observeGuardDecision(t, r)
 			r.d.hints.afterUnpublish = func() {
 				release()
-				waitDecided(sess) // the reply commits here iff the gate is still open
+				waitDecided("the reply decision inside the closer window") // the reply commits here iff the gate is still open
 			}
 			r.captionAndFire(t, gateTestCaption)
 			select {
@@ -257,9 +270,11 @@ func TestHintNotesEditDropsAParkedReplyOfTheOldNotes(t *testing.T) {
 	}
 	sess := hintSessionOf(t, r.d, r.id)
 	parked, release := parkCommit(t, r)
+	waitDecided := observeGuardDecision(t, r)
 	r.d.hints.afterContextUpdate = func() {
+		// Under the gate lock: the parked commit cannot decide until this update returns, so the decision is
+		// observed only after the PUT returns, never here (that would deadlock).
 		release()
-		waitDecided(sess) // bounded: with the commit ordered by the gate it only decides after this update returns
 	}
 	r.captionAndFire(t, gateTestCaption)
 	select {
@@ -272,7 +287,7 @@ func TestHintNotesEditDropsAParkedReplyOfTheOldNotes(t *testing.T) {
 	if code != http.StatusOK || again != first {
 		t.Fatalf("PUT with the same demand = %q (%d), want the same session %q", again, code, first)
 	}
-	waitUntil(t, 5*time.Second, "the parked reply to be decided", func() bool { return sess.worker.State().Status != "thinking" })
+	waitDecided("the reply decision after the notes edit")
 	if items, _ := sess.worker.Hints(0); len(items) != 0 {
 		t.Fatalf("a reply grounded in the old notes entered the ring after the edit (%d hints)", len(items))
 	}

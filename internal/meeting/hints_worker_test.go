@@ -80,6 +80,20 @@ func (c *hintClock) hasTimerWithin(d time.Duration) bool {
 	return false
 }
 
+// hasTimerAt reports whether a timer is registered at exactly this absolute deadline. Unlike hasTimerWithin it is
+// immune to a clock that moves between the worker's Now() sample and its After() registration: the deadline it
+// finds is the one the worker committed to, wherever the clock now reads.
+func (c *hintClock) hasTimerAt(at time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, timer := range c.timers {
+		if timer.at.Equal(at) {
+			return true
+		}
+	}
+	return false
+}
+
 type hintStreamFunc func(call int, ctx context.Context, system, user string, sent func(), onDelta func(string)) error
 
 // hintProviderSpy counts concurrent Stream calls and delegates the reply to the test.
@@ -265,6 +279,14 @@ func TestHintWorkerFailureBacksOffSixtySeconds(t *testing.T) {
 	waitFor(t, "the failure", func() bool {
 		st := r.worker.State()
 		return st.Status == "failed" && st.Reason == "provider"
+	})
+	// The clock only moves when this test advances it, and the failure backoff is armed from the frozen finish
+	// time: the retry timer's absolute deadline is exactly t0+hintFailBackoff. Waiting for that exact deadline
+	// proves the worker registered its timer against this clock reading; advancing before that would race the
+	// worker's Now()/After() pair and could land the timer past the real deadline, parking it forever.
+	t0 := r.clock.Now()
+	waitFor(t, "the retry timer at the absolute backoff deadline", func() bool {
+		return r.clock.hasTimerAt(t0.Add(hintFailBackoff))
 	})
 	r.clock.Advance(hintFailBackoff - time.Second)
 	if got := r.provider.count(); got != 1 {

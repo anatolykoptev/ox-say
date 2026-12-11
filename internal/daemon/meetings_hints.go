@@ -92,6 +92,8 @@ type hintManager struct {
 	afterContextUpdate func()
 	// beforeCommit is a test seam: it runs between a finished reply and its commit through the gate.
 	beforeCommit func()
+	// afterGuard is a test seam: it runs after the session gate has decided one effect, carrying the verdict.
+	afterGuard func(applied bool)
 }
 
 func newHintManager(d *Daemon) *hintManager {
@@ -246,7 +248,11 @@ func (m *hintManager) put(id string, hintContext meeting.HintContext, demand str
 			if m.beforeCommit != nil {
 				m.beforeCommit()
 			}
-			return sess.gate.run(effect)
+			applied := sess.gate.run(effect)
+			if m.afterGuard != nil {
+				m.afterGuard(applied)
+			}
+			return applied
 		},
 		Now:   m.now,
 		After: m.after,
