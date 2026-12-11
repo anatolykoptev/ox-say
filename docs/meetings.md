@@ -67,6 +67,21 @@ app can copy a sentence for that to the clipboard (**Copy consent phrase**).
   On by default on Apple Silicon, off on Intel (a decode there is about ten times slower); the choice is `live_captions` in
   the meeting settings. On speakers, the microphone line may repeat what the far side said; the final transcript drops it.
   The captions are deleted with the audio.
+- **Live hints.** While a call records, a model on this Mac reads the live captions and your cue-card notes and puts
+  short suggestions on the cue card: an answer to a question the other side just asked — quoted from your notes or from
+  what was said, and labelled with where it came from — a question to ask next, or something to note. It needs live
+  captions and a recording. **Show hints** in Settings (section **Hints during a call**) turns it off; hints are on by
+  default. The provider is local only, resolved exactly like the meeting notes: a pinned or discovered notes server
+  first, otherwise the notes model OxSay runs itself; there is no cloud provider and no fallback, so the transcript and
+  the notes never leave this Mac. What goes to the model is your cue-card notes, a recent window of the captions (the
+  newest stretch of at most 2 500 characters, plus at most 1 500 characters of what came before) and a short memory the
+  model keeps of the call (at most 500 characters). A hint is shown only after a check that its facts are in the notes
+  or the transcript: an answer or a note must point at one line of your notes or one caption, and that line is shown
+  whole with its label; a hint that fails the check is dropped and counted, never shown. Hints live only in the daemon's
+  memory — the last 50 of the call, nothing written to disk, and the logs carry counts, durations and reason codes only.
+  The loop stops when the recording ends, and a daemon restart loses the hints (the app sends its notes again). A hint
+  never delays dictation or the meeting's notes: while either runs, a hint call waits, and when it cannot run it is
+  dropped as held and retried a few seconds later.
 - **The main window** (**Open OxSay…** in the menu): while a call records, its page shows the live captions ("You" and "Others"), following the newest line until you scroll up (**Jump to Latest** brings it back); the list of recordings, search over titles, notes and
   transcripts, find-in-transcript, and playing the audio from any line of the transcript.
 - **Cue card («Шпаргалка»).** Notes you want in front of you during a call: write them in Settings, **Cue card**
