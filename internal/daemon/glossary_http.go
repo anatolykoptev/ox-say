@@ -155,7 +155,7 @@ func (d *Daemon) glossaryAdd(heard, meant, context string) (glossary.Pair, bool,
 	if err := glossary.CheckFiling(heard, meant, context); err != nil {
 		return glossary.Pair{}, false, err
 	}
-	p, created, err := d.Glossary.AddAgentFiling(heard, meant, context, d.heardIsVetted(heard))
+	p, created, err := d.Glossary.AddChecked(heard, meant, context, d.heardIsVetted(heard))
 	if err != nil {
 		return glossary.Pair{}, false, err
 	}

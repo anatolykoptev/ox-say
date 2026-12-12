@@ -74,17 +74,13 @@ type Recurrence struct {
 	known map[string][]string
 }
 
-func countsDictation(p Pair) bool {
-	return p.Status == Candidate && (p.Vetted || p.PendingVetting)
-}
-
 // NewRecurrence compiles the pairs that can count. Active pairs need nothing, a rejected pair is a tombstone,
 // and a pair with no verdict (or an ordinary word) must not count on recurrence alone.
 func NewRecurrence(pairs []Pair) *Recurrence {
-	cs := compileWhere(pairs, countsDictation)
+	cs := compileWhere(pairs, func(p Pair) bool { return p.Status == Candidate && p.Vetted })
 	r := &Recurrence{cs: cs, first: make(map[string][]int, len(cs)), known: make(map[string][]string, len(cs))}
 	for _, p := range pairs {
-		if countsDictation(p) && len(p.Sightings) > 0 {
+		if p.Status == Candidate && p.Vetted && len(p.Sightings) > 0 {
 			r.known[p.ID] = p.Sightings
 		}
 	}
@@ -296,7 +292,7 @@ type Recorded struct {
 }
 
 // RecordDictation adds the sightings a dictation found (Recurrence.Scan) to the pairs they belong to, then runs
-// the same promotion an agent's filing does. Only a candidate with a positive dictionary verdict counts: a
+// the same promotion an agent's filing does. Only a vetted candidate counts, whatever the caller found: a
 // pair that was approved, rejected or has no verdict since the scan is skipped. A call that changes nothing
 // writes nothing.
 func (s *Store) RecordDictation(found map[string][]string) (Recorded, error) {
@@ -313,7 +309,7 @@ func (s *Store) RecordDictation(found map[string][]string) (Recorded, error) {
 	meants := map[string]struct{}{}
 	for i := range pairs {
 		p := &pairs[i]
-		if !countsDictation(*p) {
+		if p.Status != Candidate || !p.Vetted {
 			continue
 		}
 		// One dictation is one sighting for a meant: a second spelling of it in the same dictation would

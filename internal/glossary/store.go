@@ -62,11 +62,8 @@ type Pair struct {
 	// ordinary words of its language. Only a vetted pair may activate on the evidence of its meant form's other
 	// spellings; a pair with no verdict (filed with no dictionary, or before this field) activates on its own
 	// sentences alone.
-	Vetted bool `json:"vetted,omitempty"`
-	// PendingVetting retains a positive dictionary verdict for dictation recurrence.
-	// An agent's first spelling of a new term earns pool eligibility on its own evidence.
-	PendingVetting bool      `json:"pending_vetting,omitempty"`
-	Added          time.Time `json:"added"`
+	Vetted bool      `json:"vetted,omitempty"`
+	Added  time.Time `json:"added"`
 	// Pack marks a pair synthesised from a built-in code pack (internal/codevocab): it is never
 	// stored, and its heard form also matches a token that mixes Latin and Cyrillic letters
 	// («Startс» for "starts") — owner pairs never carry it.
@@ -124,33 +121,40 @@ func suppliesPoolEvidence(p Pair, meant string) bool {
 	return p.Meant == meant && p.Status != Rejected && p.Vetted
 }
 
-// promote activates the candidates of one meant form that have enough evidence. A pair has its own evidence:
-// the distinct sentences it was heard in, against its own threshold (needed). A vetted spelling (a single word
-// the dictionary does not know as ordinary) may also borrow: the distinct sentences any vetted, non-rejected spelling of
-// the meant form was heard in are pooled, so a term the recogniser writes a different way each time still
-// activates. An ordinary word («давайте»), a phrase, or a pair with no verdict never borrows: a mistaken filing
-// against an established meant would activate on its first sentence. Every candidate must itself have been
-// filed with a sentence, and a rejected pair counts for nothing.
+// promote activates candidates with enough distinct sentences of their own. A vetted single-word
+// candidate with a sighting can also borrow from other spellings of the same term: either enough
+// distinct sentences from vetted, non-rejected spellings, or an already active spelling.
 func promote(pairs []Pair, meant string) {
-	sentences := map[string]struct{}{}
-	for _, p := range pairs {
-		if suppliesPoolEvidence(p, meant) {
-			for _, h := range p.Sightings {
-				sentences[h] = struct{}{}
-			}
-		}
-	}
+	hasActiveSpelling := slices.ContainsFunc(pairs, func(p Pair) bool {
+		return p.Meant == meant && p.Status == Active
+	})
 	for i := range pairs {
 		p := &pairs[i]
 		if p.Meant != meant || p.Status != Candidate || len(p.Sightings) == 0 {
 			continue
 		}
 		need := needed(p.Heard)
-		borrow := p.Vetted && len(words(p.Heard)) == 1
-		if len(p.Sightings) >= need || (borrow && len(sentences) >= need) {
+		if len(p.Sightings) >= need {
 			p.Status = Active
-			p.Vetted = p.Vetted || p.PendingVetting
-			p.PendingVetting = false
+			continue
+		}
+		if !p.Vetted || len(words(p.Heard)) != 1 {
+			continue
+		}
+		if hasActiveSpelling {
+			p.Status = Active
+			continue
+		}
+		sentences := map[string]struct{}{}
+		for j, other := range pairs {
+			if j != i && suppliesPoolEvidence(other, meant) {
+				for _, h := range other.Sightings {
+					sentences[h] = struct{}{}
+				}
+			}
+		}
+		if len(sentences) >= need {
+			p.Status = Active
 		}
 	}
 }
@@ -234,16 +238,6 @@ func (s *Store) Add(heard, meant, context string) (Pair, error) {
 // heard form adds a sighting to the pair that was already there (Seen is no
 // proof of that: an owner edit resets it on a pair that is not active).
 func (s *Store) AddChecked(heard, meant, context string, vetted bool) (Pair, bool, error) {
-	return s.addChecked(heard, meant, context, vetted, false)
-}
-
-// AddAgentFiling requires a new term's first spelling to establish its own
-// recurrence before it can participate in the vetted evidence pool.
-func (s *Store) AddAgentFiling(heard, meant, context string, vetted bool) (Pair, bool, error) {
-	return s.addChecked(heard, meant, context, vetted, true)
-}
-
-func (s *Store) addChecked(heard, meant, context string, vetted, agent bool) (Pair, bool, error) {
 	heard, meant, context = strings.TrimSpace(heard), strings.TrimSpace(meant), strings.TrimSpace(context)
 	if err := CheckFiling(heard, meant, context); err != nil {
 		return Pair{}, false, err
@@ -265,14 +259,8 @@ func (s *Store) addChecked(heard, meant, context string, vetted, agent bool) (Pa
 		return Pair{}, false, fmt.Errorf("%w: %q → %q", ErrConflict, pairs[i].Heard, pairs[i].Meant)
 	}
 	p := &pairs[i]
-	// Apply the pool rule on the first positive verdict, which can arrive on a retry.
-	if agent && vetted && p.Status == Candidate && !p.Vetted && !p.PendingVetting {
-		p.PendingVetting = !slices.ContainsFunc(pairs, func(p Pair) bool {
-			return suppliesPoolEvidence(p, meant)
-		})
-	}
 	p.Seen++
-	p.Vetted = p.Vetted || (vetted && !p.PendingVetting)
+	p.Vetted = p.Vetted || vetted
 	if context != "" && len(p.Sightings) < maxSightings {
 		// The sentence of the context that carries the heard form, cut and hashed exactly as a dictation is
 		// (filingHash), so one sentence is one sighting whether an agent or a dictation reports it. A retry of

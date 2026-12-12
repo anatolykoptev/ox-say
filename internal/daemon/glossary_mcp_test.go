@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -100,77 +99,46 @@ func TestMCPGlossaryAddJourney(t *testing.T) {
 	}
 }
 
-// A first filing of a NEW term stays a candidate: not vetted, not active, at
-// seen=1 (#681). Only the recurrence rule — the same pair heard in enough
-// distinct sentences — promotes it. A new spelling of a term the glossary
-// already knows as vetted is the exception the journey above covers.
-// Mutation: glossary_http.go glossaryAdd, call AddChecked instead of
-// AddAgentFiling -> RED (the first filing is stored vetted).
+// Mutation: restore agent filing with deferred vetting -> RED after the third spelling.
 func TestMCPGlossaryAddNewTermStaysCandidateUntilRecurrence(t *testing.T) {
-	t.Run("dictionary available", func(t *testing.T) {
-		testMCPGlossaryNewTerm(t, false)
-	})
-	t.Run("dictionary recovers", func(t *testing.T) {
-		testMCPGlossaryNewTerm(t, true)
-	})
-}
-
-type filingWordChecker struct{ err error }
-
-func (c filingWordChecker) Common(string) bool { return false }
-func (c filingWordChecker) Err() error         { return c.err }
-
-func testMCPGlossaryNewTerm(t *testing.T, dictionaryFails bool) {
-	t.Helper()
 	originalChecker := newWordChecker
 	t.Cleanup(func() { newWordChecker = originalChecker })
-	newWordChecker = func() wordChecker {
-		if dictionaryFails {
-			return filingWordChecker{err: errors.New("dictionary unavailable")}
-		}
-		return filingWordChecker{}
-	}
+	newWordChecker = func() wordChecker { return filingWordChecker{} }
+
 	d := &Daemon{Glossary: glossary.NewStore(t.TempDir()), log: slog.New(slog.DiscardHandler)}
 	cs := mcpSession(t, d)
-
-	first := map[string]any{"heard": "квантекс", "meant": "Quantex", "context": "открой квантекс сегодня"}
-	out := callMCP(t, cs, "glossary_add", first)
-	if out["result"] != "filed" || out["status"] != "candidate" || out["seen"] != float64(1) {
-		t.Fatalf("first filing of a new term = %v, want filed, candidate, seen 1", out)
+	spellings := []struct{ heard, context string }{
+		{"квантекс", "открой квантекс сегодня"},
+		{"кантекс", "запусти кантекс завтра"},
+		{"квантэкс", "закрой квантэкс вечером"},
 	}
-	pairs, err := d.Glossary.List()
-	if err != nil || len(pairs) != 1 {
-		t.Fatalf("pairs = %+v err %v, want the one filed pair", pairs, err)
-	}
-	if p := pairs[0]; p.Status != glossary.Candidate || p.Vetted || p.Seen != 1 {
-		t.Fatalf("stored pair after one filing = %+v, want an unvetted candidate seen once", p)
-	}
-
-	if dictionaryFails {
-		dictionaryFails = false
-		callMCP(t, cs, "glossary_add", first)
-		pairs, err = d.Glossary.List()
-		if err != nil || len(pairs) != 1 || pairs[0].Status != glossary.Candidate ||
-			pairs[0].Vetted || len(pairs[0].Sightings) != 1 {
-			t.Fatalf("stored pair after retry = %+v err %v, want an unvetted candidate with one distinct sighting", pairs, err)
+	for i, spelling := range spellings {
+		want := glossary.Candidate
+		if i == 2 {
+			want = glossary.Active
 		}
-	}
-
-	// The same pair filed from N different sentences (N = the rule's
-	// threshold for this heard form) activates it.
-	for i, n := 1, glossary.Needed(pairs[0]); i < n; i++ {
-		out = callMCP(t, cs, "glossary_add", map[string]any{
-			"heard": "квантекс", "meant": "Quantex",
-			"context": []string{"запусти квантекс завтра", "закрой квантекс вечером"}[i-1]})
-		if out["result"] != "sighting" {
-			t.Fatalf("filing %d = %v, want a sighting", i+1, out)
+		out := callMCP(t, cs, "glossary_add", map[string]any{
+			"heard": spelling.heard, "meant": "Quantex", "context": spelling.context,
+		})
+		if out["result"] != "filed" || out["status"] != string(want) {
+			t.Errorf("filing %d = %v; want filed and %s", i+1, out, want)
 		}
-	}
-	pairs, err = d.Glossary.List()
-	if err != nil || len(pairs) != 1 || pairs[0].Status != glossary.Active || !pairs[0].Vetted {
-		t.Fatalf("stored pair after recurrence = %+v err %v, want one active vetted pair", pairs, err)
+		pairs, err := d.Glossary.List()
+		if err != nil || len(pairs) != i+1 {
+			t.Fatalf("after filing %d: got %d pairs, %v; want %d pairs", i+1, len(pairs), err, i+1)
+		}
+		for _, p := range pairs {
+			if p.Status != want {
+				t.Errorf("after filing %d: %q is %s; want %s", i+1, p.Heard, p.Status, want)
+			}
+		}
 	}
 }
+
+type filingWordChecker struct{}
+
+func (filingWordChecker) Common(string) bool { return false }
+func (filingWordChecker) Err() error         { return nil }
 
 // The file holds only a hash of the context sentence: the sentence itself —
 // here carrying a sentinel word — never lands in glossary.json.
