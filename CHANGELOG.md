@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.51](https://github.com/anatolykoptev/ox-say/compare/v0.1.50...v0.1.51) (2026-12-12)
+
+
+### Fixed
+
+* **hints:** the skip-pending path of HintGate honours the line bound ([#821](https://github.com/anatolykoptev/ox-say/issues/821)) ([ba86fc3](https://github.com/anatolykoptev/ox-say/commit/ba86fc3b50b446b14d210b7c88137777f85a81dc))
+
+
+### Documentation
+
+* live hints routes and privacy ([#825](https://github.com/anatolykoptev/ox-say/issues/825)) ([ce5b8da](https://github.com/anatolykoptev/ox-say/commit/ce5b8da182922af0eadd0345cc47ef0222214ddb))
+
 ## [0.1.50](https://github.com/anatolykoptev/ox-say/compare/v0.1.49...v0.1.50) (2026-12-11)
 
 
