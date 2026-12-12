@@ -117,30 +117,43 @@ func needed(heard string) int {
 	return 3
 }
 
-// promote activates the candidates of one meant form that have enough evidence. A pair has its own evidence:
-// the distinct sentences it was heard in, against its own threshold (needed). A vetted spelling (a single word
-// the dictionary does not know as ordinary) may also borrow: the distinct sentences any vetted, non-rejected spelling of
-// the meant form was heard in are pooled, so a term the recogniser writes a different way each time still
-// activates. An ordinary word («давайте»), a phrase, or a pair with no verdict never borrows: a mistaken filing
-// against an established meant would activate on its first sentence. Every candidate must itself have been
-// filed with a sentence, and a rejected pair counts for nothing.
+func suppliesPoolEvidence(p Pair, meant string) bool {
+	return p.Meant == meant && p.Status != Rejected && p.Vetted
+}
+
+// promote activates candidates with enough distinct sentences of their own. A vetted single-word
+// candidate with a sighting can also borrow from other spellings of the same term: either enough
+// distinct sentences from vetted, non-rejected spellings, or an already active spelling.
 func promote(pairs []Pair, meant string) {
-	sentences := map[string]struct{}{}
-	for _, p := range pairs {
-		if p.Meant == meant && p.Status != Rejected && p.Vetted {
-			for _, h := range p.Sightings {
-				sentences[h] = struct{}{}
-			}
-		}
-	}
+	hasActiveSpelling := slices.ContainsFunc(pairs, func(p Pair) bool {
+		return p.Meant == meant && p.Status == Active
+	})
 	for i := range pairs {
 		p := &pairs[i]
 		if p.Meant != meant || p.Status != Candidate || len(p.Sightings) == 0 {
 			continue
 		}
 		need := needed(p.Heard)
-		borrow := p.Vetted && len(words(p.Heard)) == 1
-		if len(p.Sightings) >= need || (borrow && len(sentences) >= need) {
+		if len(p.Sightings) >= need {
+			p.Status = Active
+			continue
+		}
+		if !p.Vetted || len(words(p.Heard)) != 1 {
+			continue
+		}
+		if hasActiveSpelling {
+			p.Status = Active
+			continue
+		}
+		sentences := map[string]struct{}{}
+		for j, other := range pairs {
+			if j != i && suppliesPoolEvidence(other, meant) {
+				for _, h := range other.Sightings {
+					sentences[h] = struct{}{}
+				}
+			}
+		}
+		if len(sentences) >= need {
 			p.Status = Active
 		}
 	}
