@@ -62,8 +62,11 @@ type Pair struct {
 	// ordinary words of its language. Only a vetted pair may activate on the evidence of its meant form's other
 	// spellings; a pair with no verdict (filed with no dictionary, or before this field) activates on its own
 	// sentences alone.
-	Vetted bool      `json:"vetted,omitempty"`
-	Added  time.Time `json:"added"`
+	Vetted bool `json:"vetted,omitempty"`
+	// PendingVetting retains a positive dictionary verdict for dictation recurrence.
+	// An agent's first spelling of a new term earns pool eligibility on its own evidence.
+	PendingVetting bool      `json:"pending_vetting,omitempty"`
+	Added          time.Time `json:"added"`
 	// Pack marks a pair synthesised from a built-in code pack (internal/codevocab): it is never
 	// stored, and its heard form also matches a token that mixes Latin and Cyrillic letters
 	// («Startс» for "starts") — owner pairs never carry it.
@@ -117,6 +120,10 @@ func needed(heard string) int {
 	return 3
 }
 
+func suppliesPoolEvidence(p Pair, meant string) bool {
+	return p.Meant == meant && p.Status != Rejected && p.Vetted
+}
+
 // promote activates the candidates of one meant form that have enough evidence. A pair has its own evidence:
 // the distinct sentences it was heard in, against its own threshold (needed). A vetted spelling (a single word
 // the dictionary does not know as ordinary) may also borrow: the distinct sentences any vetted, non-rejected spelling of
@@ -127,7 +134,7 @@ func needed(heard string) int {
 func promote(pairs []Pair, meant string) {
 	sentences := map[string]struct{}{}
 	for _, p := range pairs {
-		if p.Meant == meant && p.Status != Rejected && p.Vetted {
+		if suppliesPoolEvidence(p, meant) {
 			for _, h := range p.Sightings {
 				sentences[h] = struct{}{}
 			}
@@ -142,6 +149,8 @@ func promote(pairs []Pair, meant string) {
 		borrow := p.Vetted && len(words(p.Heard)) == 1
 		if len(p.Sightings) >= need || (borrow && len(sentences) >= need) {
 			p.Status = Active
+			p.Vetted = p.Vetted || p.PendingVetting
+			p.PendingVetting = false
 		}
 	}
 }
@@ -225,6 +234,16 @@ func (s *Store) Add(heard, meant, context string) (Pair, error) {
 // heard form adds a sighting to the pair that was already there (Seen is no
 // proof of that: an owner edit resets it on a pair that is not active).
 func (s *Store) AddChecked(heard, meant, context string, vetted bool) (Pair, bool, error) {
+	return s.addChecked(heard, meant, context, vetted, false)
+}
+
+// AddAgentFiling requires a new term's first spelling to establish its own
+// recurrence before it can participate in the vetted evidence pool.
+func (s *Store) AddAgentFiling(heard, meant, context string, vetted bool) (Pair, bool, error) {
+	return s.addChecked(heard, meant, context, vetted, true)
+}
+
+func (s *Store) addChecked(heard, meant, context string, vetted, agent bool) (Pair, bool, error) {
 	heard, meant, context = strings.TrimSpace(heard), strings.TrimSpace(meant), strings.TrimSpace(context)
 	if err := CheckFiling(heard, meant, context); err != nil {
 		return Pair{}, false, err
@@ -240,14 +259,17 @@ func (s *Store) AddChecked(heard, meant, context string, vetted bool) (Pair, boo
 	created := i < 0
 	switch {
 	case created:
-		pairs = append(pairs, Pair{ID: id, Heard: heard, Meant: meant, Status: Candidate, Added: s.Now().UTC()})
+		pending := agent && vetted && !slices.ContainsFunc(pairs, func(p Pair) bool {
+			return suppliesPoolEvidence(p, meant)
+		})
+		pairs = append(pairs, Pair{ID: id, Heard: heard, Meant: meant, Status: Candidate, Added: s.Now().UTC(), PendingVetting: pending})
 		i = len(pairs) - 1
 	case pairs[i].Meant != meant:
 		return Pair{}, false, fmt.Errorf("%w: %q → %q", ErrConflict, pairs[i].Heard, pairs[i].Meant)
 	}
 	p := &pairs[i]
 	p.Seen++
-	p.Vetted = p.Vetted || vetted
+	p.Vetted = p.Vetted || (vetted && !p.PendingVetting)
 	if context != "" && len(p.Sightings) < maxSightings {
 		// The sentence of the context that carries the heard form, cut and hashed exactly as a dictation is
 		// (filingHash), so one sentence is one sighting whether an agent or a dictation reports it. A retry of

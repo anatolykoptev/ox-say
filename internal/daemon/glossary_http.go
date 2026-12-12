@@ -151,48 +151,17 @@ type pairView struct {
 // on the heard form, the store's validation and sighting, and the drop of the
 // pair cache so the next dictation sees the new state. POST /v1/glossary and
 // the glossary_add tool share it; the bool reports whether the pair is new.
-//
-// The dictionary verdict is stored as vetted only once the glossary already
-// knows the meant term (a vetted pair for it) or this same pair is filed
-// again: a first filing of a NEW term stays an unvetted candidate, so it
-// cannot borrow the pooled evidence of its meant's spellings and turn
-// active on its first sighting. It activates on its own distinct sentences
-// (promote), and from the second filing on it carries its verdict like any
-// established pair.
 func (d *Daemon) glossaryAdd(heard, meant, context string) (glossary.Pair, bool, error) {
 	if err := glossary.CheckFiling(heard, meant, context); err != nil {
 		return glossary.Pair{}, false, err
 	}
-	vetted := d.heardIsVetted(heard) && d.filingMayVet(heard, meant)
-	p, created, err := d.Glossary.AddChecked(heard, meant, context, vetted)
+	p, created, err := d.Glossary.AddAgentFiling(heard, meant, context, d.heardIsVetted(heard))
 	if err != nil {
 		return glossary.Pair{}, false, err
 	}
 	d.invalidateGlossary()
 	d.log.Info("glossary pair filed", slog.String("id", p.ID), slog.String("status", string(p.Status)), slog.Int("seen", p.Seen))
 	return p, created, nil
-}
-
-// filingMayVet reports whether an agent filing may store the dictionary
-// verdict: the glossary already knows this meant term as a vetted form, or
-// this very pair (same heard form) was filed before. A first filing of a new
-// term may not vet (#681): stored vetted, it pooled its one sentence with
-// sibling spellings' and went active at seen=1.
-func (d *Daemon) filingMayVet(heard, meant string) bool {
-	pairs, err := d.Glossary.List()
-	if err != nil {
-		return false
-	}
-	heard, meant = strings.TrimSpace(heard), strings.TrimSpace(meant)
-	for _, p := range pairs {
-		if p.ID == glossary.ID(heard) {
-			return true
-		}
-		if p.Meant == meant && p.Vetted && p.Status != glossary.Rejected {
-			return true
-		}
-	}
-	return false
 }
 
 func (d *Daemon) handleGlossaryAdd(w http.ResponseWriter, r *http.Request) {

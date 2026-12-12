@@ -102,8 +102,8 @@ func TestMCPGlossaryAddJourney(t *testing.T) {
 // seen=1 (#681). Only the recurrence rule — the same pair heard in enough
 // distinct sentences — promotes it. A new spelling of a term the glossary
 // already knows as vetted is the exception the journey above covers.
-// Mutation: glossary_http.go glossaryAdd, pass d.heardIsVetted(heard) to
-// AddChecked unconditionally -> RED (the first filing is stored vetted).
+// Mutation: glossary_http.go glossaryAdd, call AddChecked instead of
+// AddAgentFiling -> RED (the first filing is stored vetted).
 func TestMCPGlossaryAddNewTermStaysCandidateUntilRecurrence(t *testing.T) {
 	d, _ := meetingFixture(t, nil)
 	t.Cleanup(d.Shutdown)
@@ -133,8 +133,8 @@ func TestMCPGlossaryAddNewTermStaysCandidateUntilRecurrence(t *testing.T) {
 		}
 	}
 	pairs, err = d.Glossary.List()
-	if err != nil || len(pairs) != 1 || pairs[0].Status != glossary.Active {
-		t.Fatalf("stored pair after %d sentences = %+v err %v, want active", glossary.Needed(pairs[0]), pairs, err)
+	if err != nil || len(pairs) != 1 || pairs[0].Status != glossary.Active || !pairs[0].Vetted {
+		t.Fatalf("stored pair after recurrence = %+v err %v, want one active vetted pair", pairs, err)
 	}
 }
 
