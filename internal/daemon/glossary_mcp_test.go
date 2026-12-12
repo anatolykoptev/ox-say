@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -105,12 +107,34 @@ func TestMCPGlossaryAddJourney(t *testing.T) {
 // Mutation: glossary_http.go glossaryAdd, call AddChecked instead of
 // AddAgentFiling -> RED (the first filing is stored vetted).
 func TestMCPGlossaryAddNewTermStaysCandidateUntilRecurrence(t *testing.T) {
-	d, _ := meetingFixture(t, nil)
-	t.Cleanup(d.Shutdown)
+	t.Run("dictionary available", func(t *testing.T) {
+		testMCPGlossaryNewTerm(t, false)
+	})
+	t.Run("dictionary recovers", func(t *testing.T) {
+		testMCPGlossaryNewTerm(t, true)
+	})
+}
+
+type filingWordChecker struct{ err error }
+
+func (c filingWordChecker) Common(string) bool { return false }
+func (c filingWordChecker) Err() error         { return c.err }
+
+func testMCPGlossaryNewTerm(t *testing.T, dictionaryFails bool) {
+	t.Helper()
+	originalChecker := newWordChecker
+	t.Cleanup(func() { newWordChecker = originalChecker })
+	newWordChecker = func() wordChecker {
+		if dictionaryFails {
+			return filingWordChecker{err: errors.New("dictionary unavailable")}
+		}
+		return filingWordChecker{}
+	}
+	d := &Daemon{Glossary: glossary.NewStore(t.TempDir()), log: slog.New(slog.DiscardHandler)}
 	cs := mcpSession(t, d)
 
-	out := callMCP(t, cs, "glossary_add", map[string]any{
-		"heard": "квантекс", "meant": "Quantex", "context": "открой квантекс сегодня"})
+	first := map[string]any{"heard": "квантекс", "meant": "Quantex", "context": "открой квантекс сегодня"}
+	out := callMCP(t, cs, "glossary_add", first)
 	if out["result"] != "filed" || out["status"] != "candidate" || out["seen"] != float64(1) {
 		t.Fatalf("first filing of a new term = %v, want filed, candidate, seen 1", out)
 	}
@@ -120,6 +144,16 @@ func TestMCPGlossaryAddNewTermStaysCandidateUntilRecurrence(t *testing.T) {
 	}
 	if p := pairs[0]; p.Status != glossary.Candidate || p.Vetted || p.Seen != 1 {
 		t.Fatalf("stored pair after one filing = %+v, want an unvetted candidate seen once", p)
+	}
+
+	if dictionaryFails {
+		dictionaryFails = false
+		callMCP(t, cs, "glossary_add", first)
+		pairs, err = d.Glossary.List()
+		if err != nil || len(pairs) != 1 || pairs[0].Status != glossary.Candidate ||
+			pairs[0].Vetted || len(pairs[0].Sightings) != 1 {
+			t.Fatalf("stored pair after retry = %+v err %v, want an unvetted candidate with one distinct sighting", pairs, err)
+		}
 	}
 
 	// The same pair filed from N different sentences (N = the rule's

@@ -259,15 +259,18 @@ func (s *Store) addChecked(heard, meant, context string, vetted, agent bool) (Pa
 	created := i < 0
 	switch {
 	case created:
-		pending := agent && vetted && !slices.ContainsFunc(pairs, func(p Pair) bool {
-			return suppliesPoolEvidence(p, meant)
-		})
-		pairs = append(pairs, Pair{ID: id, Heard: heard, Meant: meant, Status: Candidate, Added: s.Now().UTC(), PendingVetting: pending})
+		pairs = append(pairs, Pair{ID: id, Heard: heard, Meant: meant, Status: Candidate, Added: s.Now().UTC()})
 		i = len(pairs) - 1
 	case pairs[i].Meant != meant:
 		return Pair{}, false, fmt.Errorf("%w: %q → %q", ErrConflict, pairs[i].Heard, pairs[i].Meant)
 	}
 	p := &pairs[i]
+	// Apply the pool rule on the first positive verdict, which can arrive on a retry.
+	if agent && vetted && p.Status == Candidate && !p.Vetted && !p.PendingVetting {
+		p.PendingVetting = !slices.ContainsFunc(pairs, func(p Pair) bool {
+			return suppliesPoolEvidence(p, meant)
+		})
+	}
 	p.Seen++
 	p.Vetted = p.Vetted || (vetted && !p.PendingVetting)
 	if context != "" && len(p.Sightings) < maxSightings {
