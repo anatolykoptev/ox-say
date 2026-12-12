@@ -280,15 +280,14 @@ func TestHintWorkerFailureBacksOffSixtySeconds(t *testing.T) {
 		st := r.worker.State()
 		return st.Status == "failed" && st.Reason == "provider"
 	})
-	// The clock only moves when this test advances it, and the failure backoff is armed from the frozen finish
-	// time: the retry timer's absolute deadline is exactly t0+hintFailBackoff. Waiting for that exact deadline
-	// proves the worker registered its timer against this clock reading; advancing before that would race the
-	// worker's Now()/After() pair and could land the timer past the real deadline, parking it forever.
+	// The clock stays frozen through failure and retry timer registration. Wait for the exact deadline
+	// before advancing so the worker cannot register its timer against a newer clock reading.
+	const wantBackoff = 60 * time.Second
 	t0 := r.clock.Now()
 	waitFor(t, "the retry timer at the absolute backoff deadline", func() bool {
-		return r.clock.hasTimerAt(t0.Add(hintFailBackoff))
+		return r.clock.hasTimerAt(t0.Add(wantBackoff))
 	})
-	r.clock.Advance(hintFailBackoff - time.Second)
+	r.clock.Advance(wantBackoff - time.Second)
 	if got := r.provider.count(); got != 1 {
 		t.Fatalf("calls before the failure backoff ends = %d, want 1", got)
 	}
