@@ -19,6 +19,7 @@ import (
 
 	"github.com/anatolykoptev/ox-say/internal/config"
 	"github.com/anatolykoptev/ox-say/internal/meeting"
+	"github.com/anatolykoptev/ox-say/internal/testutil"
 )
 
 func unifiedMemory(c *config.Config) { c.GPUMemory = config.GPUMemoryUnified }
@@ -400,6 +401,134 @@ func TestLiveWorkerStartsOnlyWhenEnabledAndStopsWhenSwitchedOff(t *testing.T) {
 	if _, ok := d.live.state(created.ID); !ok {
 		t.Fatal("switching captions back on started no worker for the recording")
 	}
+}
+
+// Off and on again at once must not leave a moment where two workers append to live.jsonl: the old worker's
+// goroutine may still be inside a decode when the switch back on runs, and a second LiveLog with its own Seq
+// counter would hand out a Seq the old one still uses, breaking the cursor contract (#618). The old decode here is
+// held open on a channel — cancellation cannot free it — so the switch back on must wait for the old worker to
+// fully return before a second one starts.
+// Mutation: internal/daemon/meetings_live.go ensure, skip the wait for the retiring entry -> RED (a second worker
+// starts while the first is still mid-decode: two appenders, duplicate Seq).
+func TestLiveToggleOffOnKeepsOneWriterPerMeeting(t *testing.T) {
+	liveQuiet(t)
+	d, mux := meetingFixture(t, unifiedMemory)
+	gate := make(chan struct{})
+	var gateOnce sync.Once
+	release := func() { gateOnce.Do(func() { close(gate) }) }
+	t.Cleanup(release) // a failed assertion must not leave the worker held in its decode
+	var mu sync.Mutex
+	calls := 0
+	d.live.decode = func(context.Context, []byte) (string, error) {
+		mu.Lock()
+		calls++
+		first := calls == 1
+		mu.Unlock()
+		if first {
+			<-gate // the old worker is held mid-decode, past its cancellation
+		}
+		return "x", nil
+	}
+	// the test seam: it fires as the restart finds the cancelled worker of this meeting and is about to wait for
+	// it to end, so the wait is observed without any timing window (#618)
+	retiring := make(chan string, 1)
+	d.live.onRetiring = func(id string) {
+		select {
+		case retiring <- id:
+		default:
+		}
+	}
+	rec := call(t, mux, "POST", "/v1/meetings", `{"title":"Call"}`)
+	var created createMeetingResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", rec.Code, rec.Body)
+	}
+	d.live.mu.Lock()
+	e0 := d.live.workers[created.ID]
+	d.live.mu.Unlock()
+	if e0 == nil {
+		t.Fatal("no live worker started for the recording")
+	}
+	pcmFile(t, filepath.Join(created.Dir, meeting.MePCM), 1, 2, 1)
+	testutil.WaitFor(t, 5*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls > 0
+	}, "the worker to reach its first decode")
+
+	// off, then on at once while the old worker's goroutine is still held inside its decode
+	if rec := call(t, mux, "PUT", "/v1/meetings/settings", `{"live_captions":false}`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT off = %d", rec.Code)
+	}
+	putOn := make(chan *httptest.ResponseRecorder, 1)
+	go func() { putOn <- call(t, mux, "PUT", "/v1/meetings/settings", `{"live_captions":true}`) }()
+	// the restart must enter the wait for the retiring worker before anything else happens for this meeting: with
+	// the wait skipped a second writer would start right away and the seam would never fire
+	testutil.WaitFor(t, 5*time.Second, func() bool {
+		select {
+		case id := <-retiring:
+			return id == created.ID
+		default:
+			return false
+		}
+	}, "the switch back on to wait for the retiring worker instead of starting a second writer (#618)")
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		d.live.mu.Lock()
+		e := d.live.workers[created.ID]
+		d.live.mu.Unlock()
+		if e != nil && e != e0 {
+			release()
+			t.Fatal("a second live worker started while the first was still mid-decode: two appenders would own live.jsonl (#618)")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	release() // the held decode ends; the first worker may now fully return
+	if rec := <-putOn; rec.Code != http.StatusOK {
+		t.Fatalf("PUT on = %d", rec.Code)
+	}
+	select {
+	case <-e0.done:
+	default:
+		t.Fatal("the switch back on went on before the old worker had fully returned: two appenders would own live.jsonl (#618)")
+	}
+
+	// the switch-back-on worker captions the meeting again, from one appender
+	testutil.WaitFor(t, 5*time.Second, func() bool {
+		segs, _, err := meeting.ReadLive(created.Dir, 0, 0)
+		return err == nil && len(segs) > 0
+	}, "a caption after the switch back on")
+	d.live.mu.Lock()
+	e1 := d.live.workers[created.ID]
+	d.live.mu.Unlock()
+	if e1 == nil || e1 == e0 {
+		t.Fatal("the meeting has no fresh live worker after the switch back on")
+	}
+	segs, _, err := meeting.ReadLive(created.Dir, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[int]bool{}
+	for i, s := range segs {
+		if i > 0 && s.Seq <= segs[i-1].Seq {
+			t.Fatalf("live.jsonl Seq is not strictly increasing: %+v", segs)
+		}
+		if seen[s.Seq] {
+			t.Fatalf("duplicate Seq %d in live.jsonl: %+v", s.Seq, segs)
+		}
+		seen[s.Seq] = true
+	}
+
+	// the worker ends with the recording, as always
+	if rec := call(t, mux, "POST", "/v1/meetings/"+created.ID+"/finish", ""); rec.Code != http.StatusAccepted {
+		t.Fatalf("finish = %d", rec.Code)
+	}
+	testutil.WaitFor(t, 5*time.Second, func() bool {
+		d.live.mu.Lock()
+		defer d.live.mu.Unlock()
+		return d.live.workers[created.ID] == nil
+	}, "the worker to end with the recording")
 }
 
 // Two requests that each change one field cannot overwrite one another with what they read: the retention the user

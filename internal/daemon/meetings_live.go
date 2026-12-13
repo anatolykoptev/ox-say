@@ -125,13 +125,19 @@ func (d *Daemon) liveDecode(ctx context.Context, wav []byte) (string, error) {
 	return res.Text, nil
 }
 
+// liveRetireGrace is how long a restart waits for the cancelled worker of the same meeting to end before it gives
+// up: the worker's decode honours the cancellation, so this is a safety bound for a worker that will not end —
+// past it no second writer starts (#618).
+const liveRetireGrace = 5 * time.Second
+
 // liveManager holds the running workers, one per recording meeting.
 type liveManager struct {
-	d       *Daemon
-	mu      sync.Mutex
-	workers map[string]*liveEntry
-	closed  bool
-	wg      sync.WaitGroup
+	d        *Daemon
+	mu       sync.Mutex
+	workers  map[string]*liveEntry
+	retiring map[string]*liveEntry // cancelled workers whose goroutine has not fully returned yet, by meeting id (#618)
+	closed   bool
+	wg       sync.WaitGroup
 	// decode is the recognizer of the workers; nil is liveDecode (a test puts a fake here).
 	decode func(context.Context, []byte) (string, error)
 	// server is the speech server of the decode; nil is d.sttServer (a test puts a fake here).
@@ -142,6 +148,10 @@ type liveManager struct {
 	decodeMu sync.Mutex
 	// tick overrides the worker idle tick in tests; zero uses LiveWorker's default.
 	tick time.Duration
+	// onRetiring, when a test sets it, is called with the meeting id as a restart finds the cancelled worker of
+	// that meeting and is about to wait for it to end (#618): the test's signal that the wait happened. Nil in the
+	// daemon.
+	onRetiring func(id string)
 	// lowPower and powerAt cache the Low Power Mode read (liveLowPower), under powerMu.
 	powerMu  sync.Mutex
 	lowPower bool
@@ -151,6 +161,9 @@ type liveManager struct {
 type liveEntry struct {
 	w      *meeting.LiveWorker
 	cancel context.CancelFunc
+	// done is closed when the worker's goroutine has fully returned, after Run: until then its LiveLog still
+	// owns live.jsonl, and a restart of the same meeting must wait for it (#618).
+	done chan struct{}
 }
 
 // decoder is the Decode of every worker: one decode at a time across all recordings (two calls recording at once
@@ -172,7 +185,7 @@ func (m *liveManager) decoder() func(context.Context, []byte) (string, error) {
 }
 
 func newLiveManager(d *Daemon) *liveManager {
-	return &liveManager{d: d, workers: map[string]*liveEntry{}}
+	return &liveManager{d: d, workers: map[string]*liveEntry{}, retiring: map[string]*liveEntry{}}
 }
 
 // ensure starts the worker of a meeting that is recording, when live captions are on. Calling it again, for a
@@ -188,6 +201,12 @@ func (m *liveManager) ensure(id string) {
 	}
 	dir, err := d.Meet.Store.Dir(id)
 	if err != nil {
+		return
+	}
+	// A cancelled worker of this meeting may still be winding down, and until its goroutine has fully returned
+	// its LiveLog owns live.jsonl: opening a second one now would hand out a Seq the old appender still uses, and
+	// two lines would carry the same Seq (#618). So a restart waits for the retiring entry first.
+	if !m.mayStart(id) {
 		return
 	}
 	m.mu.Lock()
@@ -214,7 +233,7 @@ func (m *liveManager) ensure(id string) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	e := &liveEntry{w: w, cancel: cancel}
+	e := &liveEntry{w: w, cancel: cancel, done: make(chan struct{})}
 	m.workers[id] = e
 	m.wg.Add(1)
 	go func() {
@@ -225,9 +244,57 @@ func (m *liveManager) ensure(id string) {
 		if m.workers[id] == e {
 			delete(m.workers, id)
 		}
+		if m.retiring[id] == e {
+			delete(m.retiring, id)
+		}
 		m.mu.Unlock()
 		cancel()
+		close(e.done) // the goroutine has fully returned: a restart of this meeting may open live.jsonl now (#618)
 	}()
+}
+
+// mayStart answers whether a worker for this meeting may start now: the wait for any retiring worker of the
+// meeting is over, and — re-read under m.mu, because the wait can take seconds — the manager is open, no worker
+// runs for the meeting, and the setting is still on. It registers nothing; ensure checks again under the lock it
+// registers under.
+func (m *liveManager) mayStart(id string) bool {
+	if !m.waitRetired(id) {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.workers[id] != nil {
+		return false
+	}
+	return m.d.liveEnabled()
+}
+
+// waitRetired waits for the cancelled workers of one meeting to end, and answers whether a worker may start now:
+// false when none may (closed, a worker already runs, or a previous one will not end within liveRetireGrace). The
+// wait is not under m.mu — the worker's own cleanup takes it — and a worker that will not end is given up on with
+// a warning rather than a second writer (#618).
+func (m *liveManager) waitRetired(id string) bool {
+	for {
+		m.mu.Lock()
+		if m.closed || m.workers[id] != nil {
+			m.mu.Unlock()
+			return false
+		}
+		e := m.retiring[id]
+		m.mu.Unlock()
+		if e == nil {
+			return true
+		}
+		if m.onRetiring != nil {
+			m.onRetiring(id)
+		}
+		select {
+		case <-e.done:
+		case <-time.After(liveRetireGrace):
+			m.d.log.Warn("meeting: live captions did not restart, the previous worker has not ended", slog.String("id", id))
+			return false
+		}
+	}
 }
 
 // reconcile starts the workers of every recording meeting when live captions are on and stops them all when they
@@ -240,8 +307,11 @@ func (m *liveManager) reconcile() {
 		m.mu.Lock()
 		for id, e := range m.workers {
 			e.cancel()
-			// gone from the map now, not when its goroutine notices: a quick switch back on must start a worker
+			// gone from the workers now, but still findable by meeting id until its goroutine has fully returned
+			// (#618): its LiveLog owns live.jsonl until then, and a quick switch back on waits for it instead of
+			// opening live.jsonl a second time.
 			delete(m.workers, id)
+			m.retiring[id] = e
 		}
 		m.mu.Unlock()
 		return
