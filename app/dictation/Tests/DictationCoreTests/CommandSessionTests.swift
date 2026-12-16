@@ -72,11 +72,14 @@ final class CommandSessionTests: XCTestCase {
         let probes = Locked(0)
         let hash: (Int) -> Int
         let cut: Bool
-        init(hash: @escaping (Int) -> Int = { $0 }, cut: Bool = false) { self.hash = hash; self.cut = cut }
+        let skeleton: ((Int) -> Int)?
+        init(hash: @escaping (Int) -> Int = { $0 }, cut: Bool = false, skeleton: ((Int) -> Int)? = nil) {
+            self.hash = hash; self.cut = cut; self.skeleton = skeleton
+        }
         func observe() async -> CommandObserved {
             let n = calls.with { $0 += 1; return $0 }
             let tick = n + probes.with { $0 }
-            return CommandObserved(text: "OBS\(n)", hash: hash(tick), cut: cut)
+            return CommandObserved(text: "OBS\(n)", hash: hash(tick), cut: cut, skeleton: skeleton?(tick))
         }
         func probe() async -> Int {
             let p = probes.with { $0 += 1; return $0 }
@@ -118,10 +121,10 @@ final class CommandSessionTests: XCTestCase {
     }
 
     private func rig(_ scripts: [Script], _ outcomes: [RunOutcome] = [], hang: Bool = false,
-                     hash: @escaping (Int) -> Int = { $0 }, cut: Bool = false, trusted: Bool = true,
+                     hash: @escaping (Int) -> Int = { $0 }, cut: Bool = false, skeleton: ((Int) -> Int)? = nil, trusted: Bool = true,
                      window: CommandExclusiveWindow? = nil, onTurn: @escaping () -> Void = {}) -> Rig {
         let client = Client(scripts, onTurn: onTurn), runner = Runner(outcomes, hang: hang)
-        let observer = Observer(hash: hash, cut: cut), clock = Clock(), stop = Stop()
+        let observer = Observer(hash: hash, cut: cut, skeleton: skeleton), clock = Clock(), stop = Stop()
         let session = CommandSession(client: client, runner: runner, observe: { await observer.observe() }, probe: { await observer.probe() },
                                      trusted: { trusted }, stop: stop, window: window,
                                      clock: { clock.now }, sleep: { await clock.sleep($0) })
@@ -139,15 +142,15 @@ final class CommandSessionTests: XCTestCase {
     // MARK: the loop
 
     func testAHappyRunStartsStopLayerAndEndsDone() async {
-        let r = rig([lines("press e1", "done : ok")], [.finished([.done("ok")])])
+        let r = rig([lines("done : ok")], [.finished([.done("ok")])])
         let final = await r.session.run(request: "do it")
         XCTAssertEqual(final, .done("ok"))
         XCTAssertEqual(r.client.all, [CommandTurnRequest(request: "do it", observation: "OBS1", history: [], state: [])])
-        XCTAssertEqual(r.runner.received.with { $0 }, [["press e1", "done : ok"]])
+        XCTAssertEqual(r.runner.received.with { $0 }, [["done : ok"]])
         XCTAssertEqual(r.stop.counts.with { $0.start }, 1)
         XCTAssertEqual(r.stop.counts.with { $0.finish }, 1)
         await r.states.until { $0.last == .done("ok") }
-        XCTAssertEqual(r.states.all, [.idle, .observing, .thinking, .running(0), .running(1), .done("ok")])
+        XCTAssertEqual(r.states.all, [.idle, .observing, .thinking, .running(0), .done("ok")])
     }
 
     func testSayLinesAreShownAndTheRunGoesOn() async {
@@ -289,6 +292,120 @@ final class CommandSessionTests: XCTestCase {
         let final = await r.session.run(request: "go")
         XCTAssertEqual(final, .done(nil))
         XCTAssertFalse(r.states.all.contains { if case .asking = $0 { return true } else { return false } })
+    }
+
+    // MARK: verification and recovery enforced in code
+
+    /// Mutation: ending the run on the first `.done` whatever ran before it (the old behaviour) -> RED.
+    func testADoneAfterStateChangingLinesIsDroppedAndTheModelIsToldToVerify() async {
+        let r = rig([lines("press e1", "done : ok"), lines("done : ok")],
+                    [.finished([.done("ok")]), .finished([.done("ok")])])
+        let final = await r.session.run(request: "go")
+        XCTAssertEqual(final, .done("ok"))
+        XCTAssertEqual(r.client.all.count, 2, "the first done did not end the run")
+        XCTAssertEqual(r.client.all[1].state, ["done ignored: verify after acting"])
+        XCTAssertEqual(r.client.all[1].observation, "OBS2", "the next turn reads the screen again")
+    }
+
+    func testADoneAfterOnlySayLinesOrAloneEndsTheRun() async {
+        let r = rig([lines("say : checking", "done : ok")], [.finished([.say("checking"), .done("ok")])])
+        let final = await r.session.run(request: "go")
+        XCTAssertEqual(final, .done("ok"))
+        XCTAssertEqual(r.client.all.count, 1)
+    }
+
+    /// A `done` written first, with state-changing lines after it that never ran, still stands alone.
+    func testADoneBeforeTheLinesThatNeverRanEndsTheRun() async {
+        let r = rig([lines("done : ok", "press e1")], [.finished([.done("ok")])])
+        let final = await r.session.run(request: "go")
+        XCTAssertEqual(final, .done("ok"))
+        XCTAssertEqual(r.client.all.count, 1)
+    }
+
+    private func asking(_ r: Rig) -> Bool {
+        r.states.all.contains { if case .asking = $0 { return true } else { return false } }
+    }
+
+    private let failGo = RunOutcome.failed(line: "press \"Go\"", error: "press \"Go\": no such element", notRun: [])
+
+    /// Mutation: dropping the repeat counter -> the second state line and the question vanish -> RED.
+    func testTheSameFailureTwiceEscalatesAndThriceAsksTheUser() async {
+        let r = rig([lines("press \"Go\""), lines("press \"Go\""), lines("press \"Go\""), lines("done")],
+                    [failGo, failGo, failGo, .finished([.done(nil)])])
+        let session = r.session
+        let run = Task { await session.run(request: "go") }
+        let question = L10nKey.commandRepeated.text
+        await r.states.until { $0.contains(.asking(question)) }
+        XCTAssertTrue(r.states.all.contains(.asking(question)))
+        XCTAssertEqual(r.client.all.count, 3, "no fourth turn is burned before the person answers")
+        XCTAssertEqual(r.client.all[1].state.count, 2, "the first failure has only its own lines")
+        XCTAssertEqual(r.client.all[2].state.last, "repeated: this failed twice; use a different approach or ask")
+        await session.answer("press the other one")
+        _ = await run.value
+        XCTAssertEqual(r.client.all[3].request, "press the other one")
+        XCTAssertEqual(r.client.all[3].state, [])
+    }
+
+    /// Mutation: removing `lastFailure = nil` in the `.finished` case -> the second failure is flagged -> RED.
+    func testASuccessBetweenTwoIdenticalFailuresRestartsTheCount() async {
+        let r = rig([lines("a"), lines("b"), lines("c"), lines("done")],
+                    [failGo, .finished([]), failGo, .finished([.done(nil)])])
+        _ = await r.session.run(request: "go")
+        XCTAssertFalse(r.client.all[3].state.contains { $0.hasPrefix("repeated") })
+    }
+
+    func testRepeatsAreMatchedOnNormalizedLinesAndBrokenByADifferentFailure() async {
+        let other = RunOutcome.failed(line: "press e2", error: "press e2: action failed", notRun: [])
+        let spaced = RunOutcome.failed(line: "PRESS  \"Go\"", error: "press \"Go\": no such element", notRun: [])
+        let r = rig([lines("a"), lines("b"), lines("c"), lines("d"), lines("e"), lines("done")],
+                    [failGo, spaced, other, failGo, failGo, .finished([.done(nil)])])
+        _ = await r.session.run(request: "go")
+        XCTAssertEqual(r.client.all[1].state.count, 2)
+        XCTAssertEqual(r.client.all[2].state.last, "repeated: this failed twice; use a different approach or ask",
+                       "case and spacing do not hide a repeat")
+        XCTAssertFalse(r.client.all[3].state.contains { $0.hasPrefix("repeated") }, "a different failure restarts the count")
+        XCTAssertFalse(r.client.all[4].state.contains { $0.hasPrefix("repeated") })
+        XCTAssertTrue(r.client.all[5].state.contains { $0.hasPrefix("repeated") })
+        XCTAssertFalse(asking(r))
+    }
+
+    /// A failed first line used to give acted = 0 and so never counted toward stuck.
+    /// Mutation: restoring `acted = max(0, ...)` for a failed line -> RED.
+    func testFailedFirstLinesOnAnUnchangedScreenCountAsStuckTurns() async {
+        func fail(_ n: Int) -> RunOutcome { .failed(line: "press e\(n)", error: "press e\(n): action failed", notRun: []) }
+        let r = rig([lines("press e1"), lines("press e2"), lines("press e3"), lines("done")],
+                    [fail(1), fail(2), fail(3), .finished([.done(nil)])], hash: { _ in 7 })
+        let session = r.session
+        let run = Task { await session.run(request: "go") }
+        let stuck = L10nKey.commandStuck.text
+        await r.states.until { $0.contains(.asking(stuck)) }
+        XCTAssertTrue(r.states.all.contains(.asking(stuck)))
+        XCTAssertEqual(r.client.all.count, 3)
+        await session.answer("again")
+        _ = await run.value
+    }
+
+    /// Mutation: ignoring `skeleton` (cut disables the check again) -> RED.
+    func testACutWalkFallsBackToTheSkeletonForTheStuckCheck() async {
+        let r = rig([lines("press e1"), lines("press e1"), lines("press e1"), lines("done")],
+                    [.finished([]), .finished([]), .finished([]), .finished([.done(nil)])],
+                    hash: { $0 }, cut: true, skeleton: { _ in 5 })
+        let session = r.session
+        let run = Task { await session.run(request: "go") }
+        let stuck = L10nKey.commandStuck.text
+        await r.states.until { $0.contains(.asking(stuck)) }
+        XCTAssertTrue(r.states.all.contains(.asking(stuck)))
+        await session.answer("x")
+        _ = await run.value
+    }
+
+    func testACutWalkWithAChangingSkeletonIsNotStuck() async {
+        let r = rig([lines("press e1"), lines("press e1"), lines("press e1"), lines("press e1"), lines("done")],
+                    [.finished([]), .finished([]), .finished([]), .finished([]), .finished([.done(nil)])],
+                    hash: { _ in 7 }, cut: true, skeleton: { $0 })
+        let final = await r.session.run(request: "go")
+        XCTAssertEqual(final, .done(nil))
+        XCTAssertFalse(asking(r))
     }
 
     // MARK: held reasons

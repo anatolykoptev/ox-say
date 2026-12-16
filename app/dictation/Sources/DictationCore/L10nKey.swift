@@ -1075,7 +1075,10 @@ public enum L10nKey: String, CaseIterable {
     case settingsCommandHooksFooter = "settings.command.hooks_footer"
 
     // Command mode: the session's own words.
+    case commandNeedsAccessibility = "command.state.needs_accessibility"
+    case commandUnreachable = "command.state.unreachable"
     case commandStuck = "command.stuck"
+    case commandRepeated = "command.repeated"
     case commandModelLowMemory = "command.model.low_memory"
     case commandModelNotInstalled = "command.model.not_installed"
 }

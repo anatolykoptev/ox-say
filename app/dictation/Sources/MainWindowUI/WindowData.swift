@@ -184,7 +184,7 @@ public struct MainWindowData: Equatable {
                 transcribe: TranscribeValues = TranscribeValues(), clean: CleanValues = CleanValues(),
                 live: [String: LiveFeed] = [:], codePacks: Set<CodePack> = [], hideOverlaysFromShare: Bool = true,
                 cueCardText: String = "", cueCardKeyTitle: String? = nil, cueCardBackground: Double = 1,
-                hintsOn: Bool, command: CommandSettingsValues = CommandSettingsValues()) {
+                command: CommandSettingsValues = CommandSettingsValues(), hintsOn: Bool) {
         self.meetings = meetings
         self.meetingsLoad = meetingsLoad
         self.details = details
