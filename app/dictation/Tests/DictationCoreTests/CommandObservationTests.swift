@@ -103,6 +103,14 @@ final class CommandObservationTests: XCTestCase {
         XCTAssertEqual(o.label(forID: "e1"), "")
     }
 
+    func testSecureSubroleOutsideTextRolesNeverLabelsByValue() {
+        let t = FakeTree()
+        let f = t.add("AXGroup", value: "hunter2", subrole: "AXSecureTextField")
+        let o = build(t, windows: [t.window("W", children: [f])])
+        XCTAssertFalse(o.text.contains("hunter2"))
+        XCTAssertEqual(o.label(forID: "e1") ?? "", "")
+    }
+
     func testCheckboxOnOffMixedFromNumericValue() {
         let t = FakeTree()
         let on = t.add("AXCheckBox", "Wi-Fi", number: 1)
@@ -180,6 +188,19 @@ final class CommandObservationTests: XCTestCase {
         let o = build(t, windows: [w], focusedWindow: w, menuBar: bar)
         XCTAssertTrue(o.text.contains("menus: File, Edit\ntree:"), o.text)
         XCTAssertFalse(o.text.contains("Hidden item"))
+    }
+
+    func testMenuReadsStopAtTheFirstFailedRead() {
+        let t = FakeTree()
+        let a = t.add("AXMenuBarItem", "File"), b = t.add("AXMenuBarItem", "Edit")
+        let bar = t.add("AXMenuBar", children: [a, b])
+        t.nodes[a] = nil // a hung app: the read fails
+        let w = t.window("W", children: [])
+        let before = t.reads
+        let o = build(t, windows: [w], focusedWindow: w, menuBar: bar)
+        XCTAssertFalse(o.text.contains("menus:"))
+        // window (header+walk share one read) + bar + the failed first title; the second title is never read
+        XCTAssertEqual(t.reads - before, 3)
     }
 
     func testNoMenuBarLineWhenAbsentOrEmpty() {

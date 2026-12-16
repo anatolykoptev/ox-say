@@ -258,10 +258,11 @@ public struct CommandObservation<Element: Equatable> {
     private static func menuLine<Source: AXNodeSource>(source: Source, menuBar: Element?) -> [String]
         where Source.Element == Element {
         guard let bar = menuBar, let read = source.read(bar) else { return [] }
-        let titles = read.children.prefix(maxMenus).compactMap { child -> String? in
-            guard let item = source.read(child), case let t = clean(item.title ?? item.description ?? ""),
-                  !t.isEmpty else { return nil }
-            return t
+        var titles: [String] = []
+        for child in read.children.prefix(maxMenus) {
+            // A failed read (a hung app times out at ~1 s) ends the line: the rest would only time out too.
+            guard let item = source.read(child) else { break }
+            if case let t = clean(item.title ?? item.description ?? ""), !t.isEmpty { titles.append(t) }
         }
         return titles.isEmpty ? [] : ["menus: " + titles.joined(separator: ", ")]
     }
@@ -273,7 +274,7 @@ public struct CommandObservation<Element: Equatable> {
     /// A text field is named by its title, description or placeholder, never by what the user typed;
     /// everything else keeps title, else description, else value.
     private static func labelOf(_ node: AXNodeRead<Element>) -> String {
-        let sources = node.role.map(commandTextRoles.contains) == true
+        let sources = node.role.map(commandTextRoles.contains) == true || isSecure(node)
             ? [node.title, node.description, node.placeholder]
             : [node.title, node.description, node.value]
         for text in sources {
