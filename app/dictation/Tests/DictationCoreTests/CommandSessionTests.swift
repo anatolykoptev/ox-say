@@ -609,15 +609,16 @@ final class CommandSessionTests: XCTestCase {
         let final = await session.run(request: "x")
         XCTAssertEqual(final, .done(nil))
         XCTAssertEqual(r.observer.count, 2, "the first look and the fresh one after the pause; the settle read is not taken")
+        XCTAssertFalse(r.clock.sleeps.contains(0.15), "the calm wait does not poll on once paused")
         XCTAssertEqual(r.client.all[1], CommandTurnRequest(request: "x", observation: "OBS2",
                                                            history: [user("x"), assistant("press e1")],
                                                            state: [CommandSession.pausedStateLine]))
     }
 
-    /// The exclusive window's start hook can take seconds; a pause that lands in it ends the wait for it (the run is not
-    /// held by the hook), stays on the pill and calls no model. Mutation: pause(), drop `finishPrep()` -> the run waits
-    /// for the hook -> RED.
-    func testAPauseDuringTheStartHookStaysOnTheScreen() async {
+    /// The exclusive window's start hook can take seconds; a pause that lands in it ends the wait for the hook: after the
+    /// quiet the pause is resolved while the hook is still running (the model call itself waits for the hook again). Mutation: pause(), drop `finishPrep()`
+    /// -> the run keeps waiting for the hook -> RED.
+    func testAPauseDuringTheStartHookEndsTheWaitForIt() async {
         final class Gate: HookRunner {
             let open: Locked<Bool>, started = Locked(false)
             init(_ open: Locked<Bool>) { self.open = open }
@@ -630,22 +631,17 @@ final class CommandSessionTests: XCTestCase {
         let open = Locked(false), gate = Gate(open)
         let window = CommandExclusiveWindow(hooks: { ("start", "") }, runner: gate, sleep: { _ in }, log: { _ in })
         let r = rig([lines("done")], [.finished([.done(nil)])], window: window)
-        r.clock.block()
         r.stop.input.with { $0 = 0 }
         let session = r.session
         let run = Task { await session.run(request: "x") }
         for _ in 0..<600 where !gate.started.with({ $0 }) { try? await Task.sleep(nanoseconds: 5_000_000) }
-        let pausing = Task { await session.pause() }
-        await r.states.until { $0.contains(.paused) }
+        await session.pause()
+        for _ in 0..<600 where r.stop.counts.with({ $0.resume }) == 0 { try? await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(r.stop.counts.with { $0.resume }, 1, "the pause was resolved while the hook is still closed")
+        XCTAssertFalse(open.with { $0 })
         open.with { $0 = true }
-        await pausing.value
-        // A fixed wait after the trigger: the loop has no observable event to wait on while it correctly does nothing.
-        try? await Task.sleep(nanoseconds: 150_000_000)
-        XCTAssertEqual(r.states.all.last, .paused, ".observing must not overwrite the pause")
-        XCTAssertTrue(r.client.all.isEmpty, "no model call while the person has the mouse (the pause also ends the wait for the hook)")
-        await session.stop(.userStopped)
         let final = await end(r, run)
-        XCTAssertEqual(final, .stopped(.userStopped))
+        XCTAssertEqual(final, .done(nil))
     }
 
     /// A paused run is still ours: the exclusive-model window is pushed back when the pause begins.

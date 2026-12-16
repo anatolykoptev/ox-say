@@ -460,9 +460,9 @@ public actor CommandSession {
         return final
     }
 
-    /// Waits for the start hook, but never past a stop.
+    /// Waits for the start hook, but never past a stop or a pause (a pause that came first is not waited out either).
     private func prepared(_ ready: Task<Void, Never>) async {
-        guard stopReason == nil else { return }
+        guard stopReason == nil, !paused else { return }
         await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
             prepWaiter = waiter
             Task { await ready.value; self.finishPrep() }
