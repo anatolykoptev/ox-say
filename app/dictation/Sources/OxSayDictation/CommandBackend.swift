@@ -9,7 +9,7 @@ import Foundation
 
 /// The latest observation of the frontmost window. The executor resolves ids and labels against it, and it is replaced
 /// only between turns (the session reads the screen at a turn's start and end, never in the middle of one).
-final class CommandScreen: @unchecked Sendable {
+final class CommandScreen: @unchecked Sendable, ScreenTextSource {
     private let lock = NSLock()
     private var current: CommandObservation<AXElementHandle>?
 
@@ -22,6 +22,16 @@ final class CommandScreen: @unchecked Sendable {
             lock.lock(); current = nil; lock.unlock()
             return CommandObserved(text: ConfirmPolicy.withheldLine, hash: 0)
         }
+        guard let observation = build() else { return CommandObserved(text: "frontmost: none", hash: 0) }
+        lock.lock(); current = observation; lock.unlock()
+        return CommandObserved(text: observation.text, hash: observation.text.hashValue, cut: observation.cut != nil)
+    }
+
+    /// The screen as text for `wait until`. The element map of the running turn is left as it is.
+    func text() -> String { build()?.text ?? "" }
+
+    private func build() -> CommandObservation<AXElementHandle>? {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
         let pid = app.processIdentifier
         let root = AXUIElementCreateApplication(pid)
         let identity = AppIdentity.onDisk(bundleID: app.bundleIdentifier, contents: app.bundleURL?.appendingPathComponent("Contents"))
@@ -35,13 +45,11 @@ final class CommandScreen: @unchecked Sendable {
             AXUIElementCopyAttributeValue(focused.element, kAXSelectedTextAttribute as CFString, &selected)
         }
         let clock = { ProcessInfo.processInfo.systemUptime }
-        let observation = CommandObservation.build(
+        return CommandObservation.build(
             source: AXUIElementNodeSource(), appName: app.localizedName ?? "", windows: anchors.windows,
             focusedWindow: anchors.focusedWindow, focusedElement: anchors.focusedElement,
             selectedText: selected as? String, menuBar: AXUIElementNodeSource.menuBar(pid: pid),
             bundleID: app.bundleIdentifier, now: clock)
-        lock.lock(); current = observation; lock.unlock()
-        return CommandObserved(text: observation.text, hash: observation.text.hashValue, cut: observation.cut != nil)
     }
 
     /// The cheap read the settle wait polls: no tree walk, only what moves when a screen changes (the frontmost app,
@@ -109,6 +117,53 @@ struct CommandAX: AXActions {
         return AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString) == .success
     }
 
+    /// Menu bar item by title path: AXMenuBar of the frontmost app, then AXMenuBarItem / AXMenuItem children, which sit
+    /// under an AXMenu child. Pressing works on a closed menu.
+    func pressMenu(path: [String]) -> MenuOutcome {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return .noMenuBar }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.5)
+        guard let bar = Self.element(root, kAXMenuBarAttribute) else { return .noMenuBar }
+        let resolution = MenuPath.resolve(path, roots: Self.children(bar),
+                                          title: { Self.string($0, kAXTitleAttribute) ?? "" },
+                                          children: { Self.children($0).flatMap { Self.string($0, kAXRoleAttribute) == "AXMenu" ? Self.children($0) : [] } })
+        switch resolution {
+        case .missing(let level, let available): return .missing(level: level, available: available)
+        case .found(let item):
+            var enabled: CFTypeRef?
+            if AXUIElementCopyAttributeValue(item, kAXEnabledAttribute as CFString, &enabled) == .success,
+               (enabled as? Bool) == false { return .disabled }
+            return AXUIElementPerformAction(item, kAXPressAction as CFString) == .success ? .pressed : .failed
+        }
+    }
+
+    func menuStartsAtAppleMenu(_ path: [String]) -> Bool {
+        guard let first = path.first, let app = NSWorkspace.shared.frontmostApplication else { return false }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.5)
+        guard let bar = Self.element(root, kAXMenuBarAttribute) else { return false }
+        return MenuPath.startsAtFirstItem(first, roots: Self.children(bar), title: { Self.string($0, kAXTitleAttribute) ?? "" })
+    }
+
+    private static func element(_ parent: AXUIElement, _ name: String) -> AXUIElement? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(parent, name as CFString, &value) == .success, let value,
+              CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    private static func children(_ parent: AXUIElement) -> [AXUIElement] {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(parent, kAXChildrenAttribute as CFString, &value) == .success else { return [] }
+        return value as? [AXUIElement] ?? []
+    }
+
+    private static func string(_ element: AXUIElement, _ name: String) -> String? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+        return value as? String
+    }
+
     /// `dy` 0 scrolls the element into view; otherwise by `dy` lines (positive down) through a marked wheel event at
     /// the element's centre.
     func scroll(_ e: ResolvedElement, dy: Int) -> Bool {
@@ -131,18 +186,33 @@ struct CommandAX: AXActions {
 }
 
 struct CommandLauncher: AppLauncher {
-    func open(_ nameOrBundleID: String) async -> Bool {
+    private func appURL(_ nameOrBundleID: String) -> URL? {
         // A name or a bundle id, never a path: the model must not open an arbitrary file.
-        guard !nameOrBundleID.contains("/"), !nameOrBundleID.contains("..") else { return false }
-        let workspace = NSWorkspace.shared
-        let url = workspace.urlForApplication(withBundleIdentifier: nameOrBundleID)
+        guard !nameOrBundleID.contains("/"), !nameOrBundleID.contains("..") else { return nil }
+        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: nameOrBundleID)
             ?? ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities"]
                 .map { URL(fileURLWithPath: "\($0)/\(nameOrBundleID).app") }
                 .first { FileManager.default.fileExists(atPath: $0.path) }
-        guard let url else { return false }
+    }
+
+    func open(_ nameOrBundleID: String) async -> Bool {
+        guard let url = appURL(nameOrBundleID) else { return false }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
-        return (try? await workspace.openApplication(at: url, configuration: configuration)) != nil
+        return (try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration)) != nil
+    }
+
+    func openTarget(_ target: String, app: String?) async -> Bool {
+        guard let url = OpenTarget.url(for: target), !url.isFileURL || FileManager.default.fileExists(atPath: url.path) else {
+            return false
+        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        if let app {
+            guard let appURL = appURL(app) else { return false }
+            return (try? await NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: configuration)) != nil
+        }
+        return (try? await NSWorkspace.shared.open(url, configuration: configuration)) != nil
     }
 }
 
@@ -250,7 +320,7 @@ enum CommandBackendFactory {
         let executor = CommandExecutor(
             resolver: ObservationResolver(current: { screen.observation }), ax: CommandAX(screen: screen),
             launcher: CommandLauncher(), keys: CommandInput(release: release, stopped: { stop.reason != nil }, sink: sink),
-            hotkeys: HotkeyTable(source: hotkeys), environment: world, settler: settlerBox, clock: SleepClock(),
+            hotkeys: HotkeyTable(source: hotkeys), environment: world, settler: settlerBox, clock: SleepClock(), screen: screen,
             stopped: { stop.reason != nil },
             focus: CommandFocusGate(ensure: { (try? await focus.ensureFocus()) != nil }, remember: { focus.remember() }),
             confirmGate: { question in await box.session?.confirm(question) ?? false })

@@ -30,11 +30,34 @@ public protocol AXActions {
     func focus(_ element: ResolvedElement) -> Bool
     func setValue(_ element: ResolvedElement, to text: String) -> Bool
     func scroll(_ element: ResolvedElement, dy: Int) -> Bool
+    /// Presses the menu bar item at the title path of the frontmost app (`MenuPath` rules for matching).
+    func pressMenu(path: [String]) -> MenuOutcome
+    /// The path starts at the first menu bar item (the Apple menu), by position: its title is not reliable.
+    func menuStartsAtAppleMenu(_ path: [String]) -> Bool
 }
 
 public protocol AppLauncher {
     /// Opens the app by name or bundle id and brings it to the front. False: no such app.
     func open(_ nameOrBundleID: String) async -> Bool
+    /// Opens a URL or file path (`OpenTarget`), in `app` when given, else in the default handler. False: could not.
+    func openTarget(_ target: String, app: String?) async -> Bool
+}
+
+/// How a menu bar press ended.
+public enum MenuOutcome: Equatable {
+    case pressed
+    case noMenuBar
+    /// No item at `level` (0 is the menu bar) has the wanted title; `available` are that level's titles.
+    case missing(level: Int, available: [String])
+    case disabled
+    case failed
+}
+
+/// The screen as text, read the cheap way: `probe` moves when the screen does (no tree walk); `text` is one full read
+/// that leaves the element map of the running turn untouched.
+public protocol ScreenTextSource {
+    func probe() -> Int
+    func text() -> String
 }
 
 /// Posts input events. `post` uses physical key codes. `type` posts Unicode key events;
@@ -105,6 +128,9 @@ public final class CommandExecutor {
     public static let pasteThreshold = 200
     /// How much typed text is kept for a terminal Enter's question.
     static let typedMemory = 200
+    /// `wait until` looks at the screen this often.
+    public static let waitPollMilliseconds = 500
+    public static let waitFullReadMilliseconds = 2_000
 
     private let resolver: ElementResolver
     private let ax: AXActions
@@ -114,6 +140,7 @@ public final class CommandExecutor {
     private let environment: CommandEnvironment
     private let settler: Settler
     private let clock: CommandClock
+    private let screen: ScreenTextSource?
     private let confirmGate: (String) async -> Bool
     private let stopped: () -> Bool
     private let focus: CommandFocusGate?
@@ -122,7 +149,7 @@ public final class CommandExecutor {
 
     public init(resolver: ElementResolver, ax: AXActions, launcher: AppLauncher, keys: KeyPoster,
                 hotkeys: HotkeyTable, environment: CommandEnvironment, settler: Settler, clock: CommandClock,
-                stopped: @escaping () -> Bool = { false }, focus: CommandFocusGate? = nil,
+                screen: ScreenTextSource? = nil, stopped: @escaping () -> Bool = { false }, focus: CommandFocusGate? = nil,
                 confirmGate: @escaping (String) async -> Bool) {
         self.resolver = resolver
         self.ax = ax
@@ -132,6 +159,7 @@ public final class CommandExecutor {
         self.environment = environment
         self.settler = settler
         self.clock = clock
+        self.screen = screen
         self.confirmGate = confirmGate
         self.stopped = stopped
         self.focus = focus
@@ -186,7 +214,7 @@ public final class CommandExecutor {
         if case .confirm(_, let inner) = command { judged = inner }
         let wrapsRunVerb: Bool
         switch judged {
-        case .press, .set, .text, .key, .open, .hotkey: wrapsRunVerb = judged != command
+        case .press, .set, .text, .key, .open, .hotkey, .openTarget, .menu: wrapsRunVerb = judged != command
         default: wrapsRunVerb = false
         }
         let focus = !wrapsRunVerb && Self.looksAtScreen(judged) ? environment.focus : FocusSnapshot()
@@ -197,6 +225,28 @@ public final class CommandExecutor {
             guard await launcher.open(name) else { return .error("open \(name): no such app") }
             self.focus?.remember()
             return .ok
+        case .openTarget(let target, let app):
+            if let refusal = await gate(command, label: OpenTarget.resolvedFilePath(target), modelQuestion: modelQuestion, focus: focus) {
+                return refusal
+            }
+            guard await launcher.openTarget(target, app: app) else { return .error("open \(target): could not open it") }
+            self.focus?.remember()
+            return .ok
+        case .menu(let path):
+            let shown = path.joined(separator: " > ")
+            // Anything under the Apple menu is system-level: it asks whatever the item is called.
+            let apple: ConfirmReason? = ax.menuStartsAtAppleMenu(path) ? .riskyLabel : nil
+            if let refusal = await gate(command, label: path.last, modelQuestion: modelQuestion, focus: focus, also: apple) { return refusal }
+            if let lost = await focusLost() { return lost }
+            switch ax.pressMenu(path: path) {
+            case .pressed: return .ok
+            case .noMenuBar: return .error("menu \"\(shown)\": the frontmost app has no menu bar to read")
+            case .disabled: return .error("menu \"\(shown)\": menu item disabled")
+            case .failed: return .error("menu \"\(shown)\": action failed")
+            case .missing(let level, let available):
+                let place = level == 0 ? "the menu bar" : "\"\(path[level - 1])\""
+                return .error("menu \"\(shown)\": no \"\(path[level])\" in \(place); available: \(available.joined(separator: ", "))")
+            }
         case .hotkey(let name):
             switch hotkeys.resolve(name) {
             case .failure(let error): return .error(error.message)
@@ -243,9 +293,11 @@ public final class CommandExecutor {
         case .wait(.milliseconds(let ms)):
             await clock.sleep(milliseconds: min(ms, Self.maxWaitMilliseconds))
             return .ok
+        case .wait(.until(let text, let gone, let seconds)):
+            return await waitUntil(text, gone: gone, seconds: seconds)
         case .confirm(let question, let inner):
             switch inner {
-            case .press, .set, .text, .key, .open, .hotkey:
+            case .press, .set, .text, .key, .open, .hotkey, .openTarget, .menu:
                 return await execute(inner, modelQuestion: question)
             default:
                 guard await confirmGate(question) else { return .error("confirm declined by the user") }
@@ -256,6 +308,33 @@ public final class CommandExecutor {
         case .ask(let text): return .event(.ask(text), ends: true)
         case .done(let text): return .event(.done(text), ends: true)
         }
+    }
+
+    /// Polls the screen every `waitPollMilliseconds` with no model turn between: the full read happens at the start and
+    /// whenever the cheap probe moved. The limit counts the clock's sleeps, so a slow read can stretch it a little.
+    private func waitUntil(_ text: String, gone: Bool, seconds: Int) async -> Outcome {
+        guard let screen else { return .error("wait until: this screen cannot be read") }
+        let wanted = MenuPath.fold(text)
+        let shown = gone ? "wait until \"\(text)\" gone" : "wait until \"\(text)\""
+        var probe = screen.probe()
+        var sinceRead = 0
+        var present = MenuPath.fold(screen.text()).contains(wanted)
+        for _ in 0..<(seconds * 1000 / Self.waitPollMilliseconds) {
+            if present != gone { return .ok }
+            if stopped() || Task.isCancelled { return .error("stopped by the user") }
+            await clock.sleep(milliseconds: Self.waitPollMilliseconds)
+            let moved = screen.probe()
+            sinceRead += 1
+            // The probe is the fast path; it cannot see a status label change, so a full read comes at least every
+            // `waitFullReadMilliseconds` anyway.
+            if moved != probe || sinceRead * Self.waitPollMilliseconds >= Self.waitFullReadMilliseconds {
+                probe = moved
+                sinceRead = 0
+                present = MenuPath.fold(screen.text()).contains(wanted)
+            }
+        }
+        if present != gone { return .ok }
+        return .error("\(shown): \(gone ? "still on screen" : "not on screen") after \(seconds) s")
     }
 
     private func press(_ ref: ElementRef, modelQuestion: String?, focus: FocusSnapshot) async -> Outcome {
@@ -283,7 +362,7 @@ public final class CommandExecutor {
 
     private static func looksAtScreen(_ command: Command) -> Bool {
         switch command {
-        case .press, .focus, .set, .text, .key, .hotkey, .scroll: return true
+        case .press, .focus, .set, .text, .key, .hotkey, .scroll, .menu: return true
         default: return false
         }
     }
@@ -304,12 +383,13 @@ public final class CommandExecutor {
 
     /// The confirm an action needs: the policy's own question when it has one, else the model's `confirm` text.
     /// Nil: go ahead.
-    private func gate(_ command: Command, label: String?, modelQuestion: String?, focus: FocusSnapshot) async -> Outcome? {
+    private func gate(_ command: Command, label: String?, modelQuestion: String?, focus: FocusSnapshot,
+                      also: ConfirmReason? = nil) async -> Outcome? {
         let question: String
         if let reason = ConfirmPolicy.reason(for: command, elementLabel: label,
                                              frontmostBundleID: environment.frontmostBundleID,
                                              focusedIsComposer: environment.focusedIsMessageComposer,
-                                             focus: focus) {
+                                             focus: focus) ?? also {
             question = ConfirmPolicy.question(for: reason, label: label, language: environment.language)
         } else if let modelQuestion {
             question = modelQuestion

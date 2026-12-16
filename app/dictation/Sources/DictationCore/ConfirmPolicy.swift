@@ -16,6 +16,8 @@ public enum ConfirmReason: Equatable {
     case unsavedDocument
     /// `open` of an app whose name carries a risk word (an uninstaller, an eraser).
     case openRisky
+    /// `open` of a file path: it may be a script, an app or an installer.
+    case openFile
 }
 
 /// What the policy needs to know about the screen at the moment an action runs. Read live by the environment;
@@ -165,7 +167,7 @@ public enum ConfirmPolicy {
     public static func refusal(for command: Command, elementRole: String?, frontmostBundleID: String?,
                                focus: FocusSnapshot) -> ActionRefusal? {
         switch command {
-        case .press, .focus, .set, .text, .key, .hotkey, .scroll:
+        case .press, .focus, .set, .text, .key, .hotkey, .scroll, .menu:
             if isWithheld(bundleID: frontmostBundleID, windowTitle: focus.windowTitle) { return .withheld }
         default: return nil
         }
@@ -174,6 +176,19 @@ public enum ConfirmPolicy {
         case .text where focus.elementRole == "AXSecureTextField": return .secureField
         default: return nil
         }
+    }
+
+    /// Menu items that end a session, erase or power down, matched on the folded start of the title
+    /// (`Quit Safari`, `Завершить Safari`).
+    private static let systemMenuPrefixes = [
+        "move to trash", "empty trash", "erase", "quit", "log out", "shut down", "restart", "sleep", "force quit",
+        "переместить в корзину", "очистить корзину", "стереть", "завершить", "выйти", "выключить", "перезагрузить",
+        "режим сна",
+    ]
+
+    static func isSystemMenuItem(_ title: String) -> Bool {
+        let folded = MenuPath.fold(title)
+        return systemMenuPrefixes.contains { folded.hasPrefix($0) }
     }
 
     /// A 13-19 digit run (single spaces or dashes between digits allowed) that passes the Luhn check.
@@ -231,6 +246,11 @@ public enum ConfirmPolicy {
             if let elementLabel, isRiskyLabel(elementLabel) { return .riskyLabel }
         case .open(let name):
             if isRiskyLabel(name) { return .openRisky }
+        case .menu(let path):
+            if let last = path.last, isRiskyLabel(last) || isSystemMenuItem(last) { return .riskyLabel }
+        case .openTarget(let target, _):
+            // A file may be a script, an app or an installer: every path asks, links do not.
+            if OpenTarget.url(for: target)?.isFileURL == true { return .openFile }
         case .key(let combo):
             if isTerminal(bundleID: frontmostBundleID, focus: focus),
                runsLine(combo) { return .terminalCommand }
@@ -266,6 +286,8 @@ public enum ConfirmPolicy {
         case (.unsavedDocument, .en): return "Close? The document has unsaved changes."
         case (.openRisky, .ru): return "Открыть «\(label ?? "")»?"
         case (.openRisky, .en): return "Open \"\(label ?? "")\"?"
+        case (.openFile, .ru): return "Открыть файл «\(label ?? "")»?"
+        case (.openFile, .en): return "Open the file \"\(label ?? "")\"?"
         }
     }
 }
