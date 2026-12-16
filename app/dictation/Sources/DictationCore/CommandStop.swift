@@ -2,6 +2,8 @@ import Foundation
 
 public enum StopReason: String, Equatable {
     case userTookControl, focusLost
+    /// The pill's Stop button (or the stop key): the person ended the run on purpose.
+    case userStopped
 }
 
 /// Posts the releases. The real poster (the session's) must mark every event it

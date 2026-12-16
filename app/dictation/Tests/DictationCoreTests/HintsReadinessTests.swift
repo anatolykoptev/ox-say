@@ -249,7 +249,7 @@ final class HintsReadinessTests: XCTestCase {
         let text = try page()
         let body = try XCTUnwrap(text.range(of: "                meetings\n"))
         let order = String(text[body.lowerBound...].prefix(400))
-        XCTAssertTrue(order.contains("meetings\n                if model.data.meetingSettings.enabled { callApps }\n                hints\n                cueCard\n                permissions\n                codeVocabulary\n                llmEndpoint\n                general"), order)
+        XCTAssertTrue(order.contains("meetings\n                if model.data.meetingSettings.enabled { callApps }\n                hints\n                cueCard\n                permissions\n                codeVocabulary\n                llmEndpoint\n                commandMode\n                general"), order)
     }
 
     /// Mutation: SettingsPage, restore the hints switch or the «Карточка показывает» picker in the cue-card section -> RED.

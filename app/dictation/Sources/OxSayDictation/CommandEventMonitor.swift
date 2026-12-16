@@ -2,13 +2,14 @@ import AppKit
 import DictationCore
 import Foundation
 
-/// Feeds the person's input to a command run's StopController through NSEvent
-/// monitors: global for other apps, local for our own windows. Key and mouse
-/// events need only the Accessibility permission the app already holds, no
-/// Input Monitoring. It exists only while a run is active.
+/// Feeds the person's input to a command run's StopController through a global NSEvent
+/// monitor. Key and mouse events need only the Accessibility permission the app already
+/// holds, no Input Monitoring. It exists only while a run is active. There is no local
+/// monitor on purpose: what is typed into OxSay's own windows (the command pill's entry
+/// and reply fields) is not the person taking the target app's keyboard, and the global
+/// monitor never sees our own app's events.
 final class CommandEventMonitor {
     private var global: Any?
-    private var local: Any?
 
     private static let mask: NSEvent.EventTypeMask = [
         .keyDown, .mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown,
@@ -17,27 +18,16 @@ final class CommandEventMonitor {
 
     func start(_ handler: @escaping (CommandEvent) -> Void) -> Bool {
         guard global == nil else { return true }
-        let deliver: (NSEvent) -> Void = { event in
+        global = NSEvent.addGlobalMonitorForEvents(matching: Self.mask) { event in
             guard let item = Self.map(event) else { return }
             handler(item)
         }
-        global = NSEvent.addGlobalMonitorForEvents(matching: Self.mask, handler: deliver)
-        local = NSEvent.addLocalMonitorForEvents(matching: Self.mask) { event in
-            deliver(event)
-            return event
-        }
-        guard global != nil, local != nil else {
-            stop()
-            return false
-        }
-        return true
+        return global != nil
     }
 
     func stop() {
         if let global { NSEvent.removeMonitor(global) }
-        if let local { NSEvent.removeMonitor(local) }
         global = nil
-        local = nil
     }
 
     deinit { stop() }

@@ -189,6 +189,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         try await self.studioClient.liveCaptions(id: id, after: after, hintsAfter: hintsAfter)
     })
     private var cueCardKey: HotKey?
+    /// Command mode, alive only while the daemon's flag is on: the controller (it registers ⌃⇧Space and lets it go with
+    /// it) and the pill panel are made when it turns on and released when it turns off.
+    private var commandMode: CommandModeController?
+    private var commandSession: CommandSession?
+    private var commandPill: CommandPillPresenter?
     /// The status menu's «Шпаргалка» row: shows and hides the card.
     private let cueCardItem = NSMenuItem(title: L10nKey.menuCueCard.text,
                                         action: #selector(toggleCueCard), keyEquivalent: "")
@@ -387,6 +392,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         registerShortcut(shortcutPlan())
         registerSpeakShortcut(speakShortcutPlan())
         registerCueCardKey()
+        // The app's copy of the flag brings the key up at once; the daemon's answer (one read, only when the copy is on) wins.
+        if CommandSettings.enabledCopy(.standard) {
+            applyCommandMode(true)
+            Task { @MainActor in
+                if let flag = try? await studioClient.meetingDaemonSettings().commandModeEnabled, !flag { applyCommandMode(false) }
+            }
+        }
         show(.idle)
         refreshServiceStatus()
         // A wake is the other moment the app and the daemon can split, e.g.
@@ -430,6 +442,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         soundWhileDictating.dictationStateChanged(.idle)
         soundWhileDictating.drain(timeout: 3)
         output.settle()
+        // The end hook of command mode's exclusive model window must not wait for a timer that dies with the app.
+        endCommandWindow(timeout: 3)
+    }
+
+    /// Runs the end hook now if the window is open, waiting at most `timeout` seconds.
+    private func endCommandWindow(timeout: TimeInterval) {
+        guard let session = commandSession else { return }
+        let done = DispatchSemaphore(value: 0)
+        Task.detached { await session.endWindow(); done.signal() }
+        _ = done.wait(timeout: .now() + timeout)
     }
 
     /// Registers the dictation key. `ShortcutRegistration.run` decides the
@@ -505,6 +527,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         cueCardKey = taken ? nil : HotKey(keyCode: CueCardShortcut.keyCode, modifiers: CueCardShortcut.modifiers)
         cueCardKey?.onDown = { [weak self] in self?.toggleCueCard() }
         if cueCardKey == nil { notice(L10nKey.cueCardKeyUnavailable.text) }
+    }
+
+    /// The command key is one fixed combination, like the cue card's: a macOS shortcut on it or another app's
+    /// exclusive registration leaves it off, said once; command mode still works from nothing but the window.
+    private func registerCommandKey(_ press: @escaping () -> Void) -> AnyObject? {
+        let taken = ShortcutConflict.taken(keyCode: Int(CommandShortcut.keyCode), modifiers: Int(CommandShortcut.carbonModifiers),
+                                           by: Shortcut.systemShortcuts())
+        let key = taken ? nil : HotKey(keyCode: CommandShortcut.keyCode, modifiers: CommandShortcut.carbonModifiers)
+        key?.onDown = press
+        if key == nil { notice(L10nKey.noticeCommandKeyUnavailable.text) }
+        return key
+    }
+
+    /// The command session with its real pieces (accessibility actions, marked key poster, app launcher, event monitor
+    /// tied to the run).
+    private func makeCommandBackend() -> CommandSessionBackend? {
+        let session = CommandBackendFactory.make()
+        commandSession = session
+        return session
+    }
+
+    /// The daemon's command-mode flag, as read or saved: the session, its key and the pill follow it, and the app keeps
+    /// a copy so the key works at the next launch before the daemon answers.
+    private func applyCommandMode(_ on: Bool) {
+        CommandSettings.setEnabledCopy(on, .standard)
+        if on, commandMode == nil {
+            guard let backend = makeCommandBackend() else { return }
+            let controller = CommandModeController(driver: CommandSessionDriver(backend: backend),
+                                                   registerKey: { [unowned self] press in self.registerCommandKey(press) })
+            commandPill = CommandPillPresenter(controller: controller)
+            commandMode = controller
+        } else if !on, let controller = commandMode {
+            endCommandWindow(timeout: 3)
+            commandSession = nil
+            controller.close()
+            commandPill?.close()
+            commandPill = nil
+            commandMode = nil
+        }
     }
 
     private func applySpeakShortcutItems(_ rows: [ShortcutMenu.Item]) {
@@ -975,7 +1036,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             },
             chooseCleanOutput: { [unowned self] request, done in
                 CleanOutputPanel.present(request, in: self.mainWindow.window, completion: done)
-            })
+            },
+            commandModeChanged: { [unowned self] on in self.applyCommandMode(on) })
     }
 
     private func submenuItem(_ title: String, _ submenu: NSMenu) -> NSMenuItem {
