@@ -197,9 +197,10 @@ public enum ConfirmPolicy {
     /// Whether the executor refuses the command outright. `elementRole` is the role of the element a `set` targets;
     /// `text` goes to the focused element, so its role comes from `focus`. An agent chat input takes only the lines a
     /// `handoff` plans (`fromPlan`): a `set` aimed at one (`elementIsAgentChat`), and `text` or Enter while it holds the
-    /// keyboard focus, are refused for every line the model wrote.
+    /// keyboard focus, are refused for every line the model wrote. `focusIsAgentChat` is what the live focus read cannot
+    /// say (it can come back empty): the run's own `focus` or the observation's `focused:` element is a chat input.
     public static func refusal(for command: Command, elementRole: String?, frontmostBundleID: String?,
-                               focus: FocusSnapshot, elementIsAgentChat: Bool = false,
+                               focus: FocusSnapshot, elementIsAgentChat: Bool = false, focusIsAgentChat: Bool = false,
                                fromPlan: Bool = false) -> ActionRefusal? {
         switch command {
         case .press, .focus, .set, .text, .key, .hotkey, .scroll, .menu:
@@ -212,8 +213,9 @@ public enum ConfirmPolicy {
         case .text where focus.elementRole == "AXSecureTextField": return .secureField
         case _ where fromPlan: return nil
         case .set where elementIsAgentChat: return .agentChatInput
-        case .text where focus.isAgentChatInput: return .agentChatInput
-        case .key(let combo) where isEnterKey(combo) && focus.isAgentChatInput: return .agentChatInput
+        case .text where focus.isAgentChatInput || focusIsAgentChat: return .agentChatInput
+        case .key(let combo) where isEnterKey(combo) && (focus.isAgentChatInput || focusIsAgentChat):
+            return .agentChatInput
         default: return nil
         }
     }

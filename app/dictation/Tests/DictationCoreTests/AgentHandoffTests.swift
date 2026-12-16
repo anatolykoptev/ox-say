@@ -63,9 +63,9 @@ final class AgentHandoffTests: XCTestCase {
             add("AXWindow", "Editor", frame: CGRect(x: 0, y: 0, width: 300, height: 400), children: children)
         }
 
-        func observe(_ root: Int) -> CommandObservation<Int> {
+        func observe(_ root: Int, focused: Int? = nil) -> CommandObservation<Int> {
             CommandObservation.build(source: self, appName: "Editor", windows: [root], focusedWindow: root,
-                                     focusedElement: nil, selectedText: nil, now: { 0 })
+                                     focusedElement: focused, selectedText: nil, now: { 0 })
         }
     }
 
@@ -175,7 +175,7 @@ final class AgentHandoffTests: XCTestCase {
         var seconds: TimeInterval = 0
         var secondsPerSleep: TimeInterval = 0
 
-        var frontmostBundleID: String? { nil }
+        var frontmostBundleID: String?
         var focusedIsMessageComposer: Bool { false }
         var isSecureInputOn: Bool { false }
         /// What the screen reports as focused when an action runs; tests move it to the element a line focused.
@@ -507,6 +507,64 @@ final class AgentHandoffTests: XCTestCase {
         let after = await executor.run(lines: ["text : more", "key enter"])
         XCTAssertEqual(after.failure?.error, Self.refusedLine)
         XCTAssertEqual(s.world.calls.count, before)
+    }
+
+    /// The live focus read can fail (Electron answers kAXErrorNoValue; the read also times out): the snapshot is then
+    /// empty. A `focus` the run itself made on a chat input is remembered, so the next text and Enter are still refused.
+    /// Mutation: dropping the run's own memory (`runFocus`) from `agentChatFocused` -> RED.
+    func testAFocusedChatInputStaysRefusedWhenTheLiveFocusReadIsEmpty() async {
+        let s = Setup()
+        s.world.focusSnapshot = FocusSnapshot()
+        let typed = await s.world.executor(port: s.port()).run(lines: ["focus \(s.inputID)", "text : hello"])
+        XCTAssertEqual(typed.failure?.error, Self.refusedLine)
+        let sent = await s.world.executor(port: s.port()).run(lines: ["focus \(s.inputID)", "key enter"])
+        XCTAssertEqual(sent.failure?.error, Self.refusedLine)
+        let pressed = await s.world.executor(port: s.port()).run(lines: ["press \(s.inputID)", "text : hello", "key enter"])
+        XCTAssertEqual(pressed.failure?.line, "text : hello")
+        XCTAssertEqual(s.world.calls, ["focus \(s.inputID)", "focus \(s.inputID)", "press \(s.inputID)"])
+    }
+
+    /// With an empty live read, the observation's own `focused:` element decides. Mutation: dropping the
+    /// `resolver.focusedIsAgentChatInput` term from `agentChatFocused` -> RED.
+    func testAnEmptyLiveReadFallsBackToTheObservationsFocusedElement() async {
+        let s = Setup()
+        s.world.observation = s.tree.observe(s.root, focused: s.chat.input)
+        s.world.focusSnapshot = FocusSnapshot()
+        for line in ["text : hello", "key enter", "key shift+return", "confirm \"Send?\" ; key enter"] {
+            let result = await s.world.executor(port: s.port()).run(lines: [line])
+            XCTAssertEqual(result.failure?.error, Self.refusedLine, line)
+        }
+        XCTAssertEqual(s.world.calls, [])
+        // A readable live focus on something else wins over the observation.
+        s.world.focusSnapshot = FocusSnapshot(elementRole: "AXTextField", elementDescription: "Search")
+        let result = await s.world.executor(port: s.port()).run(lines: ["text : hello"])
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(s.world.calls, ["type hello"])
+    }
+
+    /// A `focus` or `press` that lands on an ordinary element clears the memory, and so does leaving the app; the stale
+    /// observation no longer decides after the run moved focus itself.
+    /// Mutations: not recording the focus of a non-chat element -> RED; dropping the app check -> RED.
+    func testMovingFocusAwayOrChangingAppClearsTheChatFocus() async {
+        let s = Setup(extra: { t in [t.add("AXTextField", "Search")] })
+        s.world.observation = s.tree.observe(s.root, focused: s.chat.input)
+        s.world.focusSnapshot = FocusSnapshot()
+        var search = "?"
+        if case .found(let id)? = s.world.observation?.id(forLabel: "Search") { search = id }
+        s.world.frontmostBundleID = "com.example.editor"
+        let moved = await s.world.executor(port: s.port())
+            .run(lines: ["focus \(s.inputID)", "focus \(search)", "text : swift", "key enter"])
+        XCTAssertNil(moved.failure)
+        XCTAssertEqual(s.world.calls, ["focus \(s.inputID)", "focus \(search)", "type swift", "post 36"])
+
+        s.world.calls = []
+        s.world.observation = s.tree.observe(s.root)
+        let executor = s.world.executor(port: s.port())
+        _ = await executor.run(lines: ["focus \(s.inputID)"])
+        s.world.frontmostBundleID = "com.example.notes"
+        let other = await executor.run(lines: ["text : note"])
+        XCTAssertNil(other.failure, "another app is frontmost: the chat focus does not follow")
+        XCTAssertEqual(s.world.calls, ["focus \(s.inputID)", "type note"])
     }
 
     /// Typing into an ordinary field is unaffected: a search box, a note body, a text area titled something else.

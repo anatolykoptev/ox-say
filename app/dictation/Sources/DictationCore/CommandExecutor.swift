@@ -25,10 +25,13 @@ public protocol ElementResolver {
     func element(forLabel label: String) -> ElementLookup
     /// Up to `limit` labels on screen closest to `label`, for the error of a press that found none.
     func nearLabels(to label: String, limit: Int) -> [String]
+    /// The latest observation's `focused:` element is an agent chat input. Said when the live focus read is empty.
+    var focusedIsAgentChatInput: Bool { get }
 }
 
 extension ElementResolver {
     public func nearLabels(to label: String, limit: Int) -> [String] { [] }
+    public var focusedIsAgentChatInput: Bool { false }
 }
 
 /// Accessibility actions. Each returns false when the action failed. `press` picks the
@@ -180,6 +183,9 @@ public final class CommandExecutor {
     private let agents: AgentChatPort?
     /// The text last typed or set, capped: what a terminal Enter is about to run.
     private var lastTyped: String?
+    /// Where this executor's last `focus` or `press` landed: on an agent chat input or not, and in which app. Nil: none
+    /// yet. It outlives a failed live focus read and a `focused:` line that went stale.
+    private var runFocus: (isChat: Bool, app: String?)?
 
     public init(resolver: ElementResolver, ax: AXActions, launcher: AppLauncher, keys: KeyPoster,
                 hotkeys: HotkeyTable, environment: CommandEnvironment, settler: Settler, clock: CommandClock,
@@ -305,7 +311,11 @@ public final class CommandExecutor {
             return await press(ref, modelQuestion: modelQuestion, focus: focus)
         case .focus(let id):
             lastTyped = nil
-            return withElement(id: id, verb: "focus") { ax.focus($0) ? .ok : .error("focus \(id): action failed") }
+            return withElement(id: id, verb: "focus") { element in
+                guard ax.focus(element) else { return .error("focus \(id): action failed") }
+                rememberFocus(element)
+                return .ok
+            }
         case .set(let id, let text):
             guard case .found(let element) = resolver.element(forID: id) else { return .error("set \(id): no such element") }
             if environment.isSecureInputOn { return .error("set \(id): secure input is on") }
@@ -450,14 +460,31 @@ public final class CommandExecutor {
         }
         if let refusal = await gate(.press(ref), label: element.label, modelQuestion: modelQuestion, focus: focus) { return refusal }
         if let stale = ax.revalidate(element) { return .error("press \(shown): \(stale)") }
-        return ax.press(element) ? .ok : .error("press \(shown): action failed")
+        guard ax.press(element) else { return .error("press \(shown): action failed") }
+        rememberFocus(element)
+        return .ok
+    }
+
+    private func rememberFocus(_ element: ResolvedElement) {
+        runFocus = (element.isAgentChatInput, environment.frontmostBundleID)
+    }
+
+    /// Whether keys and text would land in an agent chat input. The live read decides when it answers; when it comes back
+    /// empty the run's own last `focus`/`press` (same app) decides, else the observation's `focused:` line. A chat input
+    /// the run focused stays one whatever the live read says.
+    private func agentChatFocused(_ focus: FocusSnapshot) -> Bool {
+        let own = runFocus.flatMap { $0.app == environment.frontmostBundleID ? $0.isChat : nil }
+        if own == true { return true }
+        guard focus.elementRole == nil else { return false }
+        return own ?? resolver.focusedIsAgentChatInput
     }
 
     /// A withheld window is refused before any question is asked.
     private func refusal(for command: Command, elementRole: String?, focus: FocusSnapshot,
                          elementIsAgentChat: Bool = false, fromPlan: Bool = false) -> ActionRefusal? {
         ConfirmPolicy.refusal(for: command, elementRole: elementRole, frontmostBundleID: environment.frontmostBundleID,
-                              focus: focus, elementIsAgentChat: elementIsAgentChat, fromPlan: fromPlan)
+                              focus: focus, elementIsAgentChat: elementIsAgentChat,
+                              focusIsAgentChat: agentChatFocused(focus), fromPlan: fromPlan)
     }
 
     private static func looksAtScreen(_ command: Command) -> Bool {

@@ -96,6 +96,10 @@ public struct ObservationResolver<Element: Equatable>: ElementResolver {
         return .found(resolved(id, in: observation))
     }
 
+    public var focusedIsAgentChatInput: Bool {
+        current()?.agent.chats.contains { $0.isFocused && $0.inputID != nil } ?? false
+    }
+
     private func resolved(_ id: String, in observation: CommandObservation<Element>) -> ResolvedElement {
         ResolvedElement(id: id, label: observation.label(forID: id), role: observation.role(forID: id),
                         isAgentChatInput: observation.agent.chats.contains { $0.inputID == id })
