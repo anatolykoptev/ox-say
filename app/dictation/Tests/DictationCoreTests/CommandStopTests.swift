@@ -3,8 +3,8 @@ import XCTest
 @testable import DictationCore
 
 private func mouse(_ t: TimeInterval, ours: Bool = false) -> CommandEvent { CommandEvent(kind: .mouse, isOurs: ours, time: t) }
-private func key(_ t: TimeInterval, code: Int64 = 0, ours: Bool = false) -> CommandEvent {
-    CommandEvent(kind: .keyDown, keyCode: code, isOurs: ours, time: t)
+private func key(_ t: TimeInterval, code: Int64 = 0, flags: UInt64 = 0, ours: Bool = false) -> CommandEvent {
+    CommandEvent(kind: .keyDown, keyCode: code, flags: flags, isOurs: ours, time: t)
 }
 
 final class TakeoverDetectorTests: XCTestCase {
@@ -34,6 +34,17 @@ final class TakeoverDetectorTests: XCTestCase {
         XCTAssertTrue(d.feed(key(0.0)))
     }
 
+    func testExemptChordIsIgnoredButTheSameKeyWithoutModifiersStops() {
+        let command: UInt64 = 0x10_0000, shift: UInt64 = 0x2_0000
+        let chord = CommandChord(keyCode: 49, modifiers: command | shift)
+        var d = TakeoverDetector(exempt: chord)
+        XCTAssertFalse(d.feed(key(0, code: 49, flags: command | shift)))
+        XCTAssertFalse(d.feed(key(0.1, code: 49, flags: command | shift | 0x8_0000)), "extra modifiers still match")
+        XCTAssertTrue(d.feed(key(0.2, code: 49)), "same key, no modifiers")
+        XCTAssertTrue(d.feed(key(0.3, code: 49, flags: command)), "missing a required modifier")
+        XCTAssertTrue(d.feed(key(0.4, code: 0, flags: command | shift)), "other key")
+    }
+
     func testThresholdsAreInjectable() {
         var d = TakeoverDetector(streak: 0.5, gap: 0.1)
         XCTAssertFalse(d.feed(mouse(0)))
@@ -43,59 +54,6 @@ final class TakeoverDetectorTests: XCTestCase {
         XCTAssertFalse(d.feed(mouse(0.2)))
         for t in [0.25, 0.3, 0.35, 0.4, 0.45] { _ = d.feed(mouse(t)) }
         XCTAssertTrue(d.feed(mouse(0.5)))
-    }
-}
-
-final class EscapePairTests: XCTestCase {
-    func testTwoEscapesWithinWindowStop() {
-        var e = EscapePair()
-        XCTAssertFalse(e.feed(key(0, code: 53)))
-        XCTAssertTrue(e.feed(key(0.5, code: 53)))
-    }
-
-    func testEscapesSevenTenthsApartDoNot() {
-        var e = EscapePair()
-        XCTAssertFalse(e.feed(key(0, code: 53)))
-        XCTAssertFalse(e.feed(key(0.7, code: 53)))
-    }
-
-    func testOurOwnEscapeAndOtherKeysDoNothing() {
-        var e = EscapePair()
-        XCTAssertFalse(e.feed(key(0, code: 53, ours: true)))
-        XCTAssertFalse(e.feed(key(0.1, code: 53, ours: true)))
-        XCTAssertFalse(e.feed(key(0.2, code: 0)))
-        XCTAssertFalse(e.feed(key(0.3, code: 0)))
-    }
-}
-
-final class KeyboardHoldTests: XCTestCase {
-    func testBlocksWhileTypingAndFreesAfterQuiet() {
-        let h = KeyboardHold()
-        XCTAssertTrue(h.canPostKeys(now: 0))
-        h.feed(key(10))
-        XCTAssertFalse(h.canPostKeys(now: 10.5))
-        XCTAssertFalse(h.canPostKeys(now: 11.4))
-        XCTAssertTrue(h.canPostKeys(now: 11.5))
-    }
-
-    func testOurKeysDoNotHold() {
-        let h = KeyboardHold()
-        h.feed(key(10, ours: true))
-        XCTAssertTrue(h.canPostKeys(now: 10.1))
-    }
-
-    func testWaitUntilQuietReturnsTrueOnceQuietAndFalseOnTimeout() async {
-        var now = 10.0
-        let h = KeyboardHold(clock: { now }, sleep: { now += $0 })
-        h.feed(key(10))
-        let quiet = await h.waitUntilQuiet(timeout: 5)
-        XCTAssertTrue(quiet)
-        XCTAssertGreaterThanOrEqual(now, 11.5)
-
-        now = 20
-        h.feed(key(20))
-        let timedOut = await h.waitUntilQuiet(timeout: 1.0)
-        XCTAssertFalse(timedOut)
     }
 }
 
@@ -147,6 +105,19 @@ final class FocusRestoreTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(sleeps, 99)
     }
 
+    func testCancellationStopsWaitingAndFailsClosed() async {
+        var sleeps = 0
+        let sys = Fake(); sys.front = editor
+        // Without the cancellation check the loop would spin (clock never advances) until this fake lets it succeed.
+        let f = FocusRestore(system: sys, clock: { 0 }, sleep: { _ in sleeps += 1; if sleeps > 10_000 { sys.front = self.editor } })
+        f.remember()
+        sys.front = other
+        let task = Task { try await f.ensureFocus() }
+        task.cancel()
+        do { try await task.value; XCTFail("must not succeed after cancel") } catch { XCTAssertEqual("\(error)", "could not return focus to Editor") }
+        XCTAssertLessThan(sleeps, 10_000)
+    }
+
     func testNothingRememberedFailsClosed() async {
         let f = FocusRestore(system: Fake(), clock: { 0 }, sleep: { _ in })
         do { try await f.ensureFocus(); XCTFail() } catch { XCTAssertTrue("\(error)".hasPrefix("could not return focus")) }
@@ -178,7 +149,7 @@ final class StopControllerTests: XCTestCase {
         let r = ReleaseAll(poster: p)
         r.keyDown(55)
         var stops: [StopReason] = []
-        let c = StopController(hold: KeyboardHold(), release: r) { stops.append($0) }
+        let c = StopController(release: r) { stops.append($0) }
         c.start()
         return (c, p, { stops })
     }
@@ -212,6 +183,15 @@ final class StopControllerTests: XCTestCase {
         XCTAssertEqual(p.log, ["key55"])
     }
 
+    func testStartResetsDetectorState() {
+        let (c, _, stops) = make()
+        for t in [0.0, 0.2, 0.4, 0.6, 0.8] { c.feed(mouse(t)) }
+        c.finish()
+        c.start()
+        c.feed(mouse(1.0))
+        XCTAssertTrue(stops().isEmpty, "a reused controller must not continue the old streak")
+    }
+
     func testIgnoresEventsBeforeStartAndAfterFinish() {
         let (c, _, stops) = make()
         c.finish()
@@ -233,7 +213,7 @@ final class CommandEventMarkerTests: XCTestCase {
         CommandEventMarker.mark(e)
         XCTAssertTrue(CommandEventMarker.isOurs(e))
         let mapped = CommandEvent(type: .keyDown, event: e, time: 1)
-        XCTAssertEqual(mapped, CommandEvent(kind: .keyDown, keyCode: 53, isOurs: true, time: 1))
+        XCTAssertEqual(mapped, CommandEvent(kind: .keyDown, keyCode: 53, flags: 0, isOurs: true, time: 1))
         XCTAssertNil(CommandEvent(type: .keyUp, event: e, time: 1))
         XCTAssertNil(CommandEvent(type: .flagsChanged, event: e, time: 1))
     }
