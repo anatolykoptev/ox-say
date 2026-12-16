@@ -1045,4 +1045,8 @@ public enum L10nKey: String, CaseIterable {
     case cleanErrUnreadableAudio = "clean.err.unreadable_audio"
     case cleanErrBusyAfterCancel = "clean.err.busy_after_cancel"
     case cleanInstalling = "clean.installing"
+    // Command mode: the session's own words.
+    case commandStuck = "command.stuck"
+    case commandModelLowMemory = "command.model.low_memory"
+    case commandModelNotInstalled = "command.model.not_installed"
 }

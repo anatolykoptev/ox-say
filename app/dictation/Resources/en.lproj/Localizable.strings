@@ -1032,3 +1032,6 @@
 "clean.err.unreadable_audio" = "The sound of this file could not be read. It may be damaged: try another file.";
 "clean.err.busy_after_cancel" = "The previous cleanup is still finishing. Try again in a few seconds.";
 "clean.installing" = "The cleanup model is downloading, about 131 MB. It happens once; the button returns when the model is ready.";
+"command.stuck" = "Nothing seems to change. What should I do?";
+"command.model.low_memory" = "the model is not loaded: low memory";
+"command.model.not_installed" = "the model is not installed";
