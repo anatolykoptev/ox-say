@@ -59,7 +59,7 @@ public protocol CommandEnvironment {
     var language: CommandLanguage { get }
 }
 
-public enum CommandEvent: Equatable {
+public enum CommandRunEvent: Equatable {
     case say(String)
     case ask(String)
     case done(String?)
@@ -73,7 +73,7 @@ public struct CommandFailure: Equatable {
 }
 
 public struct CommandRunResult: Equatable {
-    public var events: [CommandEvent] = []
+    public var events: [CommandRunEvent] = []
     public var failure: CommandFailure?
     /// Lines left unrun because `ask` or `done` ended the run (empty on a failure; see `failure.notRun`).
     public var pending: [String] = []
@@ -114,7 +114,7 @@ public final class CommandExecutor {
 
     private enum Outcome {
         case ok
-        case event(CommandEvent, ends: Bool)
+        case event(CommandRunEvent, ends: Bool)
         case error(String)
     }
 
