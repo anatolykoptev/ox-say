@@ -649,6 +649,9 @@ func loadNotes(c *Config, get func(string) string, engineDir string) error {
 	}
 	if c.CommandURL = get("OX_SAY_COMMAND_URL"); c.CommandURL != "" {
 		c.CommandModelID = get("OX_SAY_COMMAND_MODEL_ID")
+		if c.CommandModelID != "" && strings.Trim(strings.ReplaceAll(c.CommandModelID, ",", ""), " \t") == "" {
+			return fmt.Errorf("config: OX_SAY_COMMAND_MODEL_ID %q has no model id: want one or more comma-separated ids", c.CommandModelID)
+		}
 		if c.CommandURL, err = pinnedServer("OX_SAY_COMMAND_URL", c.CommandURL, "OX_SAY_COMMAND_MODEL_ID", c.CommandModelID); err != nil {
 			return err
 		}
