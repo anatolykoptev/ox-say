@@ -36,7 +36,7 @@ final class CommandSessionTests: XCTestCase {
                 case .fail(let error): c.finish(throwing: error)
                 case .hang(let lines):
                     lines.forEach { c.yield(.line($0)) }
-                    // A regression that forgets to cancel the stream fails by assertion after 6 s instead of hanging.
+                    // Ends by itself after 6 s so a missing cancel cannot hang the suite; the tests assert a stop ends the run sooner.
                     Task { try? await Task.sleep(nanoseconds: 6_000_000_000); c.finish() }
                 }
             }
@@ -56,7 +56,8 @@ final class CommandSessionTests: XCTestCase {
             received.with { $0.append(got) }
             // Only the first run hangs: the test stops it.
             if hang, received.with({ $0.count }) == 1 {
-                // Gives up after 6 s: a missing cancel fails an assertion instead of hanging the suite.
+                // Gives up after 6 s so a missing cancel cannot hang the suite; the stop and correction tests assert the run ends
+                // in under 2 s, which fails (by assertion) when the runner is not cancelled.
                 let give = Date().addingTimeInterval(6)
                 while !Task.isCancelled, Date() < give { try? await Task.sleep(nanoseconds: 5_000_000) }
                 return .stopped(.focusLost)
@@ -368,8 +369,10 @@ final class CommandSessionTests: XCTestCase {
         let session = r.session
         let run = Task { await session.run(request: "first") }
         await r.states.until { $0.contains(.running(0)) }
+        let stoppedAt = Date()
         await session.stop(.focusLost)
         let final = await run.value
+        XCTAssertLessThan(Date().timeIntervalSince(stoppedAt), 2, "the stop must cancel the runner, not wait for its 6 s fallback")
         XCTAssertEqual(final, .stopped(.focusLost))
         XCTAssertEqual(r.stop.counts.with { $0.finish }, 1, "release-all happens through the stop layer's finish")
         let second = await session.run(request: "second")
@@ -426,9 +429,11 @@ final class CommandSessionTests: XCTestCase {
         let session = r.session
         let run = Task { await session.run(request: "write a mail") }
         await r.states.until { $0.contains(.running(0)) }
+        let correctedAt = Date()
         let taken = await session.correct("to Anna, not Bob")
         XCTAssertTrue(taken)
         let final = await run.value
+        XCTAssertLessThan(Date().timeIntervalSince(correctedAt), 2, "the correction must cancel the runner, not wait for its 6 s fallback")
         XCTAssertEqual(final, .done(nil))
         XCTAssertEqual(r.client.all.count, 2)
         XCTAssertEqual(r.client.all[1].request, "write a mail\ncorrection: to Anna, not Bob")
