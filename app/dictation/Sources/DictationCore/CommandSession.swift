@@ -498,6 +498,7 @@ public actor CommandSession {
                         final = .done(result)
                         break turns
                     case .look: wantLook = true
+                    case .reply(let line): stateLines.append(line)
                     case .ask(let question):
                         asked = question
                     }

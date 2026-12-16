@@ -295,9 +295,7 @@ public enum AgentChatLocator {
     public static func handoffPlan<Element: Equatable>(chat: AgentChat<Element>, task: String) -> [String]? {
         let line = collapse(task)
         guard let id = chat.inputID, chat.isVisible, !line.isEmpty else { return nil }
-        // The title sits inside the confirm's quotes: neither a quote nor a backslash may leave them.
-        let title = collapse(chat.title).replacingOccurrences(of: "\"", with: "'")
-            .replacingOccurrences(of: "\\", with: "/")
+        let title = safeTitle(chat.title)
         let shown = title.isEmpty ? "без названия" : title
         return [
             "focus \(id)",
@@ -310,20 +308,49 @@ public enum AgentChatLocator {
     public static func handoff<Element: Equatable>(chat: AgentChat<Element>, task: String,
                                                    tabs: [AgentTab<Element>]) -> AgentHandoff {
         if let plan = handoffPlan(chat: chat, task: task) { return .send(plan) }
-        guard !chat.isVisible, !collapse(task).isEmpty else { return .unreachable }
-        let (stem, cut) = stripCut(chat.title)
+        guard !chat.isVisible, !collapse(task).isEmpty, let id = revealingTab(for: chat.title, in: tabs)?.inputID else {
+            return .unreachable
+        }
+        return .reveal(press: "press \(id)", settle: settleSeconds)
+    }
+
+    /// The one visible, addressable editor tab that brings the chat titled `title` to front; nil when none fits or two
+    /// do (never a guess).
+    static func revealingTab<Element: Equatable>(for title: String, in tabs: [AgentTab<Element>]) -> AgentTab<Element>? {
+        let (stem, cut) = stripCut(title)
         let wanted = key(stem)
-        guard !wanted.isEmpty else { return .unreachable }
-        var press: String?
-        for tab in tabs where tab.isVisible {
-            guard let id = tab.inputID else { continue }
+        guard !wanted.isEmpty else { return nil }
+        var found: AgentTab<Element>?
+        for tab in tabs where tab.isVisible && tab.inputID != nil {
             let have = key(tabTitle(tab.label))
             guard cut ? have.hasPrefix(wanted) : have == wanted else { continue }
-            if press != nil { return .unreachable }   // two tabs fit: never guess
-            press = id
+            if found != nil { return nil }
+            found = tab
         }
-        guard let press else { return .unreachable }
-        return .reveal(press: "press \(press)", settle: settleSeconds)
+        return found
+    }
+
+    /// A title as it sits inside a quoted string: one line, neither a quote nor a backslash left to end the quotes.
+    static func safeTitle(_ title: String) -> String {
+        collapse(title).replacingOccurrences(of: "\"", with: "'").replacingOccurrences(of: "\\", with: "/")
+    }
+
+    /// Most chats the observation lists.
+    static let maxListed = 8
+
+    /// `"piter-now" [busy]; "Other chat"`: the chats a task can be handed to, by name. A title the tree cut is shown
+    /// as its tab shows it; a chat with no title cannot be named and is left out. Nil when none can.
+    static func listing<Element: Equatable>(_ scan: AgentChatScan<Element>) -> String? {
+        let items = scan.chats.compactMap { chat -> String? in
+            var title = safeTitle(chat.title)
+            if stripCut(chat.title).cut, let tab = revealingTab(for: chat.title, in: scan.tabs) {
+                title = safeTitle(tabTitle(tab.label))
+            }
+            guard !title.isEmpty else { return nil }
+            return "\"\(title)\"" + (chat.agentBusy ? " [busy]" : "")
+        }
+        guard !items.isEmpty else { return nil }
+        return items.prefix(maxListed).joined(separator: "; ") + (items.count > maxListed ? "; …" : "")
     }
 
     /// "<title>, Editor Group N" -> "<title>".

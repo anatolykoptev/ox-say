@@ -380,6 +380,9 @@ enum CommandBackendFactory {
             stopped: { stop.halted },
             focus: CommandFocusGate(ensure: { (try? await focus.ensureFocus()) != nil }, remember: { focus.remember() },
                                     follow: { await focus.follow($0) }),
+            agents: ObservationAgentPort(source: AXUIElementNodeSource(), current: { screen.observation },
+                                         observeAgain: { _ = screen.observe() },
+                                         now: { ProcessInfo.processInfo.systemUptime }),
             confirmGate: { question in await box.session?.confirm(question) ?? false })
         let session = CommandSession(
             client: client, runner: wrapRunner(ExecutorRunner(executor: executor)),
