@@ -38,11 +38,11 @@ final class CommandObservationTests: XCTestCase {
     }
 
     private func build(_ tree: FakeTree, windows: [Int], focusedWindow: Int? = nil, focused: Int? = nil,
-                       selected: String? = nil, menuBar: Int? = nil, limits: CommandObservationLimits = .standard,
+                       selected: String? = nil, menuBar: Int? = nil, mainWindow: Int? = nil, limits: CommandObservationLimits = .standard,
                        now: @escaping () -> TimeInterval = { 0 }) -> CommandObservation<Int> {
         CommandObservation.build(source: tree, appName: "Calculator", windows: windows,
                                  focusedWindow: focusedWindow, focusedElement: focused,
-                                 selectedText: selected, menuBar: menuBar, limits: limits, now: now)
+                                 selectedText: selected, menuBar: menuBar, mainWindow: mainWindow, limits: limits, now: now)
     }
 
     private func treeLines(_ o: CommandObservation<Int>) -> [String] {
@@ -453,6 +453,65 @@ final class CommandObservationTests: XCTestCase {
         let b = t.window("B", children: [t.add("AXButton", "inB")])
         XCTAssertEqual(treeLines(build(t, windows: [a, b], focusedWindow: b)), ["e1 AXButton \"inB\""])
         XCTAssertEqual(treeLines(build(t, windows: [a, b])), ["e1 AXButton \"inA\""])
+    }
+
+    // MARK: pseudo-windows and the field editor (Finder inline rename)
+
+    /// The untitled AXScrollArea Finder lists next to its real window.
+    private func pseudoWindow(_ t: FakeTree) -> Int {
+        t.add("AXScrollArea", frame: CGRect(x: 0, y: 0, width: 300, height: 400))
+    }
+
+    func testFocusedPseudoWindowFallsBackToTheMainWindowTree() {
+        let t = FakeTree()
+        let pseudo = pseudoWindow(t)
+        let real = t.window("Downloads", children: [t.add("AXButton", "Back")])
+        let o = build(t, windows: [pseudo, real], focusedWindow: pseudo, mainWindow: real)
+        XCTAssertEqual(treeLines(o), [#"e1 AXButton "Back""#])
+        XCTAssertTrue(o.text.contains("windows: \"Downloads\"\n"))
+    }
+
+    func testFocusedPseudoWindowFallsBackToTheFirstRealWindowWithoutAMainWindow() {
+        let t = FakeTree()
+        let pseudo = pseudoWindow(t)
+        let real = t.window("Downloads", children: [t.add("AXButton", "Back")])
+        XCTAssertEqual(treeLines(build(t, windows: [pseudo, real], focusedWindow: pseudo)), [#"e1 AXButton "Back""#])
+    }
+
+    func testUntitledEmptyWindowFallsBackButAnEmptyOnlyWindowStays() {
+        let t = FakeTree()
+        let blank = t.window(nil, children: [])
+        let real = t.window("Downloads", children: [t.add("AXButton", "Back")])
+        XCTAssertEqual(treeLines(build(t, windows: [blank, real], focusedWindow: blank)), [#"e1 AXButton "Back""#])
+        XCTAssertEqual(treeLines(build(t, windows: [blank], focusedWindow: blank)), [])
+    }
+
+    func testNonWindowEntriesAreNotListed() {
+        let t = FakeTree()
+        let pseudo = pseudoWindow(t)
+        let real = t.window("Downloads", children: [])
+        let o = build(t, windows: [pseudo, real], focusedWindow: real)
+        XCTAssertTrue(o.text.contains("windows: \"Downloads\"\n"))
+    }
+
+    func testFocusedTextFieldOutsideTheWalkedWindowIsPrintedAndResolvable() {
+        let t = FakeTree()
+        let real = t.window("Downloads", children: [t.add("AXButton", "Back")])
+        let editor = t.add("AXTextField", value: "untitled folder", frame: CGRect(x: 900, y: 900, width: 50, height: 20))
+        let o = build(t, windows: [real], focusedWindow: real, focused: editor)
+        XCTAssertTrue(o.text.contains("focused: e2\n"))
+        XCTAssertEqual(treeLines(o), [#"e1 AXButton "Back""#, #"e2 AXTextField "" = "untitled folder" [editing]"#])
+        XCTAssertEqual(o.element(forID: "e2"), editor)
+        XCTAssertEqual(o.role(forID: "e2"), "AXTextField")
+    }
+
+    func testFocusedNonTextElementOutsideTheWindowIsNotAdded() {
+        let t = FakeTree()
+        let real = t.window("Downloads", children: [t.add("AXButton", "Back")])
+        let other = t.add("AXButton", "Elsewhere")
+        let o = build(t, windows: [real], focusedWindow: real, focused: other)
+        XCTAssertTrue(o.text.contains("focused: none\n"))
+        XCTAssertEqual(treeLines(o), [#"e1 AXButton "Back""#])
     }
 
     func testNoWindowsStillAnswers() {
