@@ -338,6 +338,21 @@ final class CommandExecutorTests: XCTestCase {
         XCTAssertEqual(w.calls, [], "nothing was posted, asked or pressed")
     }
 
+    /// Live bug: the model pressed "Allow" on a macOS consent alert (frontmost UserNotificationCenter).
+    /// Mutation: removing the bundle id from `systemPromptBundleIDs` -> RED.
+    func testASystemConsentAlertIsNeverActedOn() async {
+        for id in ["com.apple.UserNotificationCenter", "com.apple.SecurityAgent", "com.apple.coreservices.uiagent",
+                   "com.apple.accessibility.universalAccessAuthWarn", "com.apple.LocalAuthentication.UIAgent"] {
+            let w = World()
+            w.frontmostBundleID = id
+            for line in ["press \"Allow\"", "press e1", "set e3 : x", "text : hello", "key return", "menu \"File > New\""] {
+                let result = await w.executor().run(lines: [line])
+                XCTAssertEqual(result.failure?.error, ConfirmPolicy.systemPromptLine, "\(id) \(line)")
+            }
+            XCTAssertEqual(w.calls, [], "\(id): nothing pressed, typed, posted or asked")
+        }
+    }
+
     func testWithheldAppRefusesEvenWithAnOrdinaryTitle() async {
         let w = World()
         w.frontmostBundleID = "com.1password.1password"

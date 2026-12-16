@@ -105,6 +105,18 @@ final class ConfirmPolicyTests: XCTestCase {
         }
     }
 
+    /// Mutation: dropping an id from `systemPromptBundleIDs` -> RED.
+    func testSystemPermissionUIIsWithheldAndSaysToAskThePerson() {
+        for id in ["com.apple.UserNotificationCenter", "com.apple.SecurityAgent", "com.apple.coreservices.uiagent",
+                   "com.apple.accessibility.universalAccessAuthWarn", "com.apple.LocalAuthentication.UIAgent"] {
+            XCTAssertTrue(ConfirmPolicy.isWithheld(bundleID: id, windowTitle: nil), id)
+            XCTAssertEqual(ConfirmPolicy.withheldText(bundleID: id), ConfirmPolicy.systemPromptLine, id)
+            XCTAssertEqual(ConfirmPolicy.refusal(for: .press(.id("e1")), elementRole: nil, frontmostBundleID: id, focus: FocusSnapshot()),
+                           .systemPrompt, id)
+        }
+        XCTAssertEqual(ConfirmPolicy.withheldText(bundleID: "com.1password.1password"), ConfirmPolicy.withheldLine)
+    }
+
     func testWithheldAppsAndPrivateWindows() {
         for id in ["com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop", "org.keepassxc.keepassxc",
                    "com.dashlane.dashlane", "com.lastpass.lastpassmacdesktop", "com.apple.Passwords",

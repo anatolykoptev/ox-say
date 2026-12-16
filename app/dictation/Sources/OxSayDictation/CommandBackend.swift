@@ -20,7 +20,7 @@ final class CommandScreen: @unchecked Sendable, ScreenTextSource {
         guard let app = NSWorkspace.shared.frontmostApplication else { return CommandObserved(text: "frontmost: none", hash: 0) }
         if ConfirmPolicy.isWithheld(bundleID: app.bundleIdentifier, windowTitle: nil) {
             lock.lock(); current = nil; lock.unlock()
-            return CommandObserved(text: ConfirmPolicy.withheldLine, hash: 0)
+            return CommandObserved(text: ConfirmPolicy.withheldText(bundleID: app.bundleIdentifier), hash: 0)
         }
         guard let observation = build() else { return CommandObserved(text: "frontmost: none", hash: 0) }
         lock.lock(); current = observation; lock.unlock()
