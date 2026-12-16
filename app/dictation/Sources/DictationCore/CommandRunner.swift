@@ -81,6 +81,10 @@ public struct ObservationResolver<Element: Equatable>: ElementResolver {
         return .found(ResolvedElement(id: id, label: observation.label(forID: id)))
     }
 
+    public func nearLabels(to label: String, limit: Int) -> [String] {
+        current()?.nearLabels(to: label, limit: limit) ?? []
+    }
+
     public func element(forLabel label: String) -> ElementLookup {
         guard let observation = current() else { return .missing }
         switch observation.id(forLabel: label) {

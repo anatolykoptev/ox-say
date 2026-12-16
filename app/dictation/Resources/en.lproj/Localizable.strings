@@ -1063,5 +1063,6 @@
 "settings.command.hooks_footer" = "The end command runs 10 minutes after the last turn. Leave a field empty to run nothing.";
 
 "command.stuck" = "Nothing seems to change. What should I do?";
+"command.repeated" = "The same step keeps failing. What should I do?";
 "command.model.low_memory" = "the model is not loaded: low memory";
 "command.model.not_installed" = "the model is not installed";

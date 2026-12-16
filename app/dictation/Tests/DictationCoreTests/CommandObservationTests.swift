@@ -319,6 +319,39 @@ final class CommandObservationTests: XCTestCase {
         XCTAssertEqual(o.element(forLabel: "Missing"), .missing)
         XCTAssertEqual(o.element(forLabel: ""), .missing)
     }
+
+    // MARK: near labels and the skeleton
+
+    func testNearLabelsRankPrefixAndEditDistanceFoldingCaseAndYo() {
+        let tree = FakeTree()
+        let a = tree.add("AXButton", "Open")
+        let b = tree.add("AXButton", "Opened file")
+        let c = tree.add("AXButton", "Cancel")
+        let d = tree.add("AXButton", "Ёлка")
+        let w = tree.window("W", children: [a, b, c, d])
+        let o = build(tree, windows: [w], focusedWindow: w)
+        XCTAssertEqual(o.nearLabels(to: "ope", limit: 3), ["Open", "Opened file"])
+        XCTAssertEqual(o.nearLabels(to: "opne", limit: 3), ["Open"])
+        XCTAssertEqual(o.nearLabels(to: "елка", limit: 3), ["Ёлка"])
+        XCTAssertEqual(o.nearLabels(to: "zzzzzz", limit: 3), [])
+        XCTAssertEqual(o.nearLabels(to: "o", limit: 1), ["Open"], "the limit holds")
+    }
+
+    func testTheSkeletonExistsOnlyWhenTheWalkWasCutAndTracksTheFocusedValue() {
+        func make(value: String, cut: Bool) -> CommandObservation<Int> {
+            let tree = FakeTree()
+            let field = tree.add("AXTextField", "Search", value: value)
+            let other = tree.add("AXButton", "Go")
+            let w = tree.window("Main", children: [field, other])
+            return build(tree, windows: [w], focusedWindow: w, focused: field,
+                         limits: CommandObservationLimits(seconds: 1, nodes: cut ? 2 : 100))
+        }
+        XCTAssertNil(make(value: "a", cut: false).skeleton)
+        let a = make(value: "a", cut: true), a2 = make(value: "a", cut: true), b = make(value: "b", cut: true)
+        XCTAssertNotNil(a.skeleton)
+        XCTAssertEqual(a.skeleton, a2.skeleton)
+        XCTAssertNotEqual(a.skeleton, b.skeleton)
+    }
 }
 
 /// The wake that makes a Chromium/Electron app publish its tree before it is read.

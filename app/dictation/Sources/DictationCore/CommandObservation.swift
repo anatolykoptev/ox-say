@@ -82,6 +82,9 @@ public struct CommandObservation<Element: Equatable> {
     public let seenCount: Int
     /// Set when a limit stopped the walk; the tree is then partial.
     public let cut: CommandObservationCut?
+    /// A hash of what survives a cut walk (window title, top-level child count, the focused element's role, label and
+    /// value); nil when the walk ran to its end. The stuck check compares it where the full hash proves nothing.
+    public let skeleton: Int?
     private let elements: [Element]
     private let labels: [String]
     private let byLabel: [String: [Int]]
@@ -112,6 +115,45 @@ public struct CommandObservation<Element: Equatable> {
         case .ambiguous(let count): return .ambiguous(count)
         case .missing: return .missing
         }
+    }
+
+    /// Up to `limit` labels on screen closest to `label`: a prefix or containment match first, then the smallest edit
+    /// distance within a third of the length (at least 2). Case, accents and ё are folded. For the error of a `press`
+    /// whose label is not there.
+    public func nearLabels(to label: String, limit: Int) -> [String] {
+        let key = Self.fold(label)
+        guard !key.isEmpty, limit > 0 else { return [] }
+        let tolerance = max(2, key.count / 3)
+        var scored: [(rank: Int, distance: Int, label: String)] = []
+        for candidate in byLabel.keys {
+            let folded = Self.fold(candidate)
+            if folded.hasPrefix(key) || key.hasPrefix(folded) || folded.contains(key) {
+                scored.append((0, abs(folded.count - key.count), candidate))
+            } else if abs(folded.count - key.count) <= tolerance {
+                let distance = Self.editDistance(Array(folded), Array(key))
+                if distance <= tolerance { scored.append((1, distance, candidate)) }
+            }
+        }
+        scored.sort { ($0.rank, $0.distance, $0.label) < ($1.rank, $1.distance, $1.label) }
+        return scored.prefix(limit).map(\.label)
+    }
+
+    private static func fold(_ s: String) -> String {
+        clean(s).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+    }
+
+    private static func editDistance(_ a: [Character], _ b: [Character]) -> Int {
+        var row = Array(0...b.count)
+        for (i, x) in a.enumerated() {
+            var diagonal = row[0]
+            row[0] = i + 1
+            for (j, y) in b.enumerated() {
+                let above = row[j + 1]
+                row[j + 1] = min(above + 1, row[j] + 1, diagonal + (x == y ? 0 : 1))
+                diagonal = above
+            }
+        }
+        return row[b.count]
     }
 
     /// Whitespace runs (newlines, tabs, no-break spaces) become one space; the ends are trimmed.
@@ -196,6 +238,18 @@ public struct CommandObservation<Element: Equatable> {
                 stack.append(Pending(element: child, parent: parent, inFocus: inFocus, isRoot: false))
             }
         }
+        var skeleton: Int?
+        if cut != nil {
+            var hasher = Hasher()
+            hasher.combine(rootRead.map(labelOf) ?? "")
+            hasher.combine(rootRead?.children.count ?? 0)
+            if let focused = focusedElement, let node = source.read(focused) {
+                hasher.combine(node.role)
+                hasher.combine(labelOf(node))
+                hasher.combine(node.value)
+            }
+            skeleton = hasher.finalize()
+        }
         let kept = select(candidates)
         var depth: [Int: Int] = [:]
         var lines: [String] = []
@@ -225,8 +279,11 @@ public struct CommandObservation<Element: Equatable> {
             "tree:",
         ]
         return CommandObservation(text: (header + lines).joined(separator: "\n"), keptCount: lines.count,
-                                  seenCount: seen, cut: cut, elements: elements, labels: labels, byLabel: byLabel)
+                                  seenCount: seen, cut: cut, skeleton: skeleton, elements: elements, labels: labels, byLabel: byLabel)
     }
+
+    /// The label the observation prints for a node, to compare a live element with what the model saw.
+    public static func printedLabel(of node: AXNodeRead<Element>) -> String { labelOf(node) }
 
     private static func labelOf(_ node: AXNodeRead<Element>) -> String {
         for text in [node.title, node.description, node.value] {

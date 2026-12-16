@@ -1076,6 +1076,7 @@ public enum L10nKey: String, CaseIterable {
 
     // Command mode: the session's own words.
     case commandStuck = "command.stuck"
+    case commandRepeated = "command.repeated"
     case commandModelLowMemory = "command.model.low_memory"
     case commandModelNotInstalled = "command.model.not_installed"
 }
