@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -8,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -215,5 +218,81 @@ func TestCommandTurn_BodyOverTheCap(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusRequestEntityTooLarge || strings.TrimSpace(string(body)) != `{"error":"body_too_large"}` {
 		t.Fatalf("got %d %.80s, want 413 body_too_large", resp.StatusCode, body)
+	}
+}
+
+// The body-size caps are a contract with the app: raising one must be a decision, so the numbers are pinned.
+func TestCommandBodyCapsArePinned(t *testing.T) {
+	if commandBodyMax != 6640980 || commandTextMax != 1<<20 || command.MaxImageBytes != 4<<20 {
+		t.Fatalf("caps changed: body %d, text %d, image %d; want 6640980 (4 MiB of image in base64 plus 1 MiB of text), 1 MiB, 4 MiB",
+			commandBodyMax, commandTextMax, command.MaxImageBytes)
+	}
+}
+
+// Without an image the text fields keep the old 1 MiB bound; the large body limit is for a screenshot only.
+func TestCommandTurn_TextOnlyBodyKeepsTheOldBound(t *testing.T) {
+	rig := newLookRig(t)
+	big := strings.Repeat("a", commandTextMax)
+	resp := rig.post(t, context.Background(), `{"request":"x","observation":"`+big+`","history":[],"state":[]}`)
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusRequestEntityTooLarge || strings.TrimSpace(string(body)) != `{"error":"body_too_large"}` {
+		t.Fatalf("got %d %.80s, want 413 body_too_large", resp.StatusCode, body)
+	}
+	png := cmdImage("image/png", 1<<20) // the same text with a screenshot is a different request: 1 MiB of text is the cap
+	resp = rig.post(t, context.Background(), `{"request":"x","observation":"`+big[:commandTextMax/2]+`","history":[],"state":[],"image":{"mime":"image/png","data":"`+png+`"}}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("a text-light turn with an image got %d", resp.StatusCode)
+	}
+}
+
+// A screenshot turn allocates about twice its base64 on the way to the model (the body, and the request built around
+// it), not once per decoding step. Before this bound a 4 MiB image cost 7x.
+func TestCommandTurn_ImagePathAllocationBound(t *testing.T) {
+	data := cmdImage("image/png", command.MaxImageBytes)
+	body := []byte(`{"request":"look","observation":"e1","history":[],"state":[],"mode":"analyze","image":{"mime":"image/png","data":"` + data + `"}}`)
+	run := func() int {
+		r := httptest.NewRequest(http.MethodPost, "/v1/command/turn", bytes.NewReader(body))
+		turn, rej := readCommandTurn(r)
+		if rej != nil {
+			t.Fatalf("rejected: %+v", rej)
+		}
+		if _, rej := checkCommandImage(turn.Image); rej != nil {
+			t.Fatalf("rejected: %+v", rej)
+		}
+		raw, err := (meeting.HTTPChat{Extra: map[string]any{"reasoning_effort": "none"}}).Body(turn.Chat())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(raw)
+	}
+	run() // warm up
+	var m0, m1 runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&m0)
+	n := run()
+	runtime.ReadMemStats(&m1)
+	got := m1.TotalAlloc - m0.TotalAlloc
+	t.Logf("base64 %d bytes: %d bytes allocated (%.2fx), %d allocs, request body %d", len(data), got, float64(got)/float64(len(data)), m1.Mallocs-m0.Mallocs, n)
+	if limit := uint64(len(data)) * 5 / 2; got > limit {
+		t.Fatalf("allocated %d bytes for a %d-byte image (%.1fx), want at most 2.5x", got, len(data), float64(got)/float64(len(data)))
+	}
+}
+
+// An encoder that escapes "/" in the base64 still produces a request the model receives with the real base64.
+func TestCommandTurn_EscapedSlashImageReachesTheModel(t *testing.T) {
+	rig := newLookRig(t)
+	raw := make([]byte, 64)
+	copy(raw, []byte("\x89PNG\r\n\x1a\n"))
+	for i := 8; i < len(raw); i++ {
+		raw[i] = 0xff // base64 of 0xff bytes is rich in "/"
+	}
+	data := base64.StdEncoding.EncodeToString(raw)
+	if !strings.Contains(data, "/") {
+		t.Fatal("fixture has no slash")
+	}
+	escaped := strings.ReplaceAll(data, "/", `\/`)
+	readEvents(t, rig.post(t, context.Background(), cmdLookBody(`,"image":{"mime":"image/png","data":"`+escaped+`"}`)))
+	if got := string(rig.model.bodies[0]); !strings.Contains(got, "data:image/png;base64,"+data+`"`) {
+		t.Fatalf("the model did not get the real base64: %.300s", got)
 	}
 }

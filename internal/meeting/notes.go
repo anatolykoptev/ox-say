@@ -490,8 +490,12 @@ type Request struct {
 	Temperature *float64
 }
 
-// Image is one picture for the model: Mime is image/jpeg or image/png, Data its standard base64.
-type Image struct{ Mime, Data string }
+// Image is one picture for the model: Mime is image/jpeg or image/png, Data its standard base64 text. The request body
+// is built around Data without copying it more than once.
+type Image struct {
+	Mime string
+	Data []byte
+}
 
 // Message is one earlier turn of a chat exchange: Role is "user" or "assistant".
 type Message struct{ Role, Content string }

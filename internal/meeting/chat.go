@@ -114,6 +114,23 @@ type contentImgURL struct {
 	URL string `json:"url"`
 }
 
+// imageSlot stands for the image's base64 in the marshalled body; spliceImage swaps the real bytes in, so the image is
+// never copied through a string or the JSON encoder.
+const imageSlot = "@@OX_IMAGE_BASE64@@"
+
+// spliceImage replaces the last imageSlot in raw (the image part follows the user text, which may hold the same
+// characters) with the image's base64, in one allocation.
+func spliceImage(raw []byte, data []byte) []byte {
+	i := bytes.LastIndex(raw, []byte(imageSlot))
+	if i < 0 {
+		return raw
+	}
+	out := make([]byte, 0, len(raw)-len(imageSlot)+len(data))
+	out = append(out, raw[:i]...)
+	out = append(out, data...)
+	return append(out, raw[i+len(imageSlot):]...)
+}
+
 // userContent is the content of the final user message: plain text, or a text part and an image part.
 func userContent(text string, img *Image) any {
 	if img == nil {
@@ -121,7 +138,7 @@ func userContent(text string, img *Image) any {
 	}
 	return []contentPart{
 		{Type: "text", Text: text},
-		{Type: "image_url", ImageURL: &contentImgURL{URL: "data:" + img.Mime + ";base64," + img.Data}},
+		{Type: "image_url", ImageURL: &contentImgURL{URL: "data:" + img.Mime + ";base64," + imageSlot}},
 	}
 }
 
@@ -187,7 +204,11 @@ func (h HTTPChat) body(r Request, stream bool) ([]byte, error) {
 	}
 	b := newChatBody(r, h.Model)
 	b.Stream = stream
-	return marshalChatBody(b, extra)
+	raw, err := marshalChatBody(b, extra)
+	if err != nil || r.Image == nil {
+		return raw, err
+	}
+	return spliceImage(raw, r.Image.Data), nil
 }
 
 // has reports whether the body already carries the top-level field k: an engine extra never replaces one.

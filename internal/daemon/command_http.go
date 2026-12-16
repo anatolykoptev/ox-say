@@ -32,8 +32,10 @@ const (
 	commandBusyBudget = 8 * time.Second
 	// commandAnalyzeMax bounds an analyze turn: the model reasons about the screenshot before it answers.
 	commandAnalyzeMax = 5 * time.Minute
+	// commandTextMax bounds the request's text fields (everything but the image's base64): the old route limit.
+	commandTextMax = 1 << 20
 	// commandBodyMax bounds the request body: a MaxImageBytes image in base64 plus the text around it.
-	commandBodyMax = command.MaxImageBytes/3*4 + 1<<20
+	commandBodyMax = command.MaxImageBytes/3*4 + commandTextMax
 )
 
 // commandBusyWaits are the pauses before each retry of a busy model (HTTP 429 or 503). The production local server
@@ -156,16 +158,9 @@ func (d *Daemon) handleCommandTurn(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "command_mode_off"})
 		return
 	}
-	// The body is decoded as a stream, so a screenshot lives once, as the decoded string field.
-	body := &commandBody{r: http.MaxBytesReader(nil, r.Body, commandBodyMax)}
-	var turn command.Turn
-	if err := decodeStrictFrom(body, &turn); err != nil {
-		var tooBig *http.MaxBytesError
-		if errors.As(body.err, &tooBig) {
-			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "body_too_large"})
-			return
-		}
-		writeErr(w, http.StatusBadRequest, err.Error())
+	turn, rej := readCommandTurn(r)
+	if rej != nil {
+		rej.write(w)
 		return
 	}
 	if strings.TrimSpace(turn.Request) == "" {
@@ -178,13 +173,9 @@ func (d *Daemon) handleCommandTurn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	imageBytes, status, msg := checkCommandImage(turn.Image)
-	switch {
-	case status == http.StatusRequestEntityTooLarge:
-		writeJSON(w, status, map[string]string{"error": msg})
-		return
-	case status != 0:
-		writeErr(w, status, msg)
+	imageBytes, rej := checkCommandImage(turn.Image)
+	if rej != nil {
+		rej.write(w)
 		return
 	}
 	switch turn.Mode {
@@ -217,27 +208,87 @@ func (d *Daemon) handleCommandTurn(w http.ResponseWriter, r *http.Request) {
 		slog.String("mode", turn.Mode), slog.Int("image_bytes", imageBytes))
 }
 
-// commandBody remembers the read error of the request body, which the JSON decoder folds into its own message.
-type commandBody struct {
-	r   io.Reader
-	err error
+// commandReject is a refusal of the request: Code is the JSON error code of a 413, Msg the message of a 400.
+type commandReject struct {
+	Status int
+	Code   string
+	Msg    string
 }
 
-func (b *commandBody) Read(p []byte) (int, error) {
-	n, err := b.r.Read(p)
-	if err != nil && err != io.EOF {
-		b.err = err
+func (c *commandReject) write(w http.ResponseWriter) {
+	if c.Code != "" {
+		writeJSON(w, c.Status, map[string]string{"error": c.Code})
+		return
 	}
-	return n, err
+	writeErr(w, c.Status, c.Msg)
 }
 
-// checkCommandImage validates the turn's optional image and returns its decoded size. A non-zero status is the
-// refusal: 413 "image_too_large" over the cap, 400 with a message for a type or encoding that is not allowed. The
-// size comes from the encoded length and the encoding is checked by streaming it through a decoder into nothing, so
-// the image is never decoded into a buffer; only its first bytes are decoded, for the magic check.
-func checkCommandImage(img *command.Image) (size, status int, msg string) {
+var (
+	errBodyTooLarge  = &commandReject{Status: http.StatusRequestEntityTooLarge, Code: "body_too_large"}
+	errImageTooLarge = &commandReject{Status: http.StatusRequestEntityTooLarge, Code: "image_too_large"}
+)
+
+func badCommandRequest(msg string) *commandReject {
+	return &commandReject{Status: http.StatusBadRequest, Msg: msg}
+}
+
+// commandTurnKeys are the fields of a turn body; any other key is refused.
+var commandTurnKeys = map[string]bool{"request": true, "observation": true, "history": true, "state": true, "mode": true, "image": true}
+
+// readCommandTurn reads and decodes the request body. The body is read once into one buffer sized from
+// Content-Length, and the screenshot's base64 stays a view into that buffer (command.Image), so a turn with a 4 MiB
+// image costs about 2x its base64 text in allocations (the body, and the request sent to the model), not one copy per
+// decoding step. Without an image the text fields keep the old 1 MiB bound.
+func readCommandTurn(r *http.Request) (command.Turn, *commandReject) {
+	var turn command.Turn
+	if r.ContentLength > commandBodyMax {
+		return turn, errBodyTooLarge
+	}
+	buf := bytes.NewBuffer(make([]byte, 0, max(r.ContentLength, 0)+bytes.MinRead))
+	if _, err := buf.ReadFrom(http.MaxBytesReader(nil, r.Body, commandBodyMax)); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			return turn, errBodyTooLarge
+		}
+		return turn, badCommandRequest("unreadable request body")
+	}
+	body := buf.Bytes()
+	var keys map[string]span
+	if err := json.Unmarshal(body, &keys); err != nil {
+		return turn, badCommandRequest("invalid JSON body: " + err.Error())
+	}
+	for k := range keys {
+		if !commandTurnKeys[k] {
+			return turn, badCommandRequest(`invalid JSON body: unknown field "` + k + `"`)
+		}
+	}
+	if err := json.Unmarshal(body, &turn); err != nil {
+		return turn, badCommandRequest("invalid JSON body: " + err.Error())
+	}
+	if len(body)-imageLen(turn.Image) > commandTextMax {
+		return turn, errBodyTooLarge
+	}
+	return turn, nil
+}
+
+func imageLen(img *command.Image) int {
 	if img == nil {
-		return 0, 0, ""
+		return 0
+	}
+	return len(img.Data)
+}
+
+// span is a JSON value kept as a view of the input: only its presence is read here.
+type span struct{}
+
+func (*span) UnmarshalJSON([]byte) error { return nil }
+
+// checkCommandImage validates the turn's optional image and returns its decoded size. The size comes from the encoded
+// length and the encoding is checked by streaming it through a decoder into nothing, so the image is never decoded
+// into a buffer; only its first bytes are decoded, for the magic check, so a mime that lies about the data is refused.
+func checkCommandImage(img *command.Image) (size int, rej *commandReject) {
+	if img == nil {
+		return 0, nil
 	}
 	var magic []byte
 	switch img.Mime {
@@ -246,33 +297,34 @@ func checkCommandImage(img *command.Image) (size, status int, msg string) {
 	case "image/png":
 		magic = []byte("\x89PNG\r\n\x1a\n")
 	default:
-		return 0, http.StatusBadRequest, `image.mime must be "image/jpeg" or "image/png"`
+		return 0, badCommandRequest(`image.mime must be "image/jpeg" or "image/png"`)
 	}
 	data := img.Data
 	if len(data) == 0 || len(data)%4 != 0 {
-		return 0, http.StatusBadRequest, "image.data must be standard base64"
+		return 0, badCommandRequest("image.data must be standard base64")
 	}
 	size = len(data) / 4 * 3
-	if strings.HasSuffix(data, "==") {
-		size -= 2
-	} else if strings.HasSuffix(data, "=") {
+	if data[len(data)-1] == '=' {
 		size--
+		if data[len(data)-2] == '=' {
+			size--
+		}
 	}
 	if size > command.MaxImageBytes {
-		return 0, http.StatusRequestEntityTooLarge, "image_too_large"
+		return 0, errImageTooLarge
 	}
 	head := make([]byte, 12)
-	n, err := base64.StdEncoding.Decode(head, []byte(data[:min(len(data), 16)]))
+	n, err := base64.StdEncoding.Decode(head, data[:min(len(data), 16)])
 	if err != nil && len(data) > 16 {
-		return 0, http.StatusBadRequest, "image.data must be standard base64"
+		return 0, badCommandRequest("image.data must be standard base64")
 	}
 	if !bytes.HasPrefix(head[:n], magic) {
-		return 0, http.StatusBadRequest, "image.data does not match image.mime"
+		return 0, badCommandRequest("image.data does not match image.mime")
 	}
-	if _, err := io.Copy(io.Discard, base64.NewDecoder(base64.StdEncoding, strings.NewReader(data))); err != nil {
-		return 0, http.StatusBadRequest, "image.data must be standard base64"
+	if _, err := io.Copy(io.Discard, base64.NewDecoder(base64.StdEncoding, bytes.NewReader(data))); err != nil {
+		return 0, badCommandRequest("image.data must be standard base64")
 	}
-	return size, 0, ""
+	return size, nil
 }
 
 // runCommandTurn streams the model's reply as lines and returns how many it sent. A busy model is retried only

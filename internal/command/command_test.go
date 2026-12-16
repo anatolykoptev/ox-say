@@ -1,6 +1,8 @@
 package command
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -96,9 +98,9 @@ func TestPrompt_ScreenshotRules(t *testing.T) {
 }
 
 func TestTurnChat_ImageAndMode(t *testing.T) {
-	img := &Image{Mime: "image/png", Data: "QUJD"}
+	img := &Image{Mime: "image/png", Data: []byte("QUJD")}
 	act := Turn{Request: "r", Observation: "o", Image: img}.Chat()
-	if act.Thinking || act.MaxTokens != MaxTokens || act.Image == nil || act.Image.Data != "QUJD" || !strings.HasPrefix(act.User, ScreenshotMarker+"\nOBSERVATION") {
+	if act.Thinking || act.MaxTokens != MaxTokens || act.Image == nil || string(act.Image.Data) != "QUJD" || !strings.HasPrefix(act.User, ScreenshotMarker+"\nOBSERVATION") {
 		t.Fatalf("act chat = %+v", act)
 	}
 	an := Turn{Request: "r", Observation: "o", Mode: ModeAnalyze}.Chat()
@@ -123,5 +125,31 @@ func TestTurnChat_HistoryIsCapped(t *testing.T) {
 	}
 	if short := (Turn{History: hist[:4]}).Chat().History; len(short) != 4 {
 		t.Fatalf("a short history was trimmed to %d", len(short))
+	}
+}
+
+// The decoded image is a view into the request body: a screenshot is not copied by decoding, and an encoder that
+// escapes "/" (Swift's JSONEncoder) still gives the real base64.
+func TestImage_DecodesWithoutCopy(t *testing.T) {
+	body := []byte(`{"request":"r","image":{"mime":"image/png","data":"QUJD"}}`)
+	var turn Turn
+	if err := json.Unmarshal(body, &turn); err != nil {
+		t.Fatal(err)
+	}
+	if string(turn.Image.Data) != "QUJD" || turn.Image.Mime != "image/png" {
+		t.Fatalf("image = %+v", turn.Image)
+	}
+	at := bytes.Index(body, []byte("QUJD"))
+	if &turn.Image.Data[0] != &body[at] {
+		t.Fatal("the image data was copied out of the body")
+	}
+	var esc Turn
+	if err := json.Unmarshal([]byte(`{"request":"r","image":{"mime":"image/png","data":"QU\/D"}}`), &esc); err != nil || string(esc.Image.Data) != "QU/D" {
+		t.Fatalf("escaped slash: %v %+v", err, esc.Image)
+	}
+	for _, bad := range []string{`{"image":{"mime":"image/png","data":5}}`, `{"image":{"mime":"image/png","url":"x"}}`} {
+		if err := json.Unmarshal([]byte(bad), &Turn{}); err == nil {
+			t.Errorf("%s was accepted", bad)
+		}
 	}
 }

@@ -5,7 +5,11 @@
 package command
 
 import (
+	"bytes"
 	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/anatolykoptev/ox-say/internal/meeting"
@@ -63,10 +67,59 @@ type Turn struct {
 	Image *Image `json:"image"`
 }
 
-// Image is a screenshot: Mime is image/jpeg or image/png, Data its standard base64.
+// Image is a screenshot: Mime is image/jpeg or image/png, Data its standard base64 text (without quotes).
+//
+// Data is not a copy: decoding it from a request body leaves it pointing into that body, so a screenshot is never
+// duplicated on its way to the model. The body must stay unchanged while the Turn is in use.
 type Image struct {
-	Mime string `json:"mime"`
-	Data string `json:"data"`
+	Mime string
+	Data []byte
+}
+
+// span is a JSON value kept as a view of the decoder's input. encoding/json hands UnmarshalJSON a slice of the input
+// when decoding from a byte slice (json.Unmarshal), so keeping it copies nothing; decoded from a Decoder the same slice
+// is the decoder's buffer, which is also never reused before Decode returns again.
+type span []byte
+
+func (s *span) UnmarshalJSON(b []byte) error {
+	*s = b
+	return nil
+}
+
+// UnmarshalJSON reads {"mime","data"}; an unknown key is an error, like the rest of the request.
+func (i *Image) UnmarshalJSON(b []byte) error {
+	var f map[string]span
+	if err := json.Unmarshal(b, &f); err != nil {
+		return err
+	}
+	for k := range f {
+		if k != "mime" && k != "data" {
+			return fmt.Errorf("image: unknown field %q", k)
+		}
+	}
+	if m := f["mime"]; m != nil {
+		if err := json.Unmarshal(m, &i.Mime); err != nil {
+			return err
+		}
+	}
+	d := f["data"]
+	if len(d) == 0 || string(d) == "null" {
+		i.Data = nil
+		return nil
+	}
+	if len(d) < 2 || d[0] != '"' || d[len(d)-1] != '"' {
+		return errors.New("image.data must be a string")
+	}
+	inner := d[1 : len(d)-1]
+	if bytes.IndexByte(inner, '\\') >= 0 { // an encoder that escapes "/" (Swift's JSONEncoder does): decode, one copy
+		var str string
+		if err := json.Unmarshal(d, &str); err != nil {
+			return err
+		}
+		inner = []byte(str)
+	}
+	i.Data = inner
+	return nil
 }
 
 // Chat is the chat request of the turn: Prompt, the history in order, then one user message.
