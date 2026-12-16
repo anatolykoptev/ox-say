@@ -1032,3 +1032,33 @@
 "clean.err.unreadable_audio" = "The sound of this file could not be read. It may be damaged: try another file.";
 "clean.err.busy_after_cancel" = "The previous cleanup is still finishing. Try again in a few seconds.";
 "clean.installing" = "The cleanup model is downloading, about 131 MB. It happens once; the button returns when the model is ready.";
+
+/* Command mode */
+"command.entry.placeholder" = "What should I do?";
+"command.entry.correction" = "Correct the task…";
+"command.reply.placeholder" = "Your answer…";
+"command.yes" = "Yes";
+"command.no" = "No";
+"command.stop" = "Stop";
+"command.state.thinking" = "Thinking…";
+"command.state.acting" = "Working…";
+"command.state.waiting" = "Waiting…";
+"command.state.done" = "Done";
+"command.state.stopped" = "Stopped";
+"command.state.stopped_user" = "Stopped";
+"command.state.stopped_took_control" = "Stopped: you took control";
+"command.state.stopped_focus" = "Stopped: the window lost focus";
+"command.state.stopped_off" = "Command mode is off";
+"command.state.held_busy" = "The model is busy, try again in a moment";
+"command.state.held_memory" = "Not enough memory for the model right now";
+"command.state.held_dictation" = "A dictation is running, try again after it";
+"command.state.held_not_installed" = "The model is not installed yet";
+"command.state.held_other" = "The model is not available right now";
+"notice.command_key_unavailable" = "The command mode key ⌃⇧Space is taken by another app.";
+"settings.command.section" = "Command mode";
+"settings.command" = "Command mode";
+"settings.command.footer" = "Type a task and OxSay carries it out on screen with a local model. Any key or mouse move of yours stops it.";
+"settings.command.hotkey" = "Hotkey";
+"settings.command.start_hook" = "Command to run when a command session starts";
+"settings.command.end_hook" = "Command to run when a command session ends";
+"settings.command.hooks_footer" = "The end command runs 10 minutes after the last turn. Leave a field empty to run nothing.";

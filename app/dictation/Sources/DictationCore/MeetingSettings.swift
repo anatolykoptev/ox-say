@@ -41,10 +41,13 @@ public struct MeetingDaemonSettings: Equatable {
     public var liveCaptions: Bool?
     /// What the daemon picks without a choice (`live_captions_default`: on for Apple Silicon, off for Intel).
     public var liveCaptionsDefault: Bool?
+    /// `command_mode_enabled`; nil from a daemon that predates the field (never read as "off").
+    public var commandModeEnabled: Bool?
 
     public init(retentionDays: Int, liveCaptions: Bool? = nil, liveCaptionsDefault: Bool? = nil,
                 llmEndpointOn: Bool = false, llmEndpointAnswered: Bool = false,
-                llmEndpointCtx: Int = 0, llmEndpointCtxEffective: Int = 0, llmEndpointURL: String = "") {
+                llmEndpointCtx: Int = 0, llmEndpointCtxEffective: Int = 0, llmEndpointURL: String = "",
+                commandModeEnabled: Bool? = nil) {
         self.retentionDays = retentionDays
         self.liveCaptions = liveCaptions
         self.liveCaptionsDefault = liveCaptionsDefault
@@ -53,6 +56,7 @@ public struct MeetingDaemonSettings: Equatable {
         self.llmEndpointCtx = llmEndpointCtx
         self.llmEndpointCtxEffective = llmEndpointCtxEffective
         self.llmEndpointURL = llmEndpointURL
+        self.commandModeEnabled = commandModeEnabled
     }
 
     public var retention: MeetingRetention { MeetingRetention(rawValue: retentionDays) ?? .month }
@@ -70,7 +74,8 @@ public struct MeetingDaemonSettings: Equatable {
             llmEndpointAnswered: obj["llm_endpoint"] is String && obj["llm_endpoint_url"] is String,
             llmEndpointCtx: obj["llm_endpoint_ctx"] as? Int ?? 0,
             llmEndpointCtxEffective: obj["llm_endpoint_ctx_effective"] as? Int ?? 0,
-            llmEndpointURL: obj["llm_endpoint_url"] as? String ?? "")
+            llmEndpointURL: obj["llm_endpoint_url"] as? String ?? "",
+            commandModeEnabled: obj["command_mode_enabled"] as? Bool)
     }
 }
 

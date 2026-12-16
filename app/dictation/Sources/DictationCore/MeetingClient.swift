@@ -132,6 +132,17 @@ extension StudioClient {
         _ = try await ownerRequest(request)
     }
 
+    /// PUT /v1/meetings/settings: `command_mode_enabled` — whether the daemon answers `POST /v1/command/turn`. Turning it ON
+    /// is the owner's call, like the endpoint: the owner bearer goes with it (a missing token sends nothing), off needs none.
+    public func setCommandMode(on: Bool, ownerToken: String?) async throws {
+        if on, ownerToken == nil { throw LLMEndpointOwnerError.tokenMissing }
+        let body = try JSONSerialization.data(withJSONObject: ["command_mode_enabled": on])
+        var request = post("v1/meetings/settings", body: body, timeout: Self.quickTimeout)
+        request.httpMethod = "PUT"
+        if let ownerToken { request.setValue("Bearer \(ownerToken)", forHTTPHeaderField: "Authorization") }
+        _ = try await ownerRequest(request)
+    }
+
     /// GET /v1/meetings/llm-endpoint/key: the per-install bearer other apps send, for the owner only.
     public func llmEndpointKey(ownerToken: String?) async throws -> String {
         try decodeKey(await ownerRequest(try ownerAuthorized(get("v1/meetings/llm-endpoint/key"), ownerToken)))
