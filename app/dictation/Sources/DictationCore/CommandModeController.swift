@@ -135,6 +135,23 @@ public struct CommandPillContent: Equatable {
     /// The run is over: the pill goes away by itself.
     public var finished: Bool
 
+    /// The pill holds the keyboard (a field is up). Only then is it the key window: the run's posted keys must reach the
+    /// target app, so any other content gives the key back.
+    public var takesTyping: Bool { kind == .entry || kind == .ask }
+
+    public enum KeyAction: Equatable {
+        /// Make the panel key so the field takes typing.
+        case takeKey
+        /// The panel is key but nothing takes typing: resign before it is shown or taken down, so the app behind is key again.
+        case giveUpKey
+        case none
+    }
+
+    public static func keyAction(for content: CommandPillContent?, panelIsKey: Bool) -> KeyAction {
+        if content?.takesTyping == true { return .takeKey }
+        return panelIsKey ? .giveUpKey : .none
+    }
+
     static func of(state: SessionState, say: String?, entryOpen: Bool, dismissed: Bool,
                    text: (L10nKey) -> String) -> CommandPillContent? {
         let say = say.flatMap { $0.isEmpty ? nil : $0 }
