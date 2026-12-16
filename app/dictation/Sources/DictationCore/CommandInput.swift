@@ -7,10 +7,13 @@ import Foundation
 public struct CommandInput: KeyPoster {
     private let sink: (CGEvent) -> Void
     private let release: ReleaseAll
+    private let stopped: () -> Bool
 
-    /// `sink` posts one event; the app's is `{ $0.post(tap: .cghidEventTap) }`.
-    public init(release: ReleaseAll, sink: @escaping (CGEvent) -> Void) {
+    /// `sink` posts one event; the app's is `{ $0.post(tap: .cghidEventTap) }`. `stopped` is checked before each chunk
+    /// of typed text, so a stop in the middle of a long text ends it.
+    public init(release: ReleaseAll, stopped: @escaping () -> Bool = { false }, sink: @escaping (CGEvent) -> Void) {
         self.release = release
+        self.stopped = stopped
         self.sink = sink
     }
 
@@ -45,6 +48,7 @@ public struct CommandInput: KeyPoster {
     /// Unicode key events, at most 20 UTF-16 units each, no modifiers; the clipboard is never touched.
     public func type(_ text: String) {
         for chunk in TypingChunks.split(text) {
+            if stopped() { return }
             let units = Array(chunk.utf16)
             for down in [true, false] {
                 guard let event = Self.keyEvent(keyCode: 0, down: down, flags: []) else { continue }

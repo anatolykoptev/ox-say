@@ -106,6 +106,8 @@ public struct CommandObservation<Element: Equatable> {
     public let seenCount: Int
     /// Set when a limit stopped the walk; the tree is then partial.
     public let cut: CommandObservationCut?
+    /// Agent chats and editor tabs seen by the same walk (no second traversal).
+    public let agent: AgentChatScan<Element>
     private let elements: [Element]
     private let labels: [String]
     private let byLabel: [String: [Int]]
@@ -126,6 +128,11 @@ public struct CommandObservation<Element: Equatable> {
         let key = Self.clean(label)
         guard !key.isEmpty, let hits = byLabel[key] else { return .missing }
         return hits.count == 1 ? .found("e\(hits[0] + 1)") : .ambiguous(hits.count)
+    }
+
+    /// The `e<N>` id an element has in the text; nil when it was not kept.
+    public func id(of element: Element) -> String? {
+        elements.firstIndex(of: element).map { "e\($0 + 1)" }
     }
 
     /// The element whose label is exactly `label` (after the same whitespace collapse),
@@ -161,6 +168,8 @@ public struct CommandObservation<Element: Equatable> {
         var inFocus: Bool
         /// Printed after the label: ` = "value"` and the `[on] [disabled] [selected]` markers; empty for most nodes.
         var state: String
+        /// The walk's read counter when the node was read: the key agent chats are resolved by.
+        var sequence = 0
         /// The nearest ancestor that is also a candidate.
         var parent: Int?
     }
@@ -170,6 +179,7 @@ public struct CommandObservation<Element: Equatable> {
         var parent: Int?
         var inFocus: Bool
         var isRoot: Bool
+        var agent: AgentChatContext<Element>
     }
 
     /// Reads the walked window (the focused one, else the first) and builds the text.
@@ -192,11 +202,12 @@ public struct CommandObservation<Element: Equatable> {
         var seen = 0
         var cut: CommandObservationCut?
         var candidates: [Candidate] = []
+        var collector = AgentChatCollector<Element>(focusedElement: focusedElement)
         var windowFrame: CGRect?
         let started = now()
         var stack: [Pending] = []
         if let root = focusedWindow ?? windows.first {
-            stack.append(Pending(element: root, parent: nil, inFocus: false, isRoot: true))
+            stack.append(Pending(element: root, parent: nil, inFocus: false, isRoot: true, agent: .init()))
         }
         while let item = stack.popLast() {
             if seen >= limits.nodes { cut = .nodeLimit; break }
@@ -204,22 +215,26 @@ public struct CommandObservation<Element: Equatable> {
             seen += 1
             guard let node = item.isRoot ? rootRead : source.read(item.element) else { continue }
             let inFocus = item.inFocus || item.element == focusedElement
+            let agent = collector.visit(element: item.element, node: node, inherited: item.agent, isRoot: item.isRoot,
+                                    sequence: seen)
             var parent = item.parent
             if item.isRoot {
                 windowFrame = node.frame
             } else if let candidate = candidate(of: node, element: item.element, inFocus: inFocus,
                                                 parent: item.parent, window: windowFrame) {
                 candidates.append(candidate)
+                candidates[candidates.count - 1].sequence = seen
                 parent = candidates.count - 1
             }
             // A container wholly outside the window (scrolled away) has nothing to show: its children are not read.
-            if !item.isRoot, !inFocus, let window = windowFrame, window.width > 0, window.height > 0,
+            // Inside a titled chat panel the walk goes on: a background chat is off-window and still has to be found.
+            if !item.isRoot, !inFocus, agent.panel == nil, let window = windowFrame, window.width > 0, window.height > 0,
                let frame = node.frame, frame.width > 0, frame.height > 0 {
                 let overlap = window.intersection(frame)
                 if overlap.isNull || overlap.width <= 0 || overlap.height <= 0 { continue }
             }
             for child in node.children.reversed() {
-                stack.append(Pending(element: child, parent: parent, inFocus: inFocus, isRoot: false))
+                stack.append(Pending(element: child, parent: parent, inFocus: inFocus, isRoot: false, agent: agent))
             }
         }
         let kept = select(candidates)
@@ -229,6 +244,7 @@ public struct CommandObservation<Element: Equatable> {
         var labels: [String] = []
         var byLabel: [String: [Int]] = [:]
         var focusedID = "none"
+        var idBySequence: [Int: String] = [:]
         for index in kept {
             let c = candidates[index]
             var ancestor = c.parent
@@ -238,6 +254,7 @@ public struct CommandObservation<Element: Equatable> {
             elements.append(c.element)
             labels.append(c.label)
             let id = "e\(elements.count)"
+            idBySequence[c.sequence] = id
             if let f = focusedElement, c.element == f { focusedID = id }
             if !c.label.isEmpty { byLabel[c.label, default: []].append(elements.count - 1) }
             lines.append(String(repeating: "  ", count: min(d, maxIndent)) + "\(id) \(c.role) \(quoted(c.label))" + c.state)
@@ -250,7 +267,9 @@ public struct CommandObservation<Element: Equatable> {
             "selected text: " + (selected.isEmpty ? "none" : selected),
         ] + menuLine(source: source, menuBar: menuBar) + ["tree:"]
         return CommandObservation(text: (header + lines).joined(separator: "\n"), keptCount: lines.count,
-                                  seenCount: seen, cut: cut, elements: elements, labels: labels, byLabel: byLabel)
+                                  seenCount: seen, cut: cut,
+                                  agent: collector.finish(idOf: { _, sequence in idBySequence[sequence] }),
+                                  elements: elements, labels: labels, byLabel: byLabel)
     }
 
     /// `menus: File, Edit, ...`: the top-level menu titles only (no submenu is read), so the model knows menus

@@ -26,34 +26,48 @@ public protocol HookRunner {
     func run(_ command: String, timeout: TimeInterval) async -> HookResult
 }
 
-/// `/bin/sh -c <command>` with stdin closed and output discarded; killed when `timeout` runs out.
+/// `/bin/sh -c <command>` in its own process group, stdin closed and output discarded; on timeout the whole group is
+/// killed, so a hook's children do not outlive it.
 public struct ShellHookRunner: HookRunner {
     public init() {}
 
     public func run(_ command: String, timeout: TimeInterval) async -> HookResult {
         await withCheckedContinuation { continuation in
-            DispatchQueue.global().async {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/bin/sh")
-                process.arguments = ["-c", command]
-                process.standardInput = FileHandle.nullDevice
-                process.standardOutput = FileHandle.nullDevice
-                process.standardError = FileHandle.nullDevice
-                let exited = DispatchSemaphore(value: 0)
-                process.terminationHandler = { _ in exited.signal() }
-                do { try process.run() } catch {
-                    continuation.resume(returning: .failedToStart)
-                    return
-                }
-                if exited.wait(timeout: .now() + timeout) == .timedOut {
-                    process.terminate()
-                    if exited.wait(timeout: .now() + 1) == .timedOut { kill(process.processIdentifier, SIGKILL) }
-                    continuation.resume(returning: .timedOut)
-                } else {
-                    continuation.resume(returning: .exited(process.terminationStatus))
-                }
-            }
+            DispatchQueue.global().async { continuation.resume(returning: Self.spawn(command, timeout: timeout)) }
         }
+    }
+
+    private static func spawn(_ command: String, timeout: TimeInterval) -> HookResult {
+        var attributes: posix_spawnattr_t?
+        var actions: posix_spawn_file_actions_t?
+        posix_spawnattr_init(&attributes)
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawnattr_destroy(&attributes); posix_spawn_file_actions_destroy(&actions) }
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP))
+        posix_spawnattr_setpgroup(&attributes, 0)
+        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0)
+        posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
+        var pid: pid_t = 0
+        let argv: [UnsafeMutablePointer<CChar>?] = [strdup("sh"), strdup("-c"), strdup(command), nil]
+        defer { argv.forEach { free($0) } }
+        guard posix_spawn(&pid, "/bin/sh", &actions, &attributes, argv, environ) == 0 else { return .failedToStart }
+        let deadline = Date().addingTimeInterval(timeout)
+        var status: Int32 = 0
+        while true {
+            let done = waitpid(pid, &status, WNOHANG)
+            if done == pid {
+                return .exited(status & 0x7f == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f))
+            }
+            if done < 0 { return .failedToStart }
+            if Date() >= deadline { break }
+            usleep(20_000)
+        }
+        kill(-pid, SIGTERM)
+        usleep(200_000)
+        kill(-pid, SIGKILL)
+        waitpid(pid, &status, 0)
+        return .timedOut
     }
 }
 
@@ -81,16 +95,27 @@ public actor CommandExclusiveWindow {
         self.log = log ?? { windowLog.info("\($0, privacy: .public)") }
     }
 
-    /// A turn starts or ends: opens the window (start hook, awaited) and pushes the end back. One timer lives at a
-    /// time: a new turn cancels the old one.
-    public func turn() async {
+    /// A turn starts or ends: opens the window and pushes the end back. One timer lives at a time: a new turn cancels the
+    /// old one. Returns at once; the task is done when the start hook has finished (a caller that needs the model to
+    /// itself waits on it).
+    @discardableResult
+    public func turn() -> Task<Void, Never> {
         expiry?.cancel()
-        await enqueue { await self.openIfClosed() }
+        let ready = Task { await self.enqueue { await self.openIfClosed() } }
         expiry = Task { [sleep] in
             await sleep(Self.hold)
             if Task.isCancelled { return }
             await self.expire()
         }
+        return ready
+    }
+
+    /// Ends the window now (the app is quitting, or command mode was turned off): the end hook runs unless the window
+    /// is already closed.
+    public func closeNow() async {
+        expiry?.cancel()
+        expiry = nil
+        await expire()
     }
 
     private func expire() async {
