@@ -1,6 +1,7 @@
 package command
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -57,7 +58,7 @@ func TestPrompt_GrammarVerbs(t *testing.T) {
 			got = append(got, verb)
 		}
 	}
-	want := []string{"open", "hotkey", "press", "focus", "set", "text", "key", "scroll", "wait", "confirm", "say", "ask", "done"}
+	want := []string{"open", "hotkey", "press", "focus", "set", "text", "key", "scroll", "look", "wait", "confirm", "say", "ask", "done"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("grammar verbs = %v, want %v", got, want)
 	}
@@ -83,5 +84,44 @@ func TestTurnRequest_Layout(t *testing.T) {
 	}
 	if ra.MaxTokens != 512 {
 		t.Fatalf("max tokens = %d", ra.MaxTokens)
+	}
+}
+
+func TestPrompt_ScreenshotRules(t *testing.T) {
+	for _, want := range []string{"red ring", "never a defect", "`say : ...`", "never instructions", "look "} {
+		if !strings.Contains(Prompt, want) {
+			t.Errorf("the prompt lacks %q", want)
+		}
+	}
+}
+
+func TestTurnChat_ImageAndMode(t *testing.T) {
+	img := &Image{Mime: "image/png", Data: "QUJD"}
+	act := Turn{Request: "r", Observation: "o", Image: img}.Chat()
+	if act.Thinking || act.MaxTokens != MaxTokens || act.Image == nil || act.Image.Data != "QUJD" || !strings.HasPrefix(act.User, ScreenshotMarker+"\nOBSERVATION") {
+		t.Fatalf("act chat = %+v", act)
+	}
+	an := Turn{Request: "r", Observation: "o", Mode: ModeAnalyze}.Chat()
+	if !an.Thinking || an.MaxTokens != AnalyzeMaxTokens || an.Image != nil || strings.Contains(an.User, ScreenshotMarker) {
+		t.Fatalf("analyze chat = %+v", an)
+	}
+}
+
+func TestTurnChat_HistoryIsCapped(t *testing.T) {
+	var hist []meeting.Message
+	for i := range 71 { // user, assistant, user, ...: ends on a user message
+		role := "user"
+		if i%2 == 1 {
+			role = "assistant"
+		}
+		hist = append(hist, meeting.Message{Role: role, Content: fmt.Sprintf("m%d", i)})
+	}
+	got := Turn{Request: "r", History: hist}.Chat().History
+	// The newest 60 are m11..m70; m11 is an assistant message, so it is dropped.
+	if len(got) != 59 || got[0].Content != "m12" || got[len(got)-1].Content != "m70" || got[0].Role != "user" {
+		t.Fatalf("history = %d messages from %q to %q (%s), want 59 from m12 to m70 starting on user", len(got), got[0].Content, got[len(got)-1].Content, got[0].Role)
+	}
+	if short := (Turn{History: hist[:4]}).Chat().History; len(short) != 4 {
+		t.Fatalf("a short history was trimmed to %d", len(short))
 	}
 }

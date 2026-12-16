@@ -1,10 +1,13 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -27,6 +30,10 @@ const (
 	commandTurnMax = 2 * time.Minute
 	// commandBusyBudget is the longest a turn waits for a busy model before it gives up with model_busy.
 	commandBusyBudget = 8 * time.Second
+	// commandAnalyzeMax bounds an analyze turn: the model reasons about the screenshot before it answers.
+	commandAnalyzeMax = 5 * time.Minute
+	// commandBodyMax bounds the request body: a MaxImageBytes image in base64 plus the text around it.
+	commandBodyMax = command.MaxImageBytes/3*4 + 1<<20
 )
 
 // commandBusyWaits are the pauses before each retry of a busy model (HTTP 429 or 503). The production local server
@@ -34,6 +41,9 @@ const (
 var commandBusyWaits = []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second}
 
 var errCommandSuperseded = errors.New("command turn superseded by a newer turn")
+
+// errHintPreempted ends a live-hint call that a command turn displaced.
+var errHintPreempted = errors.New("live hint displaced by a command turn")
 
 // commandState is the daemon's command-mode state; its zero value is ready.
 type commandState struct {
@@ -43,6 +53,8 @@ type commandState struct {
 	mu     sync.Mutex
 	gen    uint64
 	cancel context.CancelCauseFunc
+	// hints are the in-flight live-hint calls; a starting turn cancels them so it takes the decode slot at once.
+	hints map[*context.CancelCauseFunc]struct{}
 
 	// busyWaits and busyBudget are test seams; nil and 0 mean the defaults above.
 	busyWaits  []time.Duration
@@ -59,7 +71,12 @@ func (c *commandState) begin(parent context.Context) (ctx context.Context, end f
 	c.gen++
 	mine, prev := c.gen, c.cancel
 	c.cancel = cancel
+	preempt := c.hints
+	c.hints = nil
 	c.mu.Unlock()
+	for stop := range preempt {
+		(*stop)(errHintPreempted)
+	}
 	if prev != nil {
 		prev(errCommandSuperseded)
 	}
@@ -71,6 +88,22 @@ func (c *commandState) begin(parent context.Context) (ctx context.Context, end f
 		c.mu.Unlock()
 		cancel(context.Canceled)
 		c.turns.Add(-1)
+	}
+}
+
+// trackHint registers a live-hint call's cancel so a command turn can displace it, and returns the release. A turn
+// already running holds new hint calls (reason "command") before they get here.
+func (c *commandState) trackHint(cancel context.CancelCauseFunc) (release func()) {
+	c.mu.Lock()
+	if c.hints == nil {
+		c.hints = make(map[*context.CancelCauseFunc]struct{})
+	}
+	c.hints[&cancel] = struct{}{}
+	c.mu.Unlock()
+	return func() {
+		c.mu.Lock()
+		delete(c.hints, &cancel)
+		c.mu.Unlock()
 	}
 }
 
@@ -123,8 +156,15 @@ func (d *Daemon) handleCommandTurn(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "command_mode_off"})
 		return
 	}
+	// The body is decoded as a stream, so a screenshot lives once, as the decoded string field.
+	body := &commandBody{r: http.MaxBytesReader(nil, r.Body, commandBodyMax)}
 	var turn command.Turn
-	if err := decodeStrict(r, &turn); err != nil {
+	if err := decodeStrictFrom(body, &turn); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(body.err, &tooBig) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "body_too_large"})
+			return
+		}
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -138,9 +178,30 @@ func (d *Daemon) handleCommandTurn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	imageBytes, status, msg := checkCommandImage(turn.Image)
+	switch {
+	case status == http.StatusRequestEntityTooLarge:
+		writeJSON(w, status, map[string]string{"error": msg})
+		return
+	case status != 0:
+		writeErr(w, status, msg)
+		return
+	}
+	switch turn.Mode {
+	case "":
+		turn.Mode = command.ModeAct
+	case command.ModeAct, command.ModeAnalyze:
+	default:
+		writeErr(w, http.StatusBadRequest, `mode must be "act" or "analyze"`)
+		return
+	}
 	ctx, end := d.cmd.begin(r.Context())
 	defer end()
-	ctx, cancel := context.WithTimeout(ctx, commandTurnMax)
+	limit := commandTurnMax
+	if turn.Mode == command.ModeAnalyze {
+		limit = commandAnalyzeMax
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -152,7 +213,66 @@ func (d *Daemon) handleCommandTurn(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	lines, err := d.runCommandTurn(ctx, turn.Chat(), out)
 	outcome := d.finishCommandTurn(ctx, out, lines, err)
-	d.log.Info("command turn", slog.Int("lines", lines), slog.Duration("took", time.Since(start)), slog.String("outcome", outcome))
+	d.log.Info("command turn", slog.Int("lines", lines), slog.Duration("took", time.Since(start)), slog.String("outcome", outcome),
+		slog.String("mode", turn.Mode), slog.Int("image_bytes", imageBytes))
+}
+
+// commandBody remembers the read error of the request body, which the JSON decoder folds into its own message.
+type commandBody struct {
+	r   io.Reader
+	err error
+}
+
+func (b *commandBody) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err != nil && err != io.EOF {
+		b.err = err
+	}
+	return n, err
+}
+
+// checkCommandImage validates the turn's optional image and returns its decoded size. A non-zero status is the
+// refusal: 413 "image_too_large" over the cap, 400 with a message for a type or encoding that is not allowed. The
+// size comes from the encoded length and the encoding is checked by streaming it through a decoder into nothing, so
+// the image is never decoded into a buffer; only its first bytes are decoded, for the magic check.
+func checkCommandImage(img *command.Image) (size, status int, msg string) {
+	if img == nil {
+		return 0, 0, ""
+	}
+	var magic []byte
+	switch img.Mime {
+	case "image/jpeg":
+		magic = []byte{0xff, 0xd8, 0xff}
+	case "image/png":
+		magic = []byte("\x89PNG\r\n\x1a\n")
+	default:
+		return 0, http.StatusBadRequest, `image.mime must be "image/jpeg" or "image/png"`
+	}
+	data := img.Data
+	if len(data) == 0 || len(data)%4 != 0 {
+		return 0, http.StatusBadRequest, "image.data must be standard base64"
+	}
+	size = len(data) / 4 * 3
+	if strings.HasSuffix(data, "==") {
+		size -= 2
+	} else if strings.HasSuffix(data, "=") {
+		size--
+	}
+	if size > command.MaxImageBytes {
+		return 0, http.StatusRequestEntityTooLarge, "image_too_large"
+	}
+	head := make([]byte, 12)
+	n, err := base64.StdEncoding.Decode(head, []byte(data[:min(len(data), 16)]))
+	if err != nil && len(data) > 16 {
+		return 0, http.StatusBadRequest, "image.data must be standard base64"
+	}
+	if !bytes.HasPrefix(head[:n], magic) {
+		return 0, http.StatusBadRequest, "image.data does not match image.mime"
+	}
+	if _, err := io.Copy(io.Discard, base64.NewDecoder(base64.StdEncoding, strings.NewReader(data))); err != nil {
+		return 0, http.StatusBadRequest, "image.data must be standard base64"
+	}
+	return size, 0, ""
 }
 
 // runCommandTurn streams the model's reply as lines and returns how many it sent. A busy model is retried only

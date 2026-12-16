@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -89,11 +90,39 @@ type chatBody struct {
 	CachePrompt    bool           `json:"cache_prompt"`
 	ResponseFormat map[string]any `json:"response_format,omitempty"`
 	TemplateArgs   map[string]any `json:"chat_template_kwargs"`
+	Stream         bool           `json:"stream,omitempty"`
 }
 
+// chatMessage is one request message. Content is a string, or the content parts of a message that carries an image.
 type chatMessage struct {
 	Role    string `json:"role"`
+	Content any    `json:"content"`
+}
+
+// chatReply is the message of a non-streamed answer: its content is always text.
+type chatReply struct {
 	Content string `json:"content"`
+}
+
+type contentPart struct {
+	Type     string         `json:"type"`
+	Text     string         `json:"text,omitempty"`
+	ImageURL *contentImgURL `json:"image_url,omitempty"`
+}
+
+type contentImgURL struct {
+	URL string `json:"url"`
+}
+
+// userContent is the content of the final user message: plain text, or a text part and an image part.
+func userContent(text string, img *Image) any {
+	if img == nil {
+		return text
+	}
+	return []contentPart{
+		{Type: "text", Text: text},
+		{Type: "image_url", ImageURL: &contentImgURL{URL: "data:" + img.Mime + ";base64," + img.Data}},
+	}
 }
 
 const jsonSchemaFormat = "json_schema"
@@ -109,10 +138,16 @@ func newChatBody(r Request, model string) chatBody {
 		MaxTokens:    r.MaxTokens,
 		TemplateArgs: ThinkingOffTemplateArgs(),
 	}
-	for _, m := range r.History {
-		body.Messages = append(body.Messages, chatMessage(m))
+	if r.Temperature != nil {
+		body.Temperature = *r.Temperature
 	}
-	body.Messages = append(body.Messages, chatMessage{"user", r.User})
+	if r.Thinking {
+		body.TemplateArgs = map[string]any{"enable_thinking": true}
+	}
+	for _, m := range r.History {
+		body.Messages = append(body.Messages, chatMessage{m.Role, m.Content})
+	}
+	body.Messages = append(body.Messages, chatMessage{"user", userContent(r.User, r.Image)})
 	if r.Then != "" { // a continued exchange: the earlier messages stay byte-identical, so the prefix cache hits
 		body.Messages = append(body.Messages, chatMessage{"assistant", r.Assistant}, chatMessage{"user", r.Then})
 	}
@@ -142,31 +177,62 @@ func ThinkingOffFields(extra map[string]any) map[string]any {
 }
 
 // Body is the wire JSON of one completion request exactly as Complete sends it, extra fields included.
-func (h HTTPChat) Body(r Request) ([]byte, error) {
-	return marshalChatBody(newChatBody(r, h.Model), h.Extra)
+func (h HTTPChat) Body(r Request) ([]byte, error) { return h.body(r, false) }
+
+// body is Body with stream:true when asked. The stream field is part of the body, so an engine extra cannot switch it back off.
+func (h HTTPChat) body(r Request, stream bool) ([]byte, error) {
+	extra := h.Extra
+	if r.Thinking {
+		extra = nil // the engine's extras switch reasoning off
+	}
+	b := newChatBody(r, h.Model)
+	b.Stream = stream
+	return marshalChatBody(b, extra)
 }
 
-// marshalChatBody is the wire JSON of body plus the engine's extra top-level fields (a field of body wins).
+// has reports whether the body already carries the top-level field k: an engine extra never replaces one.
+func (b chatBody) has(k string) bool {
+	switch k {
+	case "messages", "temperature", "top_p", "max_tokens", "cache_prompt", "chat_template_kwargs":
+		return true
+	case "model":
+		return b.Model != ""
+	case "response_format":
+		return b.ResponseFormat != nil
+	case "stream":
+		return b.Stream
+	}
+	return false
+}
+
+// marshalChatBody is the wire JSON of body plus the engine's extra top-level fields (a field of body wins). The body is
+// marshalled once and the extras are spliced in before its closing brace: a request carries the whole transcript, and a
+// screenshot, so it is never decoded and encoded again.
 func marshalChatBody(body chatBody, extra map[string]any) ([]byte, error) {
 	raw, err := json.Marshal(body)
 	if err != nil || len(extra) == 0 {
 		return raw, err
 	}
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, err
-	}
-	for k, v := range extra {
-		if _, taken := m[k]; taken {
-			continue
+	keys := make([]string, 0, len(extra))
+	for k := range extra {
+		if !body.has(k) {
+			keys = append(keys, k)
 		}
-		enc, err := json.Marshal(v)
+	}
+	sort.Strings(keys)
+	raw = raw[:len(raw)-1] // the closing brace; the body always has fields before it
+	for _, k := range keys {
+		name, err := json.Marshal(k)
 		if err != nil {
 			return nil, err
 		}
-		m[k] = enc
+		enc, err := json.Marshal(extra[k])
+		if err != nil {
+			return nil, err
+		}
+		raw = append(append(append(append(raw, ','), name...), ':'), enc...)
 	}
-	return json.Marshal(m)
+	return append(raw, '}'), nil
 }
 
 func (h HTTPChat) send(ctx context.Context, r Request, raw []byte) (*http.Response, error) {
@@ -233,8 +299,8 @@ func (h HTTPChat) Complete(ctx context.Context, r Request) (string, error) {
 	}
 	var out struct {
 		Choices []struct {
-			Message      chatMessage `json:"message"`
-			FinishReason string      `json:"finish_reason"`
+			Message      chatReply `json:"message"`
+			FinishReason string    `json:"finish_reason"`
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(data, &out); err != nil || len(out.Choices) == 0 {
@@ -249,17 +315,6 @@ func (h HTTPChat) Complete(ctx context.Context, r Request) (string, error) {
 		return out.Choices[0].Message.Content, ErrTruncated
 	}
 	return out.Choices[0].Message.Content, nil
-}
-
-// withStream is Body plus the one field streaming adds. It is the last merge, so an engine extra cannot switch the
-// stream back off.
-func withStream(raw []byte) ([]byte, error) {
-	var body map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &body); err != nil {
-		return nil, err
-	}
-	body["stream"] = json.RawMessage("true")
-	return json.Marshal(body)
 }
 
 // Bounds of one streamed answer, all in bytes. A server or model that outgrows one ends the call with a typed error
@@ -400,11 +455,7 @@ func readChatStream(ctx context.Context, body io.Reader, onDelta func(string)) e
 // Stream sends the same chat completion as Complete with stream:true and forwards only content deltas. Reasoning
 // deltas are part of the server's JSON objects but are never passed to onDelta.
 func (h HTTPChat) Stream(ctx context.Context, r Request, onDelta func(string)) error {
-	raw, err := h.Body(r)
-	if err != nil {
-		return err
-	}
-	raw, err = withStream(raw)
+	raw, err := h.body(r, true)
 	if err != nil {
 		return err
 	}
