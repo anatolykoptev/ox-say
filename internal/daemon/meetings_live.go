@@ -65,10 +65,16 @@ func (d *Daemon) liveEnabled() bool {
 func (d *Daemon) liveDefault() bool { return d.Cfg.UnifiedMemory() }
 
 // liveHold is the worker's Hold: why a caption may not be decoded right now, "" when it may.
-func (d *Daemon) liveHold() string {
+func (d *Daemon) liveHold() string { return d.hintHold(false) }
+
+// hintHold is liveHold for a hint-provider caller. A command turn is spoken with the dictation pipeline and is sent
+// right after the key release, so the politeness checks (the quiet window after the last interactive end and an
+// open STT session) would delay every voice command by seconds; they exist so captions do not delay a dictation,
+// which a command turn never does. A dictation request still being processed holds it: they share the local model.
+func (d *Daemon) hintHold(command bool) string {
 	if d.inflight.Load() > 0 ||
-		time.Since(time.Unix(0, d.lastInteractiveEnd.Load())) < interactiveQuiet ||
-		d.sttSessions() > 0 {
+		(!command && (time.Since(time.Unix(0, d.lastInteractiveEnd.Load())) < interactiveQuiet ||
+			d.sttSessions() > 0)) {
 		return "dictation"
 	}
 	if lvl := memoryPressureLevel(); lvl >= livePressureHold {

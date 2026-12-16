@@ -427,3 +427,32 @@ func TestCommandModeSetting_TurningOnIsOwnerOnly(t *testing.T) {
 		t.Fatalf("turning it off needs no token: %d", rec.Code)
 	}
 }
+
+// A voice command is spoken with the dictation pipeline, so its turn arrives right after the dictation ended (and
+// the STT session may still be listed): the post-dictation quiet window and the open-session check are politeness
+// for live hints and must not hold it. A dictation request still being processed holds both (shared local model).
+func TestCommandTurn_NotHeldByDictationQuietWindowOrOpenSession(t *testing.T) {
+	rig := newCmdRig(t, true, func(_ int, w http.ResponseWriter, _ *http.Request) { cmdDeltas(w, "open Notes\n") })
+	rig.d.beginInteractive()()                    // a dictation just ended: inside interactiveQuiet
+	rig.d.noteSTTSession(strings.Repeat("a", 32)) // and its STT session is still listed
+	live := localHintProvider{d: rig.d}.hold()
+	var held meeting.ErrHintHeld
+	if !errors.As(live, &held) || held.Reason != "dictation" {
+		t.Fatalf("live hint hold = %v, want held dictation", live)
+	}
+	if err := (localHintProvider{d: rig.d, command: true}).hold(); err != nil {
+		t.Fatalf("command hold = %v, want none", err)
+	}
+	got := readEvents(t, rig.post(t, context.Background(), cmdBody))
+	wantEvents(t, got, cmdEvent{"line", "open Notes"}, cmdEvent{"done", `{"lines":1}`})
+}
+
+func TestCommandTurn_HeldByDictationInFlight(t *testing.T) {
+	rig := newCmdRig(t, true, func(_ int, w http.ResponseWriter, _ *http.Request) { cmdDeltas(w, "open Notes\n") })
+	rig.d.inflight.Store(1)
+	err := localHintProvider{d: rig.d, command: true}.hold()
+	var held meeting.ErrHintHeld
+	if !errors.As(err, &held) || held.Reason != "dictation" {
+		t.Fatalf("command hold with a dictation in flight = %v, want held dictation", err)
+	}
+}
