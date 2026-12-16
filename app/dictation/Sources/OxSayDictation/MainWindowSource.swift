@@ -1049,9 +1049,9 @@ final class MainWindowSource {
                                        sound: DictationSettings.sound(host.defaults), pillShown: DictationSettings.showPill(host.defaults), recent: []),
             voices: VoicesValues(voices: [], russianVoice: nil, englishVoice: nil),
             about: AboutValues(version: AboutPanel.appVersion, engineRunning: false, startAtLogin: false),
-            hintsOn: host.liveHints.isOn,
             command: CommandSettingsValues(enabled: CommandSettings.enabledCopy(host.defaults), verified: false,
                                            startHook: CommandModeSettings.startHook(host.defaults),
-                                           endHook: CommandModeSettings.endHook(host.defaults)))
+                                           endHook: CommandModeSettings.endHook(host.defaults)),
+            hintsOn: host.liveHints.isOn)
     }
 }

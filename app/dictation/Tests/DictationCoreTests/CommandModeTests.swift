@@ -29,6 +29,11 @@ private final class FakeBackend: CommandSessionBackend {
         emit.yield(.stopped(reason))
         finish()
     }
+    var correctWorks = true
+    func correct(_ text: String) async -> Bool {
+        note("correct:\(text)")
+        return correctWorks
+    }
     func finish() { lock.lock(); let c = release; release = nil; lock.unlock(); c?.resume() }
 }
 
@@ -97,7 +102,7 @@ final class CommandModeControllerTests: XCTestCase {
         await rig.until("run") { rig.backend.calls == ["run:open Calculator"] }
         await rig.send(.running(0))
         rig.close()
-        await rig.until("stop") { rig.backend.calls.contains("stop:userTookControl") }
+        await rig.until("stop") { rig.backend.calls.contains("stop:userStopped") }
     }
 
     // MARK: the entry field
@@ -136,8 +141,9 @@ final class CommandModeControllerTests: XCTestCase {
         XCTAssertEqual(rig.controller?.entryOpen, true, "the field stays for a real task")
     }
 
-    /// The press during a run opens the field for a correction; it does not stop the run.
-    func testThePressDuringARunOpensTheFieldForACorrection() async {
+    /// The press during a run opens the field; the typed line goes to the session as a correction, and no second run
+    /// starts. Mutation: driver.submit, stop and start a new run instead of `correct` -> RED.
+    func testThePressDuringARunOpensTheFieldForACorrectionTheSessionTakes() async {
         let rig = Rig()
         rig.open()
         rig.press?()
@@ -149,8 +155,23 @@ final class CommandModeControllerTests: XCTestCase {
         XCTAssertEqual(rig.controller?.content?.title, "command.entry.correction")
         XCTAssertEqual(rig.backend.calls, ["run:open Calculator"], "the press alone stops nothing")
         rig.controller?.submit("and add 2 and 3")
-        await rig.until("restart") { rig.backend.calls.count == 3 }
-        XCTAssertEqual(rig.backend.calls, ["run:open Calculator", "stop:userTookControl", "run:open Calculator\nand add 2 and 3"])
+        await rig.until("correction") { rig.backend.calls.count == 2 }
+        XCTAssertEqual(rig.backend.calls, ["run:open Calculator", "correct:and add 2 and 3"])
+        rig.backend.finish()
+    }
+
+    /// The run ended between the press and Enter: the line is a task. Mutation: driver.submit, drop the `!correct` fallback -> RED.
+    func testACorrectionTheSessionRefusesStartsARun() async {
+        let rig = Rig()
+        rig.open()
+        rig.press?()
+        rig.controller?.submit("first")
+        await rig.until("run") { rig.backend.calls == ["run:first"] }
+        rig.backend.correctWorks = false
+        rig.press?()
+        rig.controller?.submit("second")
+        await rig.until("fallback") { rig.backend.calls.count == 3 }
+        XCTAssertEqual(rig.backend.calls, ["run:first", "correct:second", "run:second"])
         rig.backend.finish()
     }
 
@@ -192,9 +213,9 @@ final class CommandModeControllerTests: XCTestCase {
         await rig.send(.thinking)
         XCTAssertEqual(rig.controller?.content?.showsStop, true)
         rig.controller?.stop()
-        await rig.until("stopped") { rig.controller?.content?.title == "command.state.stopped_took_control" }
+        await rig.until("stopped") { rig.controller?.content?.title == "command.state.stopped" }
         try? await Task.sleep(nanoseconds: 100_000_000)
-        XCTAssertEqual(rig.backend.calls, ["run:task", "stop:userTookControl"], "no new run follows a stop")
+        XCTAssertEqual(rig.backend.calls, ["run:task", "stop:userStopped"], "the button's own reason; no new run follows")
     }
 
     // MARK: what the pill shows
@@ -237,6 +258,7 @@ final class CommandModeControllerTests: XCTestCase {
         XCTAssertEqual(title(.done("x")), "command.state.done")
         XCTAssertEqual(title(.stopped(.userTookControl)), "command.state.stopped_took_control")
         XCTAssertEqual(title(.stopped(.focusLost)), "command.state.stopped_focus")
+        XCTAssertEqual(title(.stopped(.userStopped)), "command.state.stopped", "plain Stopped for the person's own stop")
         XCTAssertEqual(title(.disabled), "command.state.stopped_off")
         XCTAssertEqual(title(.limit), "command.state.stopped")
     }
@@ -245,6 +267,8 @@ final class CommandModeControllerTests: XCTestCase {
         XCTAssertEqual(title(.failed("model_busy")), "command.state.held_busy")
         XCTAssertEqual(title(.failed("notes")), "command.state.held_busy")
         XCTAssertEqual(title(.failed("dictation")), "command.state.held_dictation")
+        XCTAssertEqual(title(.failed("accessibility_off")), "command.state.needs_accessibility")
+        XCTAssertEqual(title(.failed("unreachable")), "command.state.unreachable")
         XCTAssertEqual(title(.failed("truncated")), "command.state.stopped")
         XCTAssertEqual(title(.modelUnavailable(words(.commandModelLowMemory))), "command.state.held_memory")
         XCTAssertEqual(title(.modelUnavailable(words(.commandModelNotInstalled))), "command.state.held_not_installed")
@@ -257,6 +281,22 @@ final class CommandModeControllerTests: XCTestCase {
         }
         XCTAssertEqual([stop(.thinking), stop(.running(0)), stop(.busy)], [true, true, true])
         XCTAssertEqual([stop(.done(nil)), stop(.stopped(.focusLost)), stop(.failed("memory"))], [false, false, false])
+    }
+
+    /// The pill holds the key only while a field is up; any other content, and the takedown, give it back so the run's keys
+    /// reach the target app. Mutation: keyAction, `.giveUpKey` -> `.none` -> RED.
+    func testThePillGivesTheKeyBackWhenItStopsBeingAField() {
+        func content(_ state: SessionState, entry: Bool = false) -> CommandPillContent? {
+            CommandPillContent.of(state: state, say: nil, entryOpen: entry, dismissed: false, text: words)
+        }
+        typealias C = CommandPillContent
+        XCTAssertEqual(C.keyAction(for: content(.idle, entry: true), panelIsKey: false), .takeKey)
+        XCTAssertEqual(C.keyAction(for: content(.asking("Which?")), panelIsKey: true), .takeKey)
+        XCTAssertEqual(C.keyAction(for: content(.running(0)), panelIsKey: true), .giveUpKey, "the field closed, the run goes on")
+        XCTAssertEqual(C.keyAction(for: content(.confirming("Send?")), panelIsKey: true), .giveUpKey)
+        XCTAssertEqual(C.keyAction(for: nil, panelIsKey: true), .giveUpKey, "taken down before the first command")
+        XCTAssertEqual(C.keyAction(for: content(.running(0)), panelIsKey: false), .none)
+        XCTAssertEqual(C.keyAction(for: nil, panelIsKey: false), .none)
     }
 
     func testAQuestionWinsOverTheEntryAndAnEmptySayIsNotShown() {
