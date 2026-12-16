@@ -35,7 +35,11 @@ final class CommandTargetHighlight {
         let panel = self.panel ?? TargetOutlinePanel()
         self.panel = panel
         panel.setFrame(frame, display: false)
-        panel.alphaValue = 1
+        // A fade that is still running is overridden, not raced: a show right after one must not end invisible.
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            panel.animator().alphaValue = 1
+        }
         PlateWindowSpec.apply(to: panel)
         panel.orderFrontRegardless()
         DispatchQueue.main.asyncAfter(deadline: .now() + TargetOutline.visibleSeconds) { [weak self] in

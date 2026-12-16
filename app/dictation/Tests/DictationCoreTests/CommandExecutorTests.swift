@@ -141,6 +141,17 @@ final class CommandExecutorTests: XCTestCase {
         XCTAssertEqual(none.calls, ["type hi", "post 36/0", "menu File>Open"])
     }
 
+    /// The outline follows the focus as it is after the confirm, not as it was before the question.
+    /// Mutation: highlightFocused, use a snapshot read before the gate -> RED.
+    func testFramelessVerbsOutlineTheFocusReadAfterTheConfirm() async {
+        let w = World()
+        w.focus = FocusSnapshot(elementFrame: CGRect(x: 1, y: 1, width: 5, height: 5))
+        w.answer = true
+        w.onConfirm = { w.focus = FocusSnapshot(elementFrame: CGRect(x: 9, y: 9, width: 5, height: 5)) }
+        _ = await w.executor().run(lines: ["confirm \"sure?\" ; key enter"])
+        XCTAssertEqual(w.calls, ["confirm", "highlight 9,9,5,5", "post 36/0"])
+    }
+
     /// A stopped run outlines nothing.
     func testAStoppedRunOutlinesNothing() async {
         let w = World()

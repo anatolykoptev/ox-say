@@ -260,7 +260,7 @@ public final class CommandExecutor {
             let apple: ConfirmReason? = ax.menuStartsAtAppleMenu(path) ? .riskyLabel : nil
             if let refusal = await gate(command, label: path.last, modelQuestion: modelQuestion, focus: focus, also: apple) { return refusal }
             if let lost = await focusLost() { return lost }
-            highlightFocused(focus)
+            highlightFocused()
             switch ax.pressMenu(path: path) {
             case .pressed: return .ok
             case .noMenuBar: return .error("menu \"\(shown)\": the frontmost app has no menu bar to read")
@@ -276,7 +276,7 @@ public final class CommandExecutor {
             case .success(let combo):
                 if let refusal = await gate(.key(combo), label: nil, modelQuestion: modelQuestion, focus: focus) { return refusal }
                 if let lost = await focusLost() { return lost }
-                highlightFocused(focus)
+                highlightFocused()
                 keys.post(combo)
                 return .ok
             }
@@ -300,7 +300,7 @@ public final class CommandExecutor {
             let command_ = String(((lastTyped ?? "") + text).prefix(Self.typedMemory))
             if let refusal = await gate(command, label: command_, modelQuestion: modelQuestion, focus: focus) { return refusal }
             if let lost = await focusLost() { return lost }
-            highlightFocused(focus)
+            highlightFocused()
             if text.count > Self.pasteThreshold { keys.paste(text) } else { keys.type(text) }
             lastTyped = command_
             return .ok
@@ -308,7 +308,7 @@ public final class CommandExecutor {
             if environment.isSecureInputOn { return .error("key: secure input is on") }
             if let refusal = await gate(command, label: lastTyped, modelQuestion: modelQuestion, focus: focus) { return refusal }
             if let lost = await focusLost() { return lost }
-            highlightFocused(focus)
+            highlightFocused()
             keys.post(combo)
             lastTyped = nil
             return .ok
@@ -419,8 +419,10 @@ public final class CommandExecutor {
     }
 
     /// A verb with no element of its own outlines the focused one, when its frame is known.
-    private func highlightFocused(_ focus: FocusSnapshot) {
-        if let frame = focus.elementFrame { highlight?(frame) }
+    /// Read now, after any confirm: the focus a question was asked about may have moved while the user answered.
+    private func highlightFocused() {
+        guard let highlight, let frame = environment.focus.elementFrame else { return }
+        highlight(frame)
     }
 
     /// Before keys are posted: the run's app must be frontmost. An error outcome when it will not come back.

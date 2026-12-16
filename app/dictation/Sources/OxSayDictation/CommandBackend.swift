@@ -167,10 +167,11 @@ struct CommandAX: AXActions {
 
     /// The live element against what the model saw: still there, still enabled, still labelled the same. Electron and
     /// browsers re-render, and an element id can then point at something else.
-    /// The live frame, read at the moment of the action: the element may have moved since the observation.
+    /// The live frame, read at the moment of the action: the element may have moved since the observation. The read
+    /// keeps the element's own messaging timeout: it is the same AXUIElement the action runs on next, and a lowered
+    /// timeout left behind would fail a slow press that actually landed.
     func frame(of e: ResolvedElement) -> CGRect? {
         guard let element = handle(e) else { return nil }
-        AXUIElementSetMessagingTimeout(element, 0.2)
         return CommandWorld.frame(of: element)
     }
 
