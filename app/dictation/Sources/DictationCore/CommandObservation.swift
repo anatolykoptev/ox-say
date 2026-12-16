@@ -11,9 +11,12 @@ public struct AXNodeRead<Element> {
     /// Screen frame; nil when position or size is missing.
     public var frame: CGRect?
     public var children: [Element]
+    /// AXSubrole (e.g. AXDocumentArticle); nil when absent.
+    public var subrole: String?
 
     public init(role: String?, title: String?, description: String?, value: String?,
-                frame: CGRect?, children: [Element]) {
+                frame: CGRect?, children: [Element], subrole: String? = nil) {
+        self.subrole = subrole
         self.role = role
         self.title = title
         self.description = description

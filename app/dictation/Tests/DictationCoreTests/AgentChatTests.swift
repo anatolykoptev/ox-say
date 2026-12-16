@@ -12,11 +12,12 @@ final class AgentChatTests: XCTestCase {
 
         @discardableResult
         func add(_ role: String, _ title: String? = nil, description: String? = nil, value: String? = nil,
-                 frame: CGRect? = CGRect(x: 10, y: 10, width: 50, height: 20), children: [Int] = []) -> Int {
+                 frame: CGRect? = CGRect(x: 10, y: 10, width: 50, height: 20), children: [Int] = [],
+                 subrole: String? = nil) -> Int {
             let id = next
             next += 1
             nodes[id] = AXNodeRead(role: role, title: title, description: description, value: value,
-                                   frame: frame, children: children)
+                                   frame: frame, children: children, subrole: subrole)
             return id
         }
 
@@ -317,29 +318,60 @@ final class AgentChatTests: XCTestCase {
 
     // MARK: reading the reply back
 
-    /// A chat whose panel holds two message blocks and the input.
-    private func replyChat(_ t: FakeTree, last: [String], typed: String = "draft") -> (root: Int, chat: AgentChat<Int>) {
-        func block(_ texts: [String]) -> Int {
-            t.add("AXGroup", children: texts.map { t.add("AXStaticText", value: $0) })
+    /// The live Claude Code layout: titled group > web area > session region with one article per
+    /// turn ("You" / "Claude", plus a header article), text in nested groups; the input form is a sibling.
+    private func replyChat(_ t: FakeTree, turns: [(String, [String])]) -> AgentChat<Int> {
+        func article(_ who: String, _ texts: [String]) -> Int {
+            let inner = t.add("AXGroup", children: texts.map { t.add("AXStaticText", value: $0) })
+            return t.add("AXGroup", description: who, children: [t.add("AXGroup", children: [inner])],
+                         subrole: "AXDocumentArticle")
         }
-        let input = t.add("AXTextArea", description: "Message input", value: typed)
-        let panel = t.add("AXGroup", description: "ox-say", children: [block(["old reply"]), block(last), input])
-        let root = t.window(children: [panel])
-        return (root, locate(t, root: root)[0])
+        let header = article("Claude Code", ["header text"])
+        let region = t.add("AXGroup", description: "Claude Code session",
+                           children: [header] + turns.map { article($0.0, $0.1) }, subrole: "AXLandmarkRegion")
+        let input = t.add("AXTextArea", description: "Message input", value: "draft")
+        let form = t.add("AXGroup", children: [input], subrole: "AXLandmarkForm")
+        let web = t.add("AXWebArea", children: [t.add("AXGroup", children: [region, form])])
+        let group = t.add("AXGroup", description: "ox-say", children: [web])
+        return locate(t, root: t.window(children: [group]))[0]
     }
 
-    func testReadReplyReturnsTheLastBlockWithoutTheInput() {
+    func testReadReplyTakesAgentTurnsAfterTheLastUserTurn() {
         let t = FakeTree()
-        let (_, chat) = replyChat(t, last: ["line one", "line  two"])
-        let reply = AgentChatLocator.readReply(source: t, chat: chat, now: { 0 })
-        XCTAssertEqual(reply, AgentReply(text: "line one\nline two", truncated: false))
+        let chat = replyChat(t, turns: [("You", ["q1"]), ("Claude", ["old answer"]), ("You", ["q2"]),
+                                        ("Claude", ["part one", "line  two"]), ("Claude", ["part three"])])
+        XCTAssertEqual(AgentChatLocator.readReply(source: t, chat: chat, now: { 0 }),
+                       AgentReply(text: "part one\nline two\npart three", truncated: false, answeredAfterLastUser: true))
+    }
+
+    func testReadReplyIsNilUntilTheAgentAnswersTheLastUserTurn() {
+        let t = FakeTree()
+        let chat = replyChat(t, turns: [("You", ["q1"]), ("Claude", ["old answer"]), ("You", ["q2"])])
+        XCTAssertNil(AgentChatLocator.readReply(source: t, chat: chat, now: { 0 }))
+    }
+
+    func testReadReplyWithNoUserTurnIsFlagged() {
+        let t = FakeTree()
+        let chat = replyChat(t, turns: [("Claude", ["hello"])])
+        XCTAssertEqual(AgentChatLocator.readReply(source: t, chat: chat, now: { 0 }),
+                       AgentReply(text: "hello", truncated: false, answeredAfterLastUser: false))
     }
 
     func testReadReplyIsCapped() {
         let t = FakeTree()
-        let (_, chat) = replyChat(t, last: [String(repeating: "x", count: 50)])
-        let reply = AgentChatLocator.readReply(source: t, chat: chat, maxCharacters: 10, now: { 0 })
-        XCTAssertEqual(reply, AgentReply(text: String(repeating: "x", count: 10), truncated: true))
+        let chat = replyChat(t, turns: [("You", ["q"]), ("Claude", [String(repeating: "x", count: 50)])])
+        XCTAssertEqual(AgentChatLocator.readReply(source: t, chat: chat, maxCharacters: 10, now: { 0 }),
+                       AgentReply(text: String(repeating: "x", count: 10), truncated: true, answeredAfterLastUser: true))
+    }
+
+    func testReadReplyIgnoresArticlesOutsideTheSessionRegion() {
+        let t = FakeTree()
+        let stray = t.add("AXGroup", description: "Claude", children: [t.add("AXStaticText", value: "stray")],
+                          subrole: "AXDocumentArticle")
+        let input = t.add("AXTextArea", description: "Message input")
+        let group = t.add("AXGroup", description: "ox-say", children: [stray, input])
+        let chat = locate(t, root: t.window(children: [group]))[0]
+        XCTAssertNil(AgentChatLocator.readReply(source: t, chat: chat, now: { 0 }))
     }
 
     func testReadReplyIsNilWithoutTextOrPanel() {

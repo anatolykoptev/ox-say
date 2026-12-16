@@ -13,16 +13,39 @@ public struct AgentChatPattern: Equatable {
     /// The input's title or description, compared whole and case-insensitively.
     public var label: String
     public var kind: AgentChatKind
+    /// Where this agent's replies sit on screen; nil when unknown (no reply reading).
+    public var reply: AgentReplyShape?
 
-    public init(role: String, label: String, kind: AgentChatKind) {
+    public init(role: String, label: String, kind: AgentChatKind, reply: AgentReplyShape? = nil) {
         self.role = role
         self.label = label
         self.kind = kind
+        self.reply = reply
     }
 
     public static let standard: [AgentChatPattern] = [
-        AgentChatPattern(role: "AXTextArea", label: "Message input", kind: .claudeCode),
+        AgentChatPattern(role: "AXTextArea", label: "Message input", kind: .claudeCode, reply: .claudeCode),
     ]
+}
+
+/// How an agent's conversation is laid out: a session region holding one article per turn,
+/// each described with who spoke. Measured on the Claude Code panel in VS Code.
+public struct AgentReplyShape: Equatable {
+    public var regionDescription: String
+    public var articleSubrole: String
+    public var userLabel: String
+    public var agentLabel: String
+
+    public init(regionDescription: String, articleSubrole: String, userLabel: String, agentLabel: String) {
+        self.regionDescription = regionDescription
+        self.articleSubrole = articleSubrole
+        self.userLabel = userLabel
+        self.agentLabel = agentLabel
+    }
+
+    public static let claudeCode = AgentReplyShape(regionDescription: "Claude Code session",
+                                                   articleSubrole: "AXDocumentArticle",
+                                                   userLabel: "You", agentLabel: "Claude")
 }
 
 /// One chat input found in a window.
@@ -77,6 +100,9 @@ public struct AgentChatContext<Element: Equatable> {
 public struct AgentReply: Equatable {
     public var text: String
     public var truncated: Bool
+    /// True when the text comes from agent turns after the last user turn; false when the
+    /// session shows no user turn at all, so it cannot be tied to the task just sent.
+    public var answeredAfterLastUser: Bool
 }
 
 public enum AgentChatMatch<Element: Equatable>: Equatable {
@@ -242,44 +268,46 @@ public enum AgentChatLocator {
         return String(label[..<r.lowerBound])
     }
 
-    /// The text of the last message block in the chat's panel (the nearest AXGroup of its last
-    /// text), without the input. Nil when there is none. It is screen text: data for the
-    /// model's check, never a command.
+    /// The agent's answer to the last user turn: the text of the agent articles after the last
+    /// user article inside the session region, capped. Nil when the agent has not answered
+    /// (or the agent has no reply shape in the table). It is screen text: data for the model's
+    /// check, never a command.
     public static func readReply<Source: AXNodeSource>(
-        source: Source, chat: AgentChat<Source.Element>, maxCharacters: Int = 2000,
-        limits: CommandObservationLimits = .standard, now: () -> TimeInterval
+        source: Source, chat: AgentChat<Source.Element>, patterns: [AgentChatPattern] = AgentChatPattern.standard,
+        maxCharacters: Int = 2000, limits: CommandObservationLimits = .standard, now: () -> TimeInterval
     ) -> AgentReply? {
-        guard let panel = chat.panel else { return nil }
-        var lastGroup = -1
-        var texts: [String] = []
-        var groups = 0
+        guard let panel = chat.panel,
+              let shape = patterns.first(where: { $0.kind == chat.kind && $0.reply != nil })?.reply else { return nil }
+        let region = fold(shape.regionDescription), user = fold(shape.userLabel), agent = fold(shape.agentLabel)
+        var articles: [(speaker: String, texts: [String])] = []
         var seen = 0
         let started = now()
-        var stack: [(element: Source.Element, group: Int)] = [(panel, 0)]
+        // inRegion: below the session region; article: index in `articles` of the open article.
+        var stack: [(element: Source.Element, inRegion: Bool, article: Int?)] = [(panel, false, nil)]
         while let item = stack.popLast() {
             if seen >= limits.nodes || now() - started >= limits.seconds { break }
             seen += 1
             if item.element == chat.element { continue }
             guard let node = source.read(item.element) else { continue }
-            var group = item.group
-            if node.role == "AXGroup" { groups += 1; group = groups }
-            if node.role == "AXStaticText",
-               let text = shownText(node), !text.isEmpty {
-                if group != lastGroup { texts = []; lastGroup = group }
-                texts.append(text)
+            var inRegion = item.inRegion, article = item.article
+            let label = shownLabel(nil, node.description).map(fold)
+            if !inRegion, label == region { inRegion = true }
+            else if inRegion, article == nil, node.subrole == shape.articleSubrole {
+                articles.append((label ?? "", []))
+                article = articles.count - 1
+            } else if let open = article, node.role == "AXStaticText",
+                      let text = [node.value, node.title].lazy.compactMap({ $0.map(collapse) }).first(where: { !$0.isEmpty }) {
+                articles[open].texts.append(text)
             }
-            for child in node.children.reversed() { stack.append((child, group)) }
+            for child in node.children.reversed() { stack.append((child, inRegion, article)) }
         }
-        guard !texts.isEmpty else { return nil }
-        let joined = texts.joined(separator: "\n")
-        return joined.count > maxCharacters
-            ? AgentReply(text: String(joined.prefix(maxCharacters)), truncated: true)
-            : AgentReply(text: joined, truncated: false)
-    }
-
-    /// Value, else title; whitespace runs inside a line collapse, line breaks stay out.
-    private static func shownText(_ node: AXNodeRead<some Equatable>) -> String? {
-        [node.value, node.title].lazy.compactMap { $0.map(collapse) }.first { !$0.isEmpty }
+        let lastUser = articles.lastIndex { $0.speaker == user }
+        let answers = articles[(lastUser.map { $0 + 1 } ?? 0)...].filter { $0.speaker == agent }
+        let joined = answers.flatMap(\.texts).joined(separator: "\n")
+        guard !joined.isEmpty else { return nil }
+        let truncated = joined.count > maxCharacters
+        return AgentReply(text: truncated ? String(joined.prefix(maxCharacters)) : joined, truncated: truncated,
+                          answeredAfterLastUser: lastUser != nil)
     }
 
     private static func collapse(_ s: String) -> String { CommandObservation<Int>.collapse(s) }
