@@ -21,6 +21,13 @@ public struct CommandObserved: Equatable {
     fileprivate var stuckHash: Int? { cut ? skeleton : hash }
 }
 
+/// What a `look` got: the image, no permission (nothing was captured, nothing prompted), or a reason code.
+public enum CommandLookResult: Equatable {
+    case image(CommandImage)
+    case denied
+    case failed(String)
+}
+
 /// Where a command session is, for the UI. `failed` carries a reason code, not a sentence: `model_busy`, `dictation`,
 /// `notes`, `command`, `superseded`, `timeout`, `truncated`, `model_error`, `interrupted`, `unreachable`,
 /// `accessibility_off`.
@@ -68,6 +75,9 @@ public actor CommandSession {
     public static let pauseQuiet: TimeInterval = 1.5
     /// A pause longer than this ends the run (`StopReason.pauseTimeout`).
     public static let pauseLimit: TimeInterval = 120
+    /// The state lines of a `look` that produced no image: the permission is off (never prompted), or why it failed.
+    public static let lookDeniedStateLine = "look: screen recording not allowed"
+    static func lookFailedStateLine(_ reason: String) -> String { "look: \(reason)" }
     /// The state line the model gets with the first turn after a pause.
     public static let pausedStateLine =
         "paused: the user acted; earlier actions may have changed the screen — verify before repeating anything"
@@ -89,6 +99,7 @@ public actor CommandSession {
     private let clock: () -> TimeInterval
     private let sleep: (TimeInterval) async -> Void
     private let events: ScreenEventSource?
+    private let look: (@Sendable () async -> CommandLookResult)?
 
     private var running = false
     private var stopReason: StopReason?
@@ -96,6 +107,7 @@ public actor CommandSession {
     private var prepWaiter: CheckedContinuation<Void, Never>?
     private var turnTask: Task<Attempt, Never>?
     private var runnerTask: Task<RunOutcome, Never>?
+    private var lookTask: Task<CommandLookResult, Never>?
     private var answerWaiter: CheckedContinuation<String?, Never>?
     private var confirmWaiter: CheckedContinuation<Bool, Never>?
 
@@ -113,6 +125,8 @@ public actor CommandSession {
     ///   - observe: one full read of the screen. Must not be main-actor bound: it can take a second, and the pill and
     ///     the stop button live on the main thread.
     ///   - frontApp: the frontmost app's name; a pause that ends in a different app asks before going on.
+    ///   - look: one screenshot of the frontmost window, taken after the model wrote `look`. Never called while paused or
+    ///     stopped; a stop or a pause cancels it and drops its result. Nil: `look` answers as not allowed.
     ///   - probe: a cheap read (no tree walk) whose value changes when the screen does; only the settle wait polls it.
     public init(client: CommandTurning, runner: CommandRunner, observe: @escaping @Sendable () async -> CommandObserved,
                 probe: @escaping @Sendable () async -> Int,
@@ -120,7 +134,7 @@ public actor CommandSession {
                 window: CommandExclusiveWindow? = nil, frontApp: @escaping () -> String? = { nil },
                 clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
                 sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1e9)) },
-                events: ScreenEventSource? = nil) {
+                events: ScreenEventSource? = nil, look: (@Sendable () async -> CommandLookResult)? = nil) {
         (states, emit) = AsyncStream.makeStream(of: SessionState.self, bufferingPolicy: .bufferingNewest(16))
         self.client = client
         self.runner = runner
@@ -133,6 +147,7 @@ public actor CommandSession {
         self.clock = clock
         self.sleep = sleep
         self.events = events
+        self.look = look
         emit.yield(.idle)
     }
 
@@ -200,6 +215,7 @@ public actor CommandSession {
         stopReason = reason
         turnTask?.cancel()
         runnerTask?.cancel()
+        lookTask?.cancel()
         finishPrep()
         answerWaiter?.resume(returning: nil)
         answerWaiter = nil
@@ -224,6 +240,7 @@ public actor CommandSession {
         pausedApp = frontApp()
         turnTask?.cancel()
         runnerTask?.cancel()
+        lookTask?.cancel()
         quietTask = Task { await self.watchQuiet() }
         emit.yield(.paused)
         finishPrep() // a pause must not wait for the start hook
@@ -365,6 +382,7 @@ public actor CommandSession {
         var pending: CommandObserved?
         var unchanged = 0
         var lastFailure: (key: String, count: Int)?
+        var wantLook = false
         var final = SessionState.limit
         clearPause()
         stopControl?.start()
@@ -388,7 +406,20 @@ public actor CommandSession {
 
             // A correction that came between turns (during the settle) joins this turn's request.
             if let text = correction { correction = nil; requestText += "\ncorrection: " + text }
-            let body = CommandTurnRequest(request: requestText, observation: before.text, history: history, state: stateLines)
+            var image: CommandImage?
+            if wantLook {
+                switch await capture() {
+                case .none: break // stopped or paused meanwhile: the image is dropped, the next turn looks again
+                case .some(.image(let shot)): image = shot
+                case .some(.denied): stateLines.append(Self.lookDeniedStateLine); wantLook = false
+                case .some(.failed(let reason)): stateLines.append(Self.lookFailedStateLine(reason)); wantLook = false
+                }
+                if let reason = stopReason { final = .stopped(reason); break }
+                if paused { continue turns }
+                wantLook = false
+            }
+            let body = CommandTurnRequest(request: requestText, observation: before.text, history: history, state: stateLines,
+                                          image: image)
             let end = await turn(body)
             let lines: [String], outcome: RunOutcome
             switch end {
@@ -406,7 +437,7 @@ public actor CommandSession {
             if wasPaused || correction != nil {
                 // The unrun lines are gone; the model hears the person (or that the screen may have moved) next turn,
                 // with what already ran in its history.
-                history.append(CommandMessage(role: "user", content: (stateLines + [requestText]).joined(separator: "\n")))
+                history.append(CommandMessage(role: "user", content: Self.historyText(state: stateLines, shot: image != nil, request: requestText)))
                 history.append(CommandMessage(role: "assistant", content: lines.joined(separator: "\n")))
                 var next: [String] = []
                 if wasPaused {
@@ -424,7 +455,7 @@ public actor CommandSession {
                 continue turns
             }
 
-            history.append(CommandMessage(role: "user", content: (stateLines + [requestText]).joined(separator: "\n")))
+            history.append(CommandMessage(role: "user", content: Self.historyText(state: stateLines, shot: image != nil, request: requestText)))
             history.append(CommandMessage(role: "assistant", content: lines.joined(separator: "\n")))
             stateLines = []
 
@@ -459,6 +490,7 @@ public actor CommandSession {
                     case .done(let result):
                         final = .done(result)
                         break turns
+                    case .look: wantLook = true
                     case .ask(let question):
                         asked = question
                     }
@@ -522,6 +554,22 @@ public actor CommandSession {
     /// Ends the exclusive-model window now (the app quits, or command mode is turned off).
     public func endWindow() async { await window?.closeNow() }
 
+    /// One screenshot, or nil when the run was stopped or paused (or cancelled) before it came back.
+    private func capture() async -> CommandLookResult? {
+        guard stopReason == nil, !paused else { return nil }
+        guard let look else { return .denied }
+        let task = Task { await look() }
+        lookTask = task
+        let result = await task.value
+        lookTask = nil
+        return stopReason == nil && !paused ? result : nil
+    }
+
+    /// The history entry of a turn: the bytes of an image never go in, its marker does.
+    private static func historyText(state: [String], shot: Bool, request: String) -> String {
+        (state + (shot ? [CommandTurnRequest.screenshotMarker] : []) + [request]).joined(separator: "\n")
+    }
+
     static let doneIgnored = "done ignored: verify after acting"
     static let repeatedFailure = "repeated: this failed twice; use a different approach or ask"
 
@@ -543,7 +591,7 @@ public actor CommandSession {
             guard case .success(let command) = CommandParser.parse(line.trimmingCharacters(in: .whitespacesAndNewlines)) else { continue }
             switch command {
             case .done: return false
-            case .say, .ask, .wait: continue
+            case .say, .ask, .wait, .look: continue
             default: return true
             }
         }

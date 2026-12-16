@@ -111,6 +111,8 @@ public enum CommandRunEvent: Equatable {
     case say(String)
     case ask(String)
     case done(String?)
+    /// The model wants a screenshot with the next turn; the lines after it do not run.
+    case look
 }
 
 /// The line that held the run, why, and the lines after it that never ran.
@@ -316,6 +318,7 @@ public final class CommandExecutor {
         case .say(let text): return .event(.say(text), ends: false)
         case .ask(let text): return .event(.ask(text), ends: true)
         case .done(let text): return .event(.done(text), ends: true)
+        case .look: return .event(.look, ends: true)
         }
     }
 
