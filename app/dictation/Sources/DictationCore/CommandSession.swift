@@ -134,12 +134,14 @@ public actor CommandSession {
     /// run), and the text reaches the model in the NEXT turn as a correction of the task. No restart, and no
     /// observation beyond that turn's own. While a question is open it is simply the answer. False when nothing runs.
     /// `replacing` (a spoken "no, I mean ...") drops the correction still waiting for its turn instead of adding to it;
-    /// empty text then only clears it.
+    /// empty text then only clears it and cancels nothing.
     @discardableResult
     public func correct(_ text: String, replacing: Bool = false) -> Bool {
         guard running, stopReason == nil else { return false }
-        if !(replacing && text.isEmpty), answer(text) { return true }
-        correction = replacing ? (text.isEmpty ? nil : text) : (correction.map { $0 + "\n" } ?? "") + text
+        // A lone spoken marker ("scratch that."): clear what is queued, cancel nothing.
+        if replacing, text.isEmpty { correction = nil; return true }
+        if answer(text) { return true }
+        correction = replacing ? text : (correction.map { $0 + "\n" } ?? "") + text
         turnTask?.cancel()
         runnerTask?.cancel()
         confirmWaiter?.resume(returning: false)

@@ -443,6 +443,23 @@ final class CommandSessionTests: XCTestCase {
         XCTAssertEqual(r.stop.counts.with { $0.start }, 1, "no restart")
     }
 
+    /// A lone spoken marker ("scratch that.") is an empty replacing correction: it clears what is queued and cancels
+    /// nothing. Mutation: dropping the empty-text early return in `correct` -> RED (the run ends .stopped(.focusLost)).
+    func testAnEmptyReplacingCorrectionCancelsNothing() async {
+        let r = rig([.hang(["press e1"]), lines("done")], [.finished([.done(nil)])], hang: true)
+        let session = r.session
+        let run = Task { await session.run(request: "write a mail") }
+        await r.states.until { $0.contains(.running(0)) }
+        let taken = await session.correct("", replacing: true)
+        XCTAssertTrue(taken)
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertFalse(r.states.all.contains { if case .stopped = $0 { return true } else { return false } }, "the run goes on")
+        XCTAssertEqual(r.client.all.count, 1, "no second turn")
+        await session.stop(.userTookControl)
+        let final = await run.value
+        XCTAssertEqual(final, .stopped(.userTookControl))
+    }
+
     func testACorrectionWhileAskingIsTheAnswerAndOutsideARunItIsRefused() async {
         let r = rig([lines("ask : q"), lines("done")], [.finished([.ask("q")]), .finished([.done(nil)])])
         let none = await r.session.correct("x")

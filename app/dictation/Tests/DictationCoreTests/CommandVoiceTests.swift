@@ -112,6 +112,15 @@ final class CommandVoiceTests: XCTestCase {
         XCTAssertEqual(controller.content?.detail, "command.voice.confirm_hint")
     }
 
+    func testOneConfirmReplacingAnotherDoesNotInheritTheHint() async {
+        await startRun()
+        await send(.confirming("Send?"))
+        controller.voiceFinal("hmm")
+        XCTAssertEqual(controller.content?.detail, "command.voice.confirm_hint")
+        await send(.confirming("Delete?"))
+        XCTAssertNotEqual(controller.content?.detail, "command.voice.confirm_hint")
+    }
+
     func testTheHintGoesWhenTheConfirmDoes() async {
         await startRun()
         await send(.confirming("Send?"))
@@ -172,5 +181,59 @@ final class CommandVoiceTests: XCTestCase {
         controller.voiceFinal("Открой Safari.")
         await settle()
         XCTAssertTrue(backend.calls.isEmpty)
+    }
+
+    // MARK: order
+
+    /// The calls reach the session in the order they were made, even when the first one is slow.
+    /// Mutation: CommandSessionDriver.correct, back to one unstructured Task per call -> RED.
+    func testCallsReachTheSessionInOrderWhateverTheirSpeed() async {
+        let slow = SlowFirstBackend()
+        let slowController = CommandModeController(driver: CommandSessionDriver(backend: slow), registerKey: { [token] _ in token }, text: words)
+        var seen = 0
+        slowController.onChange = { seen += 1 }
+        slowController.keyPressed()
+        slowController.submit("x")
+        let before = seen
+        slow.emit.yield(.thinking)
+        for _ in 0..<300 where seen == before { try? await Task.sleep(nanoseconds: 10_000_000) }
+        slowController.voicePartial("Открой Safari. Нет, точнее, открой Chrome.")
+        for _ in 0..<300 where slow.applied < 2 { try? await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(slow.queued, "открой Chrome.", "the replacing correction came last, so it wins")
+        slowController.close()
+        slow.finish()
+    }
+}
+
+/// A backend whose first `correct` is slow, and that models the session's queued correction.
+private final class SlowFirstBackend: CommandSessionBackend {
+    let states: AsyncStream<SessionState>
+    let emit: AsyncStream<SessionState>.Continuation
+    private let lock = NSLock()
+    private var release: CheckedContinuation<Void, Never>?
+    private var calls = 0
+    private var _queued: String?
+    private var _applied = 0
+    var queued: String? { lock.lock(); defer { lock.unlock() }; return _queued }
+    var applied: Int { lock.lock(); defer { lock.unlock() }; return _applied }
+
+    init() { (states, emit) = AsyncStream.makeStream(of: SessionState.self) }
+
+    func run(request: String) async -> SessionState {
+        await withCheckedContinuation { c in lock.lock(); release = c; lock.unlock() }
+        return .done(nil)
+    }
+    func answer(_ text: String) async -> Bool { true }
+    func answerConfirm(_ yes: Bool) async {}
+    func stop(_ reason: StopReason) async { finish() }
+    func finish() { lock.lock(); let c = release; release = nil; lock.unlock(); c?.resume() }
+    func correct(_ text: String, replacing: Bool) async -> Bool {
+        lock.lock(); calls += 1; let first = calls == 1; lock.unlock()
+        if first { try? await Task.sleep(nanoseconds: 150_000_000) }
+        lock.lock()
+        _queued = replacing ? (text.isEmpty ? nil : text) : (_queued.map { $0 + "\n" } ?? "") + text
+        _applied += 1
+        lock.unlock()
+        return true
     }
 }

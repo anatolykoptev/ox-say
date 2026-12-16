@@ -33,12 +33,27 @@ public final class CommandSessionDriver {
     /// Stops made only to make room for a correction, still to arrive on the state stream (not shown).
     private var hiddenStops = 0
     private var listener: Task<Void, Never>?
+    /// Every call to the session (stop, answer, correction) goes through here, in the order made, one at a time.
+    private enum Call { case stop, confirm(Bool), reply(String), correct(String, replacing: Bool) }
+    private let calls: AsyncStream<Call>.Continuation
 
     public init(backend: CommandSessionBackend) {
         self.backend = backend
         let states = backend.states
+        let (stream, calls) = AsyncStream.makeStream(of: Call.self)
+        self.calls = calls
         listener = Task { [weak self] in
             for await state in states { self?.received(state) }
+        }
+        Task {
+            for await call in stream {
+                switch call {
+                case .stop: await backend.stop(.userTookControl)
+                case .confirm(let yes): await backend.answerConfirm(yes)
+                case .reply(let text): _ = await backend.answer(text)
+                case .correct(let text, let replacing): _ = await backend.correct(text, replacing: replacing)
+                }
+            }
         }
     }
 
@@ -46,6 +61,7 @@ public final class CommandSessionDriver {
     public func close() {
         listener?.cancel()
         listener = nil
+        calls.finish()
         onChange = nil
     }
 
@@ -56,7 +72,7 @@ public final class CommandSessionDriver {
             task += "\n" + text
             nextRequest = task
             hiddenStops += 1
-            Task { [backend] in await backend.stop(.userTookControl) }
+            calls.yield(.stop)
         } else {
             task = text
             start(text)
@@ -64,22 +80,20 @@ public final class CommandSessionDriver {
     }
 
     public func answer(_ answer: CommandAnswer) {
-        Task { [backend] in
-            switch answer {
-            case .confirm(let yes): await backend.answerConfirm(yes)
-            case .reply(let text): _ = await backend.answer(text)
-            }
+        switch answer {
+        case .confirm(let yes): calls.yield(.confirm(yes))
+        case .reply(let text): calls.yield(.reply(text))
         }
     }
 
     /// A spoken correction of the run that goes: the session drops the lines not yet run (see `CommandSession.correct`).
     func correct(_ text: String, replacing: Bool) {
-        Task { [backend] in _ = await backend.correct(text, replacing: replacing) }
+        calls.yield(.correct(text, replacing: replacing))
     }
 
     public func stop() {
         nextRequest = nil
-        Task { [backend] in await backend.stop(.userTookControl) }
+        calls.yield(.stop)
     }
 
     private func start(_ request: String) {
@@ -231,7 +245,7 @@ public final class CommandModeController: ObservableObject {
         self.text = text
         driver.onChange = { [weak self] in
             self?.dismissed = false
-            if case .confirming = driver.state {} else { self?.hint = nil }
+            self?.hint = nil   // any state change, a new confirm included, ends the old hint
             self?.changed()
         }
         key = registerKey { [weak self] in self?.keyPressed() }
@@ -290,7 +304,9 @@ public final class CommandModeController: ObservableObject {
     /// The recognizer's text so far. Whole sentences go to the run as they complete (`CommandUtteranceSplitter`); a
     /// pending confirm is never answered from here, and an utterance that is only a stop word waits for its final.
     public func voicePartial(_ snapshot: String) {
-        guard driver.state.isRunning, !driver.state.isConfirming, !CommandVoiceWords.isStop(snapshot) else { return }
+        guard driver.state.isRunning, !driver.state.isConfirming else { return }
+        // Only a short snapshot can be a stop word: skip the folding on long ones.
+        if snapshot.utf8.count <= 48, CommandVoiceWords.isStop(snapshot) { return }
         dispatch(utterance.update(snapshot))
     }
 
