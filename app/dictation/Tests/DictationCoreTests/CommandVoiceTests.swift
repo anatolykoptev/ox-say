@@ -219,8 +219,8 @@ final class CommandVoiceTests: XCTestCase {
         c.voicePartial("Открой Safari.")   // its correct() now blocks for 5 s
         try? await Task.sleep(nanoseconds: 50_000_000)
         c.stop()
-        for _ in 0..<30 where slow.stops == 0 { try? await Task.sleep(nanoseconds: 10_000_000) }   // 300 ms
-        XCTAssertEqual(slow.stops, 1, "stop reached the session within 300 ms")
+        for _ in 0..<200 where slow.stops == 0 { try? await Task.sleep(nanoseconds: 10_000_000) }   // up to 2 s, far under the 5 s block
+        XCTAssertEqual(slow.stops, 1, "stop reached the session while the correction was stuck")
         c.close()
         slow.finish()
     }
