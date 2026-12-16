@@ -100,6 +100,8 @@ final class CommandSessionTests: XCTestCase {
                 return
             }
             let n = state.with { $0.now += d; $0.sleeps.append(d); return $0.sleeps.count }
+            // A runaway timer (a limit that never fires) must not spin the test for ever: after 3000 sleeps time stops.
+            if n >= 3000 { block() }
             onSleep?(n)
         }
     }
@@ -144,6 +146,20 @@ final class CommandSessionTests: XCTestCase {
                                      clock: { clock.now }, sleep: { await clock.sleep($0) })
         return Rig(client: client, runner: runner, observer: observer, clock: clock, stop: stop,
                    session: session, states: States(session))
+    }
+
+    /// The end of a run, waited for at most 3 s: a run that never ends fails the test by assertion (and is stopped, which
+    /// also ends its runner and timer) instead of hanging the suite.
+    private func end(_ r: Rig, _ run: Task<SessionState, Never>, file: StaticString = #filePath, line: UInt = #line) async -> SessionState? {
+        let box = Locked<SessionState?>(nil)
+        Task { let v = await run.value; box.with { $0 = v } }
+        for _ in 0..<600 where box.with({ $0 }) == nil { try? await Task.sleep(nanoseconds: 5_000_000) }
+        let done = box.with { $0 }
+        if done == nil {
+            await r.session.stop(.userStopped)
+            XCTFail("the run did not end", file: file, line: line)
+        }
+        return done
     }
 
     private func lines(_ l: String..., then end: CommandTurnEvent? = nil) -> Script {
@@ -435,7 +451,7 @@ final class CommandSessionTests: XCTestCase {
         let run = Task { await session.run(request: "x") }
         await r.states.until { $0.contains(.running(0)) }
         await session.pause()
-        let final = await run.value
+        let final = await end(r, run)
         XCTAssertEqual(final, .done(nil))
         XCTAssertTrue(r.states.all.contains(.paused))
         XCTAssertFalse(r.states.all.contains { if case .asking = $0 { return true } else { return false } }, "same app: no question")
@@ -444,7 +460,7 @@ final class CommandSessionTests: XCTestCase {
         XCTAssertEqual(r.observer.count, 2, "a fresh look after the pause")
         XCTAssertEqual(r.client.all[1], CommandTurnRequest(request: "x", observation: "OBS2",
                                                            history: [user("x"), assistant("press e1")],
-                                                           state: [CommandSession.pausedStateLine]))
+                                                           state: [CommandSession.pausedStateLine, CommandSession.droppedStateLine]))
     }
 
     /// Mutation: watchQuiet, compare against `pausedAt` instead of the last input -> the timer is not restarted -> RED.
@@ -457,7 +473,7 @@ final class CommandSessionTests: XCTestCase {
         let run = Task { await session.run(request: "x") }
         await r.states.until { $0.contains(.running(0)) }
         await session.pause()
-        _ = await run.value
+        _ = await end(r, run)
         XCTAssertEqual(Array(clock.sleeps.prefix(2)), [1.5, 1.0], "input at 1.0 s: the rest of the quiet is 1.0 s, not a resume at 1.5")
         XCTAssertEqual(stop.counts.with { $0.resume }, 1)
     }
@@ -472,7 +488,7 @@ final class CommandSessionTests: XCTestCase {
         let run = Task { await session.run(request: "x") }
         await r.states.until { $0.contains(.running(0)) }
         await session.pause()
-        let final = await run.value
+        let final = await end(r, run)
         XCTAssertEqual(final, .stopped(.pauseTimeout))
         XCTAssertEqual(clock.now, CommandSession.pauseLimit, accuracy: 1e-6, "the last sleep is cut to the limit")
         XCTAssertEqual(r.stop.counts.with { $0.resume }, 0)
@@ -492,7 +508,7 @@ final class CommandSessionTests: XCTestCase {
         for _ in 0..<600 where r.clock.sleeping == 0 { try? await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertEqual(r.clock.sleeping, 1, "one timer while paused")
         await session.stop(.userStopped)
-        let final = await run.value
+        let final = await end(r, run)
         XCTAssertEqual(final, .stopped(.userStopped))
         for _ in 0..<600 where r.clock.sleeping != 0 { try? await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertEqual(r.clock.sleeping, 0, "the quiet timer is cancelled on the stop path")
@@ -507,18 +523,18 @@ final class CommandSessionTests: XCTestCase {
         await session.pause()
         await r.states.until { $0.contains(.paused) }
         await session.resume()
-        let final = await run.value
+        let final = await end(r, run)
         XCTAssertEqual(final, .done(nil))
-        XCTAssertEqual(r.client.all[1].state, [CommandSession.pausedStateLine])
+        XCTAssertEqual(r.client.all[1].state, [CommandSession.pausedStateLine, CommandSession.droppedStateLine])
         XCTAssertEqual(r.stop.counts.with { $0.resume }, 1)
         for _ in 0..<600 where r.clock.sleeping != 0 { try? await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertEqual(r.clock.sleeping, 0)
     }
 
-    /// A pause that ends in another app is not continued silently. Mutation: resume path, skip the comparison -> RED.
-    func testAnotherFrontAppAfterThePauseAsksAndOnlyYesContinues() async {
-        for (reply, expected) in [("да ", SessionState.done(nil)), ("Yes", .done(nil)), ("нет", .stopped(.userStopped)),
-                                  ("maybe", .stopped(.userStopped))] {
+    /// A pause that ends in another app is not continued silently: Yes/No buttons decide. Mutation: resume path, skip the
+    /// comparison -> RED; treat No as yes -> RED.
+    func testAnotherFrontAppAfterThePauseAsksAndOnlyTheYesButtonContinues() async {
+        for (yes, expected) in [(true, SessionState.done(nil)), (false, .stopped(.userStopped))] {
             let apps = Locked(["Notes", "Mail"])
             let r = rig([.hang(["press e1"]), lines("done")], [.finished([.done(nil)])], hang: true,
                         frontApp: { apps.with { $0.count > 1 ? $0.removeFirst() : $0[0] } })
@@ -527,15 +543,34 @@ final class CommandSessionTests: XCTestCase {
             let run = Task { await session.run(request: "x") }
             await r.states.until { $0.contains(.running(0)) }
             await session.pause()
-            let question = SessionState.asking(L10nKey.commandPauseAskApp.text("Mail"))
+            let question = SessionState.confirming(L10nKey.commandPauseAskApp.text("Mail"))
             await r.states.until { $0.contains(question) }
-            XCTAssertTrue(r.states.all.contains(question), reply)
+            XCTAssertTrue(r.states.all.contains(question), "yes: \(yes)")
             XCTAssertEqual(r.client.all.count, 1, "nothing goes on before the answer")
-            await session.answer(reply)
-            let final = await run.value
-            XCTAssertEqual(final, expected, reply)
-            XCTAssertEqual(r.client.all.count, expected == .done(nil) ? 2 : 1, reply)
+            await session.answerConfirm(yes)
+            let final = await end(r, run)
+            XCTAssertEqual(final, expected, "yes: \(yes)")
+            XCTAssertEqual(r.client.all.count, yes ? 2 : 1)
         }
+    }
+
+    /// A Stop while the question waits ends the run (the confirm answers no). The question is not an `ask`: free text
+    /// is not an answer.
+    func testAStopWhileTheAppQuestionWaitsEndsTheRun() async {
+        let apps = Locked(["Notes", "Mail"])
+        let r = rig([.hang(["press e1"])], hang: true, frontApp: { apps.with { $0.count > 1 ? $0.removeFirst() : $0[0] } })
+        r.stop.input.with { $0 = 0 }
+        let session = r.session
+        let run = Task { await session.run(request: "x") }
+        await r.states.until { $0.contains(.running(0)) }
+        await session.pause()
+        let question = SessionState.confirming(L10nKey.commandPauseAskApp.text("Mail"))
+        await r.states.until { $0.contains(question) }
+        let accepted = await session.answer("да, продолжай")
+        XCTAssertFalse(accepted, "free text is not an answer to a Yes/No question")
+        await session.stop(.userStopped)
+        let final = await end(r, run)
+        XCTAssertEqual(final, .stopped(.userStopped))
     }
 
     /// Reaching for the Yes button while a question waits is not a pause. Mutation: ask(), drop `waiting(true)` -> RED.
@@ -547,8 +582,9 @@ final class CommandSessionTests: XCTestCase {
         XCTAssertEqual(r.stop.waits.with { $0 }, [true])
         await session.pause()
         XCTAssertFalse(r.states.all.contains(.paused), "a question is not interrupted")
+        XCTAssertEqual(r.stop.counts.with { $0.resume }, 1, "a rejected pause lets the stop layer go: its halted flag must not stick")
         await session.answer("ok")
-        _ = await run.value
+        _ = await end(r, run)
         XCTAssertEqual(r.stop.waits.with { $0 }, [true, false])
     }
 
@@ -585,7 +621,7 @@ final class CommandSessionTests: XCTestCase {
         for _ in 0..<600 where slept.with({ $0 }) < 2 { try? await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertEqual(slept.with { $0 }, 2, "the pause pushes it back once more")
         await session.stop(.userStopped)
-        _ = await run.value
+        _ = await end(r, run)
     }
 
     // MARK: correction

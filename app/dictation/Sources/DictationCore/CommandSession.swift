@@ -64,6 +64,8 @@ public actor CommandSession {
     /// The state line the model gets with the first turn after a pause.
     public static let pausedStateLine =
         "paused: the user acted; earlier actions may have changed the screen — verify before repeating anything"
+    /// With a pause that cut a turn short: what the model queued but did not get to run.
+    public static let droppedStateLine = "paused: lines still queued were dropped"
 
     /// Every state the session passes through, for the UI. One consumer.
     public nonisolated let states: AsyncStream<SessionState>
@@ -140,6 +142,12 @@ public actor CommandSession {
     /// The executor's confirm gate: shows `confirming(question)` and waits for `answerConfirm`. A stop answers no.
     public func confirm(_ question: String) async -> Bool {
         guard stopReason == nil, !paused else { return false }
+        return await askYesNo(question)
+    }
+
+    /// Yes/No buttons. Unlike `confirm`, usable while a pause is being resolved (the question is part of it).
+    private func askYesNo(_ question: String) async -> Bool {
+        guard stopReason == nil else { return false }
         stopControl?.waiting(true)
         defer { stopControl?.waiting(false) }
         emit.yield(.confirming(question))
@@ -184,7 +192,12 @@ public actor CommandSession {
     /// still queued are dropped, the model call of the turn is cancelled, and the run waits for the person to let go.
     /// Ignored while a question waits for its answer (reaching for its button is not a pause) and when nothing runs.
     public func pause() async {
-        guard running, stopReason == nil, !paused, answerWaiter == nil, confirmWaiter == nil else { return }
+        guard !paused else { return }
+        // Rejected: the stop layer must not stay paused (its halted flag would keep the executor from posting).
+        guard running, stopReason == nil, answerWaiter == nil, confirmWaiter == nil else {
+            stopControl?.resume()
+            return
+        }
         paused = true
         pauseEnd = nil
         pausedAt = clock()
@@ -251,13 +264,9 @@ public actor CommandSession {
             return .ended(.stopped(.pauseTimeout))
         case .resumed:
             if let was = pausedApp, let now = frontApp(), now != was {
-                guard let reply = await ask(L10nKey.commandPauseAskApp.text(now)) else {
+                guard await askYesNo(L10nKey.commandPauseAskApp.text(now)) else {
                     clearPause()
                     return .ended(.stopped(stopReason ?? .userStopped))
-                }
-                guard Self.isYes(reply) else {
-                    clearPause()
-                    return .ended(.stopped(.userStopped))
                 }
             }
             clearPause()
@@ -265,11 +274,6 @@ public actor CommandSession {
             await window?.turn()
             return .resumed
         }
-    }
-
-    private static func isYes(_ reply: String) -> Bool {
-        let word = reply.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
-        return ["да", "yes", "y", "ok", "ок", "okay", "continue", "продолжить", "продолжай"].contains(word)
     }
 
     /// Polls the cheap probe every 150 ms until it has not changed for 700 ms, at most 5 s. No tree walk, and the
@@ -338,6 +342,7 @@ public actor CommandSession {
             case .none: break
             }
             await window?.turn()
+            if paused { continue turns } // a pause during the start hook: resolved at the top, `.observing` must not hide it
             emit.yield(.observing)
             let before: CommandObserved
             if let pending { before = pending } else { before = await observe() }
@@ -368,7 +373,10 @@ public actor CommandSession {
                 history.append(CommandMessage(role: "user", content: (stateLines + [requestText]).joined(separator: "\n")))
                 history.append(CommandMessage(role: "assistant", content: lines.joined(separator: "\n")))
                 var next: [String] = []
-                if wasPaused { next.append(Self.pausedStateLine) }
+                if wasPaused {
+                    next.append(Self.pausedStateLine)
+                    if correction == nil { next.append(Self.droppedStateLine) }
+                }
                 if let text = correction {
                     correction = nil
                     requestText += "\ncorrection: " + text
@@ -505,6 +513,7 @@ public actor CommandSession {
             for try await event in client.turn(body) {
                 switch event {
                 case .line(let line):
+                    if paused { continue } // the pause dropped the queue: late lines are not run
                     if runnerTask == nil {
                         let runner = self.runner
                         runnerTask = Task { await runner.run(lines: lineStream) }
