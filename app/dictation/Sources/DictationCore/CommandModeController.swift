@@ -233,6 +233,19 @@ public struct CommandPillContent: Equatable {
     }
 }
 
+/// The microphone hold command mode borrows from dictation: the same recorder and recognizer, one session at a time.
+/// `DictationController` is the one real implementation.
+public protocol CommandVoiceCapture: AnyObject {
+    /// Starts the hold; false when the microphone is busy or the start was refused. `end` is called once.
+    func beginCapture(_ end: @escaping (CaptureEnd) -> Void) -> Bool
+    /// The key came up: finish the recording.
+    func endCapture()
+    /// Drop the hold: the microphone is released, nothing is transcribed for it.
+    func cancelCapture()
+}
+
+extension DictationController: CommandVoiceCapture {}
+
 /// Command mode as the app sees it, alive only while the daemon's flag is on: the command key is registered with it and
 /// let go with it. The key opens the typed-entry field, the field's text goes to the driver, and the pill's view reads
 /// `content` from here.
@@ -243,6 +256,9 @@ public final class CommandModeController: ObservableObject {
 
     private let driver: CommandSessionDriver
     private let text: (L10nKey) -> String
+    private let voice: CommandVoiceCapture?
+    /// The command key is down and the microphone is held for it.
+    private var holding = false
     private var key: AnyObject?
     private var dismissed = false
     /// Said on a pending confirm after a spoken answer that was neither yes nor no.
@@ -260,8 +276,10 @@ public final class CommandModeController: ObservableObject {
     /// The pill must be put up, redrawn or taken down.
     public var onChange: (() -> Void)?
 
-    public init(driver: CommandSessionDriver, registerKey: KeyRegistrar, text: @escaping (L10nKey) -> String = { $0.text }) {
+    public init(driver: CommandSessionDriver, registerKey: KeyRegistrar, voice: CommandVoiceCapture? = nil,
+                text: @escaping (L10nKey) -> String = { $0.text }) {
         self.driver = driver
+        self.voice = voice
         self.text = text
         driver.onChange = { [weak self] in
             self?.dismissed = false
@@ -275,17 +293,45 @@ public final class CommandModeController: ObservableObject {
     public func close() {
         key = nil
         onChange = nil
+        holding = false
+        voice?.cancelCapture()
         if driver.isRunning { driver.stop() }
         driver.close()
     }
 
-    /// The command key. While a question waits, its own buttons or field are the way in.
+    /// The command key goes down. With a microphone, it starts the hold (the release decides: a tap opens the field,
+    /// speech goes to the voice layer); without one, or when the microphone is busy, the field opens at once. While a
+    /// question waits, its own buttons or field are the way in.
     public func keyPressed() {
         if case .asking = driver.state { return }
+        if !entryOpen, !holding, let voice, voice.beginCapture({ [weak self] end in self?.captured(end) }) {
+            holding = true
+            return
+        }
+        openEntry()
+    }
+
+    /// The command key comes up: the hold ends and its words are transcribed.
+    public func keyReleased() {
+        guard holding else { return }
+        holding = false
+        voice?.endCapture()
+    }
+
+    private func openEntry() {
         if case .confirming = driver.state { return }
         guard !entryOpen else { return }
         entryOpen = true
         changed()
+    }
+
+    private func captured(_ end: CaptureEnd) {
+        holding = false
+        switch end {
+        case .text(let transcript): voiceFinal(transcript)
+        case .tap: openEntry()
+        case .dropped: break
+        }
     }
 
     public func closeEntry() {
@@ -332,8 +378,13 @@ public final class CommandModeController: ObservableObject {
         dispatch(utterance.update(snapshot))
     }
 
-    /// The final transcript. A pending confirm takes yes or no (anything else stays pending with a hint); otherwise an
-    /// utterance that is only a stop word ends the run, and the rest is flushed as the last sentence.
+    /// The recognizer's text while the key is held; a late one, after the release, is ignored (the final carries it all).
+    public func holdPartial(_ snapshot: String) {
+        if holding { voicePartial(snapshot) }
+    }
+
+    /// The final transcript. With no run going it is a task. A pending confirm takes yes or no (anything else stays
+    /// pending with a hint); otherwise an utterance that is only a stop word ends the run, and the rest is flushed as the last sentence.
     public func voiceFinal(_ transcript: String) {
         defer { utterance = CommandUtteranceSplitter() }
         if driver.state.isConfirming {
@@ -345,7 +396,15 @@ public final class CommandModeController: ObservableObject {
             }
             return
         }
-        guard driver.state.isRunning else { return }
+        guard driver.state.isRunning else {
+            // No run going: the words are a task, as if typed. A lone stop word is nothing to stop.
+            let task = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !task.isEmpty, !CommandVoiceWords.isStop(task) else { return }
+            dismissed = false
+            changed()
+            driver.submit(task)
+            return
+        }
         if CommandVoiceWords.isStop(transcript) { driver.stop(); return }
         dispatch(utterance.update(transcript, isFinal: true))
     }

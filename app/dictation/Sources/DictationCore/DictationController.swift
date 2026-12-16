@@ -153,6 +153,16 @@ private final class OneShotTranscriber: Transcriber {
     func cancel() {}
 }
 
+/// How a capture (a hold whose words go somewhere other than the paste) ended.
+public enum CaptureEnd: Equatable {
+    /// The final transcript.
+    case text(String)
+    /// A key tap, or a hold with no speech in it.
+    case tap
+    /// Cancelled, refused or failed: nothing to act on.
+    case dropped
+}
+
 /// The key → record → transcribe → deliver cycle. It does no I/O itself: the
 /// recorder, the transcription and the output are injected, so the state logic
 /// is testable without a microphone or a daemon. Call it from the main thread.
@@ -201,6 +211,8 @@ public final class DictationController {
     private var generation = 0
     /// The current dictation's chunk route from the recorder to the transcriber.
     private var route: FeedRoute?
+    /// Set while a capture runs: the final goes here instead of the paste. Cleared as it is called, so it fires once.
+    private var capture: ((CaptureEnd) -> Void)?
 
     public convenience init(recorder: Recorder, output: TextOutput, mode: HotkeyMode = .hold,
                             transcribe: @escaping ([Float]) async throws -> String) {
@@ -218,33 +230,7 @@ public final class DictationController {
     public func keyDown() {
         switch (mode, state) {
         case (_, .idle):
-            guard startAllowed() else {
-                onStartRefused?()
-                return
-            }
-            do {
-                try recorder.prepare()
-            } catch {
-                onErrorDetail?(error)
-                onError?(String(format: localize(.noticeRecordFailed), RecorderError.reason(error, text: localize)))
-                return
-            }
-            // Route chunks before the microphone runs, so the first chunk has
-            // somewhere to go: a chunk recorded but never fed would make the
-            // session's audio differ from the recording that `finish(all:)`
-            // reconciles against.
-            transcriber.begin()
-            openRoute()
-            state = .recording
-            do {
-                try recorder.start()
-            } catch {
-                closeRoute()
-                transcriber.cancel()
-                state = .idle
-                onErrorDetail?(error)
-                onError?(String(format: localize(.noticeRecordFailed), RecorderError.reason(error, text: localize)))
-            }
+            start()
         case (.toggle, .recording):
             finish()
         case (_, .transcribing):
@@ -253,6 +239,63 @@ public final class DictationController {
             // Key repeat while holding: ignore.
             break
         }
+    }
+
+    /// Starts a recording from idle; false when it did not (refused, no microphone), with the user told.
+    @discardableResult
+    private func start() -> Bool {
+        guard startAllowed() else {
+            onStartRefused?()
+            return false
+        }
+        do {
+            try recorder.prepare()
+        } catch {
+            onErrorDetail?(error)
+            onError?(String(format: localize(.noticeRecordFailed), RecorderError.reason(error, text: localize)))
+            return false
+        }
+        // Route chunks before the microphone runs, so the first chunk has
+        // somewhere to go: a chunk recorded but never fed would make the
+        // session's audio differ from the recording that `finish(all:)`
+        // reconciles against.
+        transcriber.begin()
+        openRoute()
+        state = .recording
+        do {
+            try recorder.start()
+        } catch {
+            closeRoute()
+            transcriber.cancel()
+            state = .idle
+            onErrorDetail?(error)
+            onError?(String(format: localize(.noticeRecordFailed), RecorderError.reason(error, text: localize)))
+            return false
+        }
+        return true
+    }
+
+    /// A hold that is not a dictation: the same microphone, recorder and session, but the end of it goes to `end`
+    /// (once) and never to the paste. false when a dictation is recording or transcribing, or the start was refused:
+    /// the caller falls back. Ended by `endCapture` (the release), or `cancel`.
+    public func beginCapture(_ end: @escaping (CaptureEnd) -> Void) -> Bool {
+        guard state == .idle else { return false }
+        capture = end
+        guard start() else {
+            capture = nil
+            return false
+        }
+        return true
+    }
+
+    /// The release of a capture's key; hold semantics whatever the dictation mode is.
+    public func endCapture() {
+        if capture != nil, state == .recording { finish() }
+    }
+
+    /// Cancels only a capture (a dictation is left alone); its end is `.dropped`.
+    public func cancelCapture() {
+        if capture != nil { cancel() }
     }
 
     /// Ends the recording as if the key had been released: the recorder hit its
@@ -285,6 +328,14 @@ public final class DictationController {
         }
         generation += 1
         state = .idle
+        completeCapture(.dropped)
+    }
+
+    /// Hands the capture its end, once.
+    private func completeCapture(_ end: CaptureEnd) {
+        let done = capture
+        capture = nil
+        done?(end)
     }
 
     private func openRoute() {
@@ -312,6 +363,7 @@ public final class DictationController {
             // A tap, not speech: the session it opened must still be closed.
             transcriber.cancel()
             state = .idle
+            completeCapture(.tap)
             return
         }
         state = .transcribing
@@ -355,15 +407,23 @@ public final class DictationController {
             let elapsedMs = Int((DispatchTime.now().uptimeNanoseconds - released) / 1_000_000)
             let outcome: DictationTiming.Outcome
             var delivery: Delivery?
+            // A capture's end, handed over once the state is idle: the command it starts must find no dictation.
+            var captured: CaptureEnd?
             switch result {
             case .success(let text) where !text.isEmpty:
-                delivery = output.deliver(text)
-                // Whatever became of the paste, the text is kept.
-                history.add(text)
+                if capture != nil {
+                    captured = .text(text)
+                } else {
+                    delivery = output.deliver(text)
+                    // Whatever became of the paste, the text is kept.
+                    history.add(text)
+                }
                 outcome = .delivered
             case .success:
+                captured = .tap
                 outcome = .empty
             case .failure(let error):
+                captured = .dropped
                 onErrorDetail?(error)
                 onError?(TranscriptionError.plain(error, text: localize))
                 outcome = .failed
@@ -372,6 +432,7 @@ public final class DictationController {
                                       stats: transcriber.finishStats, outcome: outcome, delivery: delivery,
                                       retried: retried, waitedMs: waitedMs))
             state = .idle
+            if let captured { completeCapture(captured) }
         }
     }
 }

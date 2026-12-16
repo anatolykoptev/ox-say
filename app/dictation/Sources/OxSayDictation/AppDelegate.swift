@@ -318,6 +318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         streamer.onText = { [weak self] text in
             guard let self, PillOwnership.acceptsLiveText(dictation: self.controller.state) else { return }
             self.overlay.setLiveText(text)
+            self.commandMode?.holdPartial(text)
         }
         // Every way a recording ends (release, tap, esc, error, length cap)
         // changes this state, so one forward covers the media resume.
@@ -531,11 +532,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// The command key is one fixed combination, like the cue card's: a macOS shortcut on it or another app's
     /// exclusive registration leaves it off, said once; command mode still works from nothing but the window.
+    /// Held down it is a spoken command (see `CommandModeController.keyPressed`), so the release matters too.
     private func registerCommandKey(_ press: @escaping () -> Void) -> AnyObject? {
         let taken = ShortcutConflict.taken(keyCode: Int(CommandShortcut.keyCode), modifiers: Int(CommandShortcut.carbonModifiers),
                                            by: Shortcut.systemShortcuts())
         let key = taken ? nil : HotKey(keyCode: CommandShortcut.keyCode, modifiers: CommandShortcut.carbonModifiers)
         key?.onDown = press
+        key?.onUp = { [weak self] in self?.commandMode?.keyReleased() }
         if key == nil { notice(L10nKey.noticeCommandKeyUnavailable.text) }
         return key
     }
@@ -555,7 +558,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if on, commandMode == nil {
             guard let backend = makeCommandBackend() else { return }
             let controller = CommandModeController(driver: CommandSessionDriver(backend: backend),
-                                                   registerKey: { [unowned self] press in self.registerCommandKey(press) })
+                                                   registerKey: { [unowned self] press in self.registerCommandKey(press) },
+                                                   voice: self.controller)
             commandPill = CommandPillPresenter(controller: controller)
             commandMode = controller
         } else if !on, let controller = commandMode {
