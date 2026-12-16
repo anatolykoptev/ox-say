@@ -19,7 +19,10 @@ public struct AXUIElementNodeSource: AXNodeSource {
 
     private static let names = [
         kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute,
-        kAXChildrenAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXSubroleAttribute,
+        kAXChildrenAttribute, kAXPositionAttribute, kAXSizeAttribute,
+        // State and subrole ride the same batched call: no extra IPC round trip per node, only 4 more
+        // attribute slots (7 -> 11) in the one request.
+        kAXSubroleAttribute, kAXPlaceholderValueAttribute, kAXEnabledAttribute, kAXSelectedAttribute,
     ] as CFArray
 
     public init() {}
@@ -29,7 +32,7 @@ public struct AXUIElementNodeSource: AXNodeSource {
         var raw: CFArray?
         let error = AXUIElementCopyMultipleAttributeValues(handle.element, Self.names,
                                                            AXCopyMultipleAttributeOptions(rawValue: 0), &raw)
-        guard error == .success, let values = raw as? [CFTypeRef], values.count == 8 else { return nil }
+        guard error == .success, let values = raw as? [CFTypeRef], values.count == 11 else { return nil }
         // A per-attribute AXError comes back as an AXValue of type .axError: that attribute is missing.
         func present(_ v: CFTypeRef) -> CFTypeRef? {
             if CFGetTypeID(v) == AXValueGetTypeID(), AXValueGetType(v as! AXValue) == .axError { return nil }
@@ -46,11 +49,30 @@ public struct AXUIElementNodeSource: AXNodeSource {
             var s = CGSize.zero
             return AXValueGetValue(v as! AXValue, .cgSize, &s) ? s : nil
         }
+        func bool(_ v: CFTypeRef) -> Bool? {
+            guard let v = present(v), CFGetTypeID(v) == CFBooleanGetTypeID() else { return nil }
+            return CFBooleanGetValue((v as! CFBoolean))
+        }
+        // A checkbox or switch reports its state as a CFNumber (0, 1, 2 = mixed); a text field as a string.
+        let number: Double? = present(values[3]).flatMap { v in
+            CFGetTypeID(v) == CFNumberGetTypeID() ? (v as? NSNumber)?.doubleValue : nil
+        }
         let children = (present(values[4]) as? [AXUIElement] ?? []).map(AXElementHandle.init)
         let frame = point(values[5]).flatMap { p in size(values[6]).map { CGRect(origin: p, size: $0) } }
         return AXNodeRead(role: string(values[0]), title: string(values[1]), description: string(values[2]),
                           value: string(values[3]), frame: frame, children: children,
-                          subrole: string(values[7]))
+                          placeholder: string(values[8]), enabled: bool(values[9]), selected: bool(values[10]),
+                          number: number, subrole: string(values[7]))
+    }
+
+    /// The app's menu bar element, for the one-line menu summary; nil when the app publishes none.
+    public static func menuBar(pid: pid_t) -> AXElementHandle? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, timeout)
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute as CFString, &v) == .success, let v,
+              CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+        return AXElementHandle(v as! AXUIElement)
     }
 
     /// The anchors an observation starts from, for one app. Windows, the focused window

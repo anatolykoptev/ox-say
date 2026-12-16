@@ -11,11 +11,24 @@ public struct AXNodeRead<Element> {
     /// Screen frame; nil when position or size is missing.
     public var frame: CGRect?
     public var children: [Element]
-    /// AXSubrole (e.g. AXDocumentArticle); nil when absent.
+    /// AXPlaceholderValue of a text field; nil when absent.
+    public var placeholder: String?
+    /// AXEnabled; nil when the element does not say.
+    public var enabled: Bool?
+    /// AXSelected; nil when the element does not say.
+    public var selected: Bool?
+    /// AXValue when it is a number (checkbox 0/1/2, switch, radio, slider); nil otherwise.
+    public var number: Double?
+    /// AXSubrole (e.g. AXSecureTextField, AXSwitch); nil when absent.
     public var subrole: String?
 
     public init(role: String?, title: String?, description: String?, value: String?,
-                frame: CGRect?, children: [Element], subrole: String? = nil) {
+                frame: CGRect?, children: [Element], placeholder: String? = nil, enabled: Bool? = nil,
+                selected: Bool? = nil, number: Double? = nil, subrole: String? = nil) {
+        self.placeholder = placeholder
+        self.enabled = enabled
+        self.selected = selected
+        self.number = number
         self.subrole = subrole
         self.role = role
         self.title = title
@@ -68,6 +81,11 @@ private let commandActionableRoles: Set<String> = [
     "AXIncrementor", "AXDisclosureTriangle", "AXTab", "AXMenuItem", "AXMenuBarItem",
 ]
 
+private let commandTextRoles: Set<String> = [
+    "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSecureTextField",
+]
+private let commandToggleRoles: Set<String> = ["AXCheckBox", "AXRadioButton", "AXSwitch"]
+
 /// A compact text view of the frontmost window plus the map from its ids and labels
 /// back to elements. Labels and text are never logged: only counts leave this type.
 public struct CommandObservation<Element: Equatable> {
@@ -77,6 +95,9 @@ public struct CommandObservation<Element: Equatable> {
     static var maxIndent: Int { 12 }
     static var maxWindows: Int { 5 }
     static var maxSelected: Int { 200 }
+    /// A text field's current value is shown cut to this many characters (full text is a later `read`).
+    static var maxValue: Int { 60 }
+    static var maxMenus: Int { 12 }
 
     public let text: String
     /// Nodes in the text.
@@ -145,6 +166,8 @@ public struct CommandObservation<Element: Equatable> {
         var label: String
         var actionable: Bool
         var inFocus: Bool
+        /// Printed after the label: ` = "value"` and the `[on] [disabled] [selected]` markers; empty for most nodes.
+        var state: String
         /// The walk's read counter when the node was read: the key agent chats are resolved by.
         var sequence = 0
         /// The nearest ancestor that is also a candidate.
@@ -167,7 +190,7 @@ public struct CommandObservation<Element: Equatable> {
     ///   - now: a monotonic clock in seconds; the time limit is measured on it.
     public static func build<Source: AXNodeSource>(
         source: Source, appName: String, windows: [Element], focusedWindow: Element?,
-        focusedElement: Element?, selectedText: String?,
+        focusedElement: Element?, selectedText: String?, menuBar: Element? = nil,
         limits: CommandObservationLimits = .standard, now: () -> TimeInterval
     ) -> CommandObservation where Source.Element == Element {
         let rootElement = focusedWindow ?? windows.first
@@ -234,7 +257,7 @@ public struct CommandObservation<Element: Equatable> {
             idBySequence[c.sequence] = id
             if let f = focusedElement, c.element == f { focusedID = id }
             if !c.label.isEmpty { byLabel[c.label, default: []].append(elements.count - 1) }
-            lines.append(String(repeating: "  ", count: min(d, maxIndent)) + "\(id) \(c.role) \(quoted(c.label))")
+            lines.append(String(repeating: "  ", count: min(d, maxIndent)) + "\(id) \(c.role) \(quoted(c.label))" + c.state)
         }
         let selected = selectedText.map { String(collapse($0).prefix(maxSelected)) } ?? ""
         let header = [
@@ -242,16 +265,38 @@ public struct CommandObservation<Element: Equatable> {
             "windows: " + (titles.isEmpty ? "none" : titles.joined(separator: "; ")),
             "focused: \(focusedID)",
             "selected text: " + (selected.isEmpty ? "none" : selected),
-            "tree:",
-        ]
+        ] + menuLine(source: source, menuBar: menuBar) + ["tree:"]
         return CommandObservation(text: (header + lines).joined(separator: "\n"), keptCount: lines.count,
                                   seenCount: seen, cut: cut,
                                   agent: collector.finish(idOf: { _, sequence in idBySequence[sequence] }),
                                   elements: elements, labels: labels, byLabel: byLabel)
     }
 
+    /// `menus: File, Edit, ...`: the top-level menu titles only (no submenu is read), so the model knows menus
+    /// exist. At most `1 + maxMenus` reads, outside the node budget; nothing when the app has no titled menu.
+    private static func menuLine<Source: AXNodeSource>(source: Source, menuBar: Element?) -> [String]
+        where Source.Element == Element {
+        guard let bar = menuBar, let read = source.read(bar) else { return [] }
+        var titles: [String] = []
+        for child in read.children.prefix(maxMenus) {
+            // A failed read (a hung app times out at ~1 s) ends the line: the rest would only time out too.
+            guard let item = source.read(child) else { break }
+            if case let t = clean(item.title ?? item.description ?? ""), !t.isEmpty { titles.append(t) }
+        }
+        return titles.isEmpty ? [] : ["menus: " + titles.joined(separator: ", ")]
+    }
+
+    private static func isSecure(_ node: AXNodeRead<Element>) -> Bool {
+        node.role == "AXSecureTextField" || node.subrole == "AXSecureTextField"
+    }
+
+    /// A text field is named by its title, description or placeholder, never by what the user typed;
+    /// everything else keeps title, else description, else value.
     private static func labelOf(_ node: AXNodeRead<Element>) -> String {
-        for text in [node.title, node.description, node.value] {
+        let sources = node.role.map(commandTextRoles.contains) == true || isSecure(node)
+            ? [node.title, node.description, node.placeholder]
+            : [node.title, node.description, node.value]
+        for text in sources {
             if let text, case let label = clean(text), !label.isEmpty { return label }
         }
         return ""
@@ -270,7 +315,27 @@ public struct CommandObservation<Element: Equatable> {
         let actionable = commandActionableRoles.contains(role)
         guard actionable || !label.isEmpty else { return nil }
         return Candidate(element: element, role: role, label: label, actionable: actionable,
-                         inFocus: inFocus, parent: parent)
+                         inFocus: inFocus, state: stateOf(node, role: role), parent: parent)
+    }
+
+    /// The text after a node's label. A secure field's value is never read into the text.
+    private static func stateOf(_ node: AXNodeRead<Element>, role: String) -> String {
+        var out = ""
+        if commandTextRoles.contains(role), let value = node.value, !value.isEmpty {
+            if isSecure(node) {
+                out += " = ***"
+            } else if case let shown = collapse(String(value.prefix(maxValue * 4))), !shown.isEmpty {
+                // Cut by characters (Cyrillic-safe), after a bounded pre-cut so a whole document is not collapsed.
+                out += " = " + quoted(String(shown.prefix(maxValue)).trimmingCharacters(in: .whitespaces)
+                                     + (shown.count > maxValue ? "…" : ""))
+            }
+        }
+        if commandToggleRoles.contains(role) || node.subrole == "AXSwitch", let n = node.number {
+            out += n == 0 ? " [off]" : n == 2 ? " [mixed]" : " [on]"
+        }
+        if node.enabled == false { out += " [disabled]" }
+        if node.selected == true { out += " [selected]" }
+        return out
     }
 
     /// Candidate indexes to print, in document order: all of them up to the budget, else
