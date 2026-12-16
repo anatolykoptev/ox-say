@@ -824,3 +824,46 @@ final class CommandExecutorTests: XCTestCase {
         XCTAssertEqual(result.failure?.error, "wait until needs: wait until \"text\" [gone] [<= N s]")
     }
 }
+
+// MARK: opening a folder needs no confirm
+extension CommandExecutorTests {
+    private func openWithTemp(_ make: (URL) throws -> URL) async throws -> World {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("opens-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let target = try make(dir)
+        let w = World()
+        _ = await w.executor().run(lines: ["open \"\(target.path)\""])
+        return w
+    }
+
+    /// Mutation: reverting the `isPlainFolder` exemption in ConfirmPolicy -> RED.
+    func testOpeningAPlainFolderNeedsNoConfirm() async throws {
+        let w = try await openWithTemp { dir in
+            let folder = dir.appendingPathComponent("some-folder")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            return folder
+        }
+        XCTAssertTrue(w.questions.isEmpty)
+        XCTAssertEqual(w.calls.count, 1)
+    }
+
+    /// Mutation: treating every directory as plain (dropping the package check) -> RED.
+    func testOpeningAnAppBundleStillAsks() async throws {
+        let w = try await openWithTemp { dir in
+            let app = dir.appendingPathComponent("Thing.app")
+            try FileManager.default.createDirectory(at: app, withIntermediateDirectories: false)
+            return app
+        }
+        XCTAssertEqual(w.questions.count, 1)
+    }
+
+    func testOpeningAFileStillAsks() async throws {
+        let w = try await openWithTemp { dir in
+            let f = dir.appendingPathComponent("a.txt")
+            try "x".write(to: f, atomically: true, encoding: .utf8)
+            return f
+        }
+        XCTAssertEqual(w.questions.count, 1)
+    }
+}
