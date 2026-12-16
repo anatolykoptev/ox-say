@@ -203,6 +203,27 @@ final class CommandVoiceTests: XCTestCase {
         slowController.close()
         slow.finish()
     }
+
+    /// A stop never waits behind a slow correction. Mutation: CommandSessionDriver.stopNow, route stop through `calls` -> RED.
+    func testStopReachesTheSessionWhileACorrectionIsStuck() async {
+        let slow = SlowFirstBackend()
+        slow.correctDelay = 5_000_000_000
+        let c = CommandModeController(driver: CommandSessionDriver(backend: slow), registerKey: { [token] _ in token }, text: words)
+        var seen = 0
+        c.onChange = { seen += 1 }
+        c.keyPressed()
+        c.submit("x")
+        let before = seen
+        slow.emit.yield(.thinking)
+        for _ in 0..<300 where seen == before { try? await Task.sleep(nanoseconds: 10_000_000) }
+        c.voicePartial("Открой Safari.")   // its correct() now blocks for 5 s
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        c.stop()
+        for _ in 0..<30 where slow.stops == 0 { try? await Task.sleep(nanoseconds: 10_000_000) }   // 300 ms
+        XCTAssertEqual(slow.stops, 1, "stop reached the session within 300 ms")
+        c.close()
+        slow.finish()
+    }
 }
 
 /// A backend whose first `correct` is slow, and that models the session's queued correction.
@@ -214,6 +235,9 @@ private final class SlowFirstBackend: CommandSessionBackend {
     private var calls = 0
     private var _queued: String?
     private var _applied = 0
+    private var _stops = 0
+    var correctDelay: UInt64 = 150_000_000
+    var stops: Int { lock.lock(); defer { lock.unlock() }; return _stops }
     var queued: String? { lock.lock(); defer { lock.unlock() }; return _queued }
     var applied: Int { lock.lock(); defer { lock.unlock() }; return _applied }
 
@@ -225,11 +249,11 @@ private final class SlowFirstBackend: CommandSessionBackend {
     }
     func answer(_ text: String) async -> Bool { true }
     func answerConfirm(_ yes: Bool) async {}
-    func stop(_ reason: StopReason) async { finish() }
+    func stop(_ reason: StopReason) async { lock.lock(); _stops += 1; lock.unlock(); finish() }
     func finish() { lock.lock(); let c = release; release = nil; lock.unlock(); c?.resume() }
     func correct(_ text: String, replacing: Bool) async -> Bool {
         lock.lock(); calls += 1; let first = calls == 1; lock.unlock()
-        if first { try? await Task.sleep(nanoseconds: 150_000_000) }
+        if first { try? await Task.sleep(nanoseconds: correctDelay) }
         lock.lock()
         _queued = replacing ? (text.isEmpty ? nil : text) : (_queued.map { $0 + "\n" } ?? "") + text
         _applied += 1

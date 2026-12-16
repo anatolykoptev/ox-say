@@ -33,8 +33,9 @@ public final class CommandSessionDriver {
     /// Stops made only to make room for a correction, still to arrive on the state stream (not shown).
     private var hiddenStops = 0
     private var listener: Task<Void, Never>?
-    /// Every call to the session (stop, answer, correction) goes through here, in the order made, one at a time.
-    private enum Call { case stop, confirm(Bool), reply(String), correct(String, replacing: Bool) }
+    /// Every ordered call to the session (answer, confirm, correction) goes through here, in the order made, one at a time.
+    /// Stop is not here: it never waits behind a slow call.
+    private enum Call { case confirm(Bool), reply(String), correct(String, replacing: Bool) }
     private let calls: AsyncStream<Call>.Continuation
 
     public init(backend: CommandSessionBackend) {
@@ -48,7 +49,6 @@ public final class CommandSessionDriver {
         Task {
             for await call in stream {
                 switch call {
-                case .stop: await backend.stop(.userTookControl)
                 case .confirm(let yes): await backend.answerConfirm(yes)
                 case .reply(let text): _ = await backend.answer(text)
                 case .correct(let text, let replacing): _ = await backend.correct(text, replacing: replacing)
@@ -72,7 +72,7 @@ public final class CommandSessionDriver {
             task += "\n" + text
             nextRequest = task
             hiddenStops += 1
-            calls.yield(.stop)
+            stopNow()
         } else {
             task = text
             start(text)
@@ -93,7 +93,12 @@ public final class CommandSessionDriver {
 
     public func stop() {
         nextRequest = nil
-        calls.yield(.stop)
+        stopNow()
+    }
+
+    /// The safety path: straight to the session at once, never queued behind a correction or an answer.
+    private func stopNow() {
+        Task { [backend] in await backend.stop(.userTookControl) }
     }
 
     private func start(_ request: String) {
