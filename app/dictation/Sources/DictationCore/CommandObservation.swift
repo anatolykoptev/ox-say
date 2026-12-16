@@ -11,9 +11,25 @@ public struct AXNodeRead<Element> {
     /// Screen frame; nil when position or size is missing.
     public var frame: CGRect?
     public var children: [Element]
+    /// AXPlaceholderValue of a text field; nil when absent.
+    public var placeholder: String?
+    /// AXEnabled; nil when the element does not say.
+    public var enabled: Bool?
+    /// AXSelected; nil when the element does not say.
+    public var selected: Bool?
+    /// AXValue when it is a number (checkbox 0/1/2, switch, radio, slider); nil otherwise.
+    public var number: Double?
+    /// AXSubrole (e.g. AXSecureTextField, AXSwitch); nil when absent.
+    public var subrole: String?
 
     public init(role: String?, title: String?, description: String?, value: String?,
-                frame: CGRect?, children: [Element]) {
+                frame: CGRect?, children: [Element], placeholder: String? = nil, enabled: Bool? = nil,
+                selected: Bool? = nil, number: Double? = nil, subrole: String? = nil) {
+        self.placeholder = placeholder
+        self.enabled = enabled
+        self.selected = selected
+        self.number = number
+        self.subrole = subrole
         self.role = role
         self.title = title
         self.description = description
@@ -65,6 +81,11 @@ private let commandActionableRoles: Set<String> = [
     "AXIncrementor", "AXDisclosureTriangle", "AXTab", "AXMenuItem", "AXMenuBarItem",
 ]
 
+private let commandTextRoles: Set<String> = [
+    "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSecureTextField",
+]
+private let commandToggleRoles: Set<String> = ["AXCheckBox", "AXRadioButton", "AXSwitch"]
+
 /// A compact text view of the frontmost window plus the map from its ids and labels
 /// back to elements. Labels and text are never logged: only counts leave this type.
 public struct CommandObservation<Element: Equatable> {
@@ -74,6 +95,9 @@ public struct CommandObservation<Element: Equatable> {
     static var maxIndent: Int { 12 }
     static var maxWindows: Int { 5 }
     static var maxSelected: Int { 200 }
+    /// A text field's current value is shown cut to this many characters (full text is a later `read`).
+    static var maxValue: Int { 60 }
+    static var maxMenus: Int { 12 }
 
     public let text: String
     /// Nodes in the text.
@@ -82,6 +106,8 @@ public struct CommandObservation<Element: Equatable> {
     public let seenCount: Int
     /// Set when a limit stopped the walk; the tree is then partial.
     public let cut: CommandObservationCut?
+    /// Agent chats and editor tabs seen by the same walk (no second traversal).
+    public let agent: AgentChatScan<Element>
     private let elements: [Element]
     private let labels: [String]
     private let roles: [String]
@@ -108,6 +134,11 @@ public struct CommandObservation<Element: Equatable> {
         let key = Self.clean(label)
         guard !key.isEmpty, let hits = byLabel[key] else { return .missing }
         return hits.count == 1 ? .found("e\(hits[0] + 1)") : .ambiguous(hits.count)
+    }
+
+    /// The `e<N>` id an element has in the text; nil when it was not kept.
+    public func id(of element: Element) -> String? {
+        elements.firstIndex(of: element).map { "e\($0 + 1)" }
     }
 
     /// The element whose label is exactly `label` (after the same whitespace collapse),
@@ -141,6 +172,10 @@ public struct CommandObservation<Element: Equatable> {
         var label: String
         var actionable: Bool
         var inFocus: Bool
+        /// Printed after the label: ` = "value"` and the `[on] [disabled] [selected]` markers; empty for most nodes.
+        var state: String
+        /// The walk's read counter when the node was read: the key agent chats are resolved by.
+        var sequence = 0
         /// The nearest ancestor that is also a candidate.
         var parent: Int?
     }
@@ -150,6 +185,7 @@ public struct CommandObservation<Element: Equatable> {
         var parent: Int?
         var inFocus: Bool
         var isRoot: Bool
+        var agent: AgentChatContext<Element>
     }
 
     /// Reads the walked window (the focused one, else the first) and builds the text.
@@ -160,7 +196,7 @@ public struct CommandObservation<Element: Equatable> {
     ///   - now: a monotonic clock in seconds; the time limit is measured on it.
     public static func build<Source: AXNodeSource>(
         source: Source, appName: String, windows: [Element], focusedWindow: Element?,
-        focusedElement: Element?, selectedText: String?, bundleID: String? = nil,
+        focusedElement: Element?, selectedText: String?, menuBar: Element? = nil, bundleID: String? = nil,
         limits: CommandObservationLimits = .standard, now: () -> TimeInterval
     ) -> CommandObservation where Source.Element == Element {
         // A secrets app is not read at all; a private window is read only for its title.
@@ -176,11 +212,12 @@ public struct CommandObservation<Element: Equatable> {
         var seen = 0
         var cut: CommandObservationCut?
         var candidates: [Candidate] = []
+        var collector = AgentChatCollector<Element>(focusedElement: focusedElement)
         var windowFrame: CGRect?
         let started = now()
         var stack: [Pending] = []
         if let root = focusedWindow ?? windows.first {
-            stack.append(Pending(element: root, parent: nil, inFocus: false, isRoot: true))
+            stack.append(Pending(element: root, parent: nil, inFocus: false, isRoot: true, agent: .init()))
         }
         while let item = stack.popLast() {
             if seen >= limits.nodes { cut = .nodeLimit; break }
@@ -188,22 +225,26 @@ public struct CommandObservation<Element: Equatable> {
             seen += 1
             guard let node = item.isRoot ? rootRead : source.read(item.element) else { continue }
             let inFocus = item.inFocus || item.element == focusedElement
+            let agent = collector.visit(element: item.element, node: node, inherited: item.agent, isRoot: item.isRoot,
+                                    sequence: seen)
             var parent = item.parent
             if item.isRoot {
                 windowFrame = node.frame
             } else if let candidate = candidate(of: node, element: item.element, inFocus: inFocus,
                                                 parent: item.parent, window: windowFrame) {
                 candidates.append(candidate)
+                candidates[candidates.count - 1].sequence = seen
                 parent = candidates.count - 1
             }
             // A container wholly outside the window (scrolled away) has nothing to show: its children are not read.
-            if !item.isRoot, !inFocus, let window = windowFrame, window.width > 0, window.height > 0,
+            // Inside a titled chat panel the walk goes on: a background chat is off-window and still has to be found.
+            if !item.isRoot, !inFocus, agent.panel == nil, let window = windowFrame, window.width > 0, window.height > 0,
                let frame = node.frame, frame.width > 0, frame.height > 0 {
                 let overlap = window.intersection(frame)
                 if overlap.isNull || overlap.width <= 0 || overlap.height <= 0 { continue }
             }
             for child in node.children.reversed() {
-                stack.append(Pending(element: child, parent: parent, inFocus: inFocus, isRoot: false))
+                stack.append(Pending(element: child, parent: parent, inFocus: inFocus, isRoot: false, agent: agent))
             }
         }
         let kept = select(candidates)
@@ -214,6 +255,7 @@ public struct CommandObservation<Element: Equatable> {
         var roles: [String] = []
         var byLabel: [String: [Int]] = [:]
         var focusedID = "none"
+        var idBySequence: [Int: String] = [:]
         for index in kept {
             let c = candidates[index]
             var ancestor = c.parent
@@ -224,9 +266,10 @@ public struct CommandObservation<Element: Equatable> {
             labels.append(c.label)
             roles.append(c.role)
             let id = "e\(elements.count)"
+            idBySequence[c.sequence] = id
             if let f = focusedElement, c.element == f { focusedID = id }
             if !c.label.isEmpty { byLabel[c.label, default: []].append(elements.count - 1) }
-            lines.append(String(repeating: "  ", count: min(d, maxIndent)) + "\(id) \(c.role) \(quoted(c.label))")
+            lines.append(String(repeating: "  ", count: min(d, maxIndent)) + "\(id) \(c.role) \(quoted(c.label))" + c.state)
         }
         let selected = selectedText.map { String(collapse($0).prefix(maxSelected)) } ?? ""
         let header = [
@@ -234,21 +277,44 @@ public struct CommandObservation<Element: Equatable> {
             "windows: " + (titles.isEmpty ? "none" : titles.joined(separator: "; ")),
             "focused: \(focusedID)",
             "selected text: " + (selected.isEmpty ? "none" : selected),
-            "tree:",
-        ]
+        ] + menuLine(source: source, menuBar: menuBar) + ["tree:"]
         return CommandObservation(text: (header + lines).joined(separator: "\n"), keptCount: lines.count,
-                                  seenCount: seen, cut: cut, elements: elements, labels: labels, roles: roles,
-                                  byLabel: byLabel)
+                                  seenCount: seen, cut: cut,
+                                  agent: collector.finish(idOf: { _, sequence in idBySequence[sequence] }),
+                                  elements: elements, labels: labels, roles: roles, byLabel: byLabel)
+    }
+
+    /// `menus: File, Edit, ...`: the top-level menu titles only (no submenu is read), so the model knows menus
+    /// exist. At most `1 + maxMenus` reads, outside the node budget; nothing when the app has no titled menu.
+    private static func menuLine<Source: AXNodeSource>(source: Source, menuBar: Element?) -> [String]
+        where Source.Element == Element {
+        guard let bar = menuBar, let read = source.read(bar) else { return [] }
+        var titles: [String] = []
+        for child in read.children.prefix(maxMenus) {
+            // A failed read (a hung app times out at ~1 s) ends the line: the rest would only time out too.
+            guard let item = source.read(child) else { break }
+            if case let t = clean(item.title ?? item.description ?? ""), !t.isEmpty { titles.append(t) }
+        }
+        return titles.isEmpty ? [] : ["menus: " + titles.joined(separator: ", ")]
     }
 
     /// The whole observation of a window that must not be read: one line, no elements.
     private static func withheld() -> CommandObservation {
-        CommandObservation(text: ConfirmPolicy.withheldLine, keptCount: 0, seenCount: 0, cut: nil, elements: [],
-                           labels: [], roles: [], byLabel: [:])
+        CommandObservation(text: ConfirmPolicy.withheldLine, keptCount: 0, seenCount: 0, cut: nil, agent: AgentChatScan(),
+                           elements: [], labels: [], roles: [], byLabel: [:])
     }
 
+    private static func isSecure(_ node: AXNodeRead<Element>) -> Bool {
+        node.role == "AXSecureTextField" || node.subrole == "AXSecureTextField"
+    }
+
+    /// A text field is named by its title, description or placeholder, never by what the user typed;
+    /// everything else keeps title, else description, else value.
     private static func labelOf(_ node: AXNodeRead<Element>) -> String {
-        for text in [node.title, node.description, node.value] {
+        let sources = node.role.map(commandTextRoles.contains) == true || isSecure(node)
+            ? [node.title, node.description, node.placeholder]
+            : [node.title, node.description, node.value]
+        for text in sources {
             if let text, case let label = clean(text), !label.isEmpty { return label }
         }
         return ""
@@ -267,7 +333,27 @@ public struct CommandObservation<Element: Equatable> {
         let actionable = commandActionableRoles.contains(role)
         guard actionable || !label.isEmpty else { return nil }
         return Candidate(element: element, role: role, label: label, actionable: actionable,
-                         inFocus: inFocus, parent: parent)
+                         inFocus: inFocus, state: stateOf(node, role: role), parent: parent)
+    }
+
+    /// The text after a node's label. A secure field's value is never read into the text.
+    private static func stateOf(_ node: AXNodeRead<Element>, role: String) -> String {
+        var out = ""
+        if commandTextRoles.contains(role), let value = node.value, !value.isEmpty {
+            if isSecure(node) {
+                out += " = ***"
+            } else if case let shown = collapse(String(value.prefix(maxValue * 4))), !shown.isEmpty {
+                // Cut by characters (Cyrillic-safe), after a bounded pre-cut so a whole document is not collapsed.
+                out += " = " + quoted(String(shown.prefix(maxValue)).trimmingCharacters(in: .whitespaces)
+                                     + (shown.count > maxValue ? "…" : ""))
+            }
+        }
+        if commandToggleRoles.contains(role) || node.subrole == "AXSwitch", let n = node.number {
+            out += n == 0 ? " [off]" : n == 2 ? " [mixed]" : " [on]"
+        }
+        if node.enabled == false { out += " [disabled]" }
+        if node.selected == true { out += " [selected]" }
+        return out
     }
 
     /// Candidate indexes to print, in document order: all of them up to the budget, else

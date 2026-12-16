@@ -81,7 +81,12 @@ func (d *Daemon) produceRoutes(mux *http.ServeMux) {
 
 // decodeStrict decodes a small JSON body, refusing unknown fields (#141.3).
 func decodeStrict(r *http.Request, v any) error {
-	dec := json.NewDecoder(io.LimitReader(r.Body, produceBodyLimit))
+	return decodeStrictFrom(io.LimitReader(r.Body, produceBodyLimit), v)
+}
+
+// decodeStrictFrom is decodeStrict over any reader: one JSON object, unknown fields refused.
+func decodeStrictFrom(body io.Reader, v any) error {
+	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		if errors.Is(err, io.EOF) {

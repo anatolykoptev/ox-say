@@ -22,11 +22,13 @@ final class CommandObservationTests: XCTestCase {
         @discardableResult
         func add(_ role: String, _ title: String? = nil, description: String? = nil, value: String? = nil,
                  frame: CGRect? = CGRect(x: 10, y: 10, width: 50, height: 20),
-                 children: [Int] = []) -> Int {
+                 children: [Int] = [], placeholder: String? = nil, enabled: Bool? = nil,
+                 selected: Bool? = nil, number: Double? = nil, subrole: String? = nil) -> Int {
             let id = next
             next += 1
             nodes[id] = AXNodeRead(role: role, title: title, description: description, value: value,
-                                   frame: frame, children: children)
+                                   frame: frame, children: children, placeholder: placeholder,
+                                   enabled: enabled, selected: selected, number: number, subrole: subrole)
             return id
         }
 
@@ -36,16 +38,188 @@ final class CommandObservationTests: XCTestCase {
     }
 
     private func build(_ tree: FakeTree, windows: [Int], focusedWindow: Int? = nil, focused: Int? = nil,
-                       selected: String? = nil, limits: CommandObservationLimits = .standard,
+                       selected: String? = nil, menuBar: Int? = nil, limits: CommandObservationLimits = .standard,
                        now: @escaping () -> TimeInterval = { 0 }) -> CommandObservation<Int> {
         CommandObservation.build(source: tree, appName: "Calculator", windows: windows,
                                  focusedWindow: focusedWindow, focusedElement: focused,
-                                 selectedText: selected, limits: limits, now: now)
+                                 selectedText: selected, menuBar: menuBar, limits: limits, now: now)
     }
 
     private func treeLines(_ o: CommandObservation<Int>) -> [String] {
         let lines = o.text.components(separatedBy: "\n")
         return Array(lines.drop(while: { $0 != "tree:" }).dropFirst())
+    }
+
+    // MARK: element state and values
+
+    /// The one window with the given children, built and printed as tree lines.
+    private func lines(_ t: FakeTree, _ children: [Int]) -> [String] {
+        let w = t.window("W", children: children)
+        return treeLines(build(t, windows: [w], focusedWindow: w))
+    }
+
+    func testTextFieldShowsLabelAndValueNeverValueAsLabel() {
+        let t = FakeTree()
+        let f = t.add("AXTextField", description: "Subject", value: "Hello")
+        XCTAssertEqual(lines(t, [f]), [#"e1 AXTextField "Subject" = "Hello""#])
+    }
+
+    func testTextFieldPlaceholderIsTheLabelWhenNothingElseNamesIt() {
+        let t = FakeTree()
+        let f = t.add("AXSearchField", value: "cats", placeholder: "Search")
+        XCTAssertEqual(lines(t, [f]), [#"e1 AXSearchField "Search" = "cats""#])
+    }
+
+    func testUnlabelledTextFieldKeepsValueOnlyAsValue() {
+        let t = FakeTree()
+        let f = t.add("AXTextField", value: "abc")
+        let o = build(t, windows: [t.window("W", children: [f])])
+        XCTAssertEqual(treeLines(o), [#"e1 AXTextField "" = "abc""#])
+        XCTAssertEqual(o.id(forLabel: "abc"), .missing)
+    }
+
+    func testEmptyTextFieldValuePrintsNoEquals() {
+        let t = FakeTree()
+        let f = t.add("AXTextField", description: "Name", value: "")
+        XCTAssertEqual(lines(t, [f]), [#"e1 AXTextField "Name""#])
+    }
+
+    func testSecureFieldNeverLeaksItsValue() {
+        let t = FakeTree()
+        let f = t.add("AXTextField", description: "Password", value: "hunter2", subrole: "AXSecureTextField")
+        let g = t.add("AXSecureTextField", description: "PIN", value: "9999")
+        let h = t.add("AXTextField", description: "Empty", value: "", subrole: "AXSecureTextField")
+        let o = build(t, windows: [t.window("W", children: [f, g, h])])
+        XCTAssertEqual(treeLines(o), [#"e1 AXTextField "Password" = ***"#, #"e2 AXSecureTextField "PIN" = ***"#,
+                                      #"e3 AXTextField "Empty""#])
+        XCTAssertFalse(o.text.contains("hunter2") || o.text.contains("9999"))
+    }
+
+    func testSecureFieldWithoutLabelDoesNotUseValueAsLabel() {
+        let t = FakeTree()
+        let f = t.add("AXTextField", value: "hunter2", subrole: "AXSecureTextField")
+        let o = build(t, windows: [t.window("W", children: [f])])
+        XCTAssertFalse(o.text.contains("hunter2"))
+        XCTAssertEqual(o.label(forID: "e1"), "")
+    }
+
+    func testSecureSubroleOutsideTextRolesNeverLabelsByValue() {
+        let t = FakeTree()
+        let f = t.add("AXGroup", value: "hunter2", subrole: "AXSecureTextField")
+        let o = build(t, windows: [t.window("W", children: [f])])
+        XCTAssertFalse(o.text.contains("hunter2"))
+        XCTAssertEqual(o.label(forID: "e1") ?? "", "")
+    }
+
+    func testCheckboxOnOffMixedFromNumericValue() {
+        let t = FakeTree()
+        let on = t.add("AXCheckBox", "Wi-Fi", number: 1)
+        let off = t.add("AXCheckBox", "Bluetooth", number: 0)
+        let mixed = t.add("AXCheckBox", "All", number: 2)
+        let sw = t.add("AXCheckBox", "Dark", number: 1, subrole: "AXSwitch")
+        let radio = t.add("AXRadioButton", "Small", number: 0)
+        XCTAssertEqual(lines(t, [on, off, mixed, sw, radio]), [
+            #"e1 AXCheckBox "Wi-Fi" [on]"#, #"e2 AXCheckBox "Bluetooth" [off]"#, #"e3 AXCheckBox "All" [mixed]"#,
+            #"e4 AXCheckBox "Dark" [on]"#, #"e5 AXRadioButton "Small" [off]"#,
+        ])
+    }
+
+    func testNumericValueOnOtherRolesPrintsNoState() {
+        let t = FakeTree()
+        let slider = t.add("AXSlider", "Volume", number: 0.5)
+        XCTAssertEqual(lines(t, [slider]), [#"e1 AXSlider "Volume""#])
+    }
+
+    func testDisabledAndSelectedMarkers() {
+        let t = FakeTree()
+        let send = t.add("AXButton", "Send", enabled: false)
+        let tab = t.add("AXTab", "Inbox", selected: true)
+        let other = t.add("AXTab", "Sent", enabled: true, selected: false)
+        let both = t.add("AXRow", "Draft", enabled: false, selected: true)
+        XCTAssertEqual(lines(t, [send, tab, other, both]), [
+            #"e1 AXButton "Send" [disabled]"#, #"e2 AXTab "Inbox" [selected]"#, #"e3 AXTab "Sent""#,
+            #"e4 AXRow "Draft" [disabled] [selected]"#,
+        ])
+    }
+
+    func testStateMarkersDoNotChangeTheLabelUsedByPress() {
+        let t = FakeTree()
+        let box = t.add("AXCheckBox", "Wi-Fi", number: 1)
+        let o = build(t, windows: [t.window("W", children: [box])])
+        XCTAssertEqual(o.id(forLabel: "Wi-Fi"), .found("e1"))
+    }
+
+    func testValueIsCappedAtSixtyCharactersWithEllipsis() {
+        let t = FakeTree()
+        let f = t.add("AXTextField", description: "Body", value: String(repeating: "a", count: 61))
+        let exact = t.add("AXTextField", description: "Exact", value: String(repeating: "b", count: 60))
+        XCTAssertEqual(lines(t, [f, exact]), [
+            #"e1 AXTextField "Body" = "\#(String(repeating: "a", count: 60))…""#,
+            #"e2 AXTextField "Exact" = "\#(String(repeating: "b", count: 60))""#,
+        ])
+    }
+
+    func testCyrillicValueIsCutOnCharactersNotBytes() {
+        let t = FakeTree()
+        let f = t.add("AXTextField", description: "Текст", value: String(repeating: "я", count: 70))
+        XCTAssertEqual(lines(t, [f]), [#"e1 AXTextField "Текст" = "\#(String(repeating: "я", count: 60))…""#])
+    }
+
+    func testValueQuotesAndNewlinesAreEscapedAndCollapsed() {
+        let t = FakeTree()
+        let f = t.add("AXTextArea", description: "Note", value: "say \"hi\"\n\nbye")
+        XCTAssertEqual(lines(t, [f]), [#"e1 AXTextArea "Note" = "say \"hi\" bye""#])
+    }
+
+    func testStaticTextStillShowsItsValueAsLabel() {
+        let t = FakeTree()
+        let s = t.add("AXStaticText", value: "42")
+        XCTAssertEqual(lines(t, [s]), [#"e1 AXStaticText "42""#])
+    }
+
+    func testMenuBarLineListsTopLevelTitlesOnly() {
+        let t = FakeTree()
+        let sub = t.add("AXMenuItem", "Hidden item")
+        let file = t.add("AXMenuBarItem", "File", children: [sub])
+        let edit = t.add("AXMenuBarItem", "Edit")
+        let untitled = t.add("AXMenuBarItem")
+        let bar = t.add("AXMenuBar", children: [file, edit, untitled])
+        let w = t.window("W", children: [])
+        let o = build(t, windows: [w], focusedWindow: w, menuBar: bar)
+        XCTAssertTrue(o.text.contains("menus: File, Edit\ntree:"), o.text)
+        XCTAssertFalse(o.text.contains("Hidden item"))
+    }
+
+    func testMenuReadsStopAtTheFirstFailedRead() {
+        let t = FakeTree()
+        let a = t.add("AXMenuBarItem", "File"), b = t.add("AXMenuBarItem", "Edit")
+        let bar = t.add("AXMenuBar", children: [a, b])
+        t.nodes[a] = nil // a hung app: the read fails
+        let w = t.window("W", children: [])
+        let before = t.reads
+        let o = build(t, windows: [w], focusedWindow: w, menuBar: bar)
+        XCTAssertFalse(o.text.contains("menus:"))
+        // window (header+walk share one read) + bar + the failed first title; the second title is never read
+        XCTAssertEqual(t.reads - before, 3)
+    }
+
+    func testNoMenuBarLineWhenAbsentOrEmpty() {
+        let t = FakeTree()
+        let bar = t.add("AXMenuBar")
+        let w = t.window("W", children: [])
+        XCTAssertFalse(build(t, windows: [w], menuBar: bar).text.contains("menus:"))
+        XCTAssertFalse(build(t, windows: [w]).text.contains("menus:"))
+    }
+
+    func testMenuBarIsCappedAndNotCountedInSeen() {
+        let t = FakeTree()
+        let items = (0..<20).map { t.add("AXMenuBarItem", "M\($0)") }
+        let bar = t.add("AXMenuBar", children: items)
+        let w = t.window("W", children: [])
+        let o = build(t, windows: [w], focusedWindow: w, menuBar: bar)
+        XCTAssertTrue(o.text.contains("M11\ntree:"))
+        XCTAssertFalse(o.text.contains("M12"))
+        XCTAssertEqual(o.seenCount, 1)
     }
 
     // MARK: format
@@ -140,16 +314,16 @@ final class CommandObservationTests: XCTestCase {
         ])
     }
 
-    /// The cut comes before the whitespace collapse, so a value that is a whole document is never collapsed in
-    /// full: 160 raw characters of "ab  " cut to 80 are 20 pairs, which collapse to 59 characters (not 80).
-    func testLabelIsCutBeforeItIsCollapsed() {
+    /// A text area's value is shown, not used as its label. The pre-cut comes before the whitespace collapse, so a
+    /// value that is a whole document is never collapsed in full: 240 raw characters of "ab  " become 60 pairs,
+    /// shown cut to 60 characters with the trailing space trimmed.
+    func testTextAreaValueIsPreCutThenCollapsedThenCapped() {
         let t = FakeTree()
-        let doc = t.add("AXTextArea", value: String(repeating: "ab  ", count: 40))
+        let doc = t.add("AXTextArea", value: String(repeating: "ab  ", count: 1000))
         let o = build(t, windows: [t.window("W", children: [doc])])
         let expected = Array(repeating: "ab", count: 20).joined(separator: " ")
-        XCTAssertEqual(expected.count, 59)
-        XCTAssertEqual(treeLines(o), ["e1 AXTextArea \"\(expected)\""])
-        XCTAssertEqual(o.element(forLabel: String(repeating: "ab  ", count: 40)), .found(doc))
+        XCTAssertEqual(treeLines(o), ["e1 AXTextArea \"\" = \"\(expected)…\""])
+        XCTAssertEqual(o.id(forLabel: "ab"), .missing)
     }
 
     func testAKeptNodeUnderADroppedGroupIsIndentedUnderTheKeptAncestor() {

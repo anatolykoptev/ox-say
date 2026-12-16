@@ -23,18 +23,23 @@ final class CommandRunnerTests: XCTestCase {
         func focus(_ e: ResolvedElement) -> Bool { true }
         func setValue(_ e: ResolvedElement, to text: String) -> Bool { true }
         func scroll(_ e: ResolvedElement, dy: Int) -> Bool { true }
-        func open(_ nameOrBundleID: String) async -> Bool { true }
-        func post(_ combo: KeyCombo) {}
-        func type(_ text: String) {}
-        func paste(_ text: String) {}
+        var slowOpen = false
+        func open(_ nameOrBundleID: String) async -> Bool {
+            calls.append("open \(nameOrBundleID)")
+            if slowOpen { try? await Task.sleep(nanoseconds: 300_000_000) }
+            return true
+        }
+        func post(_ combo: KeyCombo) { calls.append("post") }
+        func type(_ text: String) { calls.append("type") }
+        func paste(_ text: String) { calls.append("paste") }
         func settle() async {}
         func sleep(milliseconds: Int) async {}
         func symbolicHotKeys() -> [String: Any]? { nil }
 
-        func runner() -> ExecutorRunner {
+        func runner(stopped: @escaping () -> Bool = { false }) -> ExecutorRunner {
             ExecutorRunner(executor: CommandExecutor(
                 resolver: resolver, ax: self, launcher: self, keys: self, hotkeys: HotkeyTable(source: self),
-                environment: self, settler: self, clock: self,
+                environment: self, settler: self, clock: self, stopped: stopped,
                 confirmGate: { [unowned self] question in questions.append(question); return true }))
         }
     }
@@ -70,6 +75,29 @@ final class CommandRunnerTests: XCTestCase {
         let outcome = await rig.runner().run(lines: stream(["ask : which one?", "press e1"]))
         XCTAssertEqual(outcome, .finished([.ask("which one?")]))
         XCTAssertTrue(rig.calls.isEmpty)
+    }
+
+    /// The production path is the runner, not `run(lines:)`. Mutation: deleting the `stopped()` check at the top of
+    /// `CommandExecutor.execute` -> the key and the press go out -> RED.
+    func testNothingIsPostedThroughTheRunnerOnceStopped() async {
+        let rig = Rig()
+        let outcome = await rig.runner(stopped: { true }).run(lines: stream(["key cmd+n", "press e1", "text : hi"]))
+        XCTAssertTrue(rig.calls.isEmpty, "\(rig.calls)")
+        guard case .failed(_, let error, _) = outcome else { return XCTFail("a stopped run reports its first line as held: \(outcome)") }
+        XCTAssertEqual(error, "stopped by the user")
+    }
+
+    /// Mutation: removing `if Task.isCancelled { break }` -> the buffered lines keep running -> RED.
+    func testACancelledRunDoesNotStartTheLinesStillBuffered() async {
+        let rig = Rig()
+        rig.slowOpen = true
+        let runner = rig.runner()
+        let source = stream(["open A", "open B", "open C"])
+        let task = Task { await runner.run(lines: source) }
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        task.cancel()
+        _ = await task.value
+        XCTAssertEqual(rig.calls, ["open A"])
     }
 
     // MARK: the resolver over a real observation

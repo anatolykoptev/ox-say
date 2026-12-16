@@ -45,9 +45,9 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
          "65": ["enabled": false] as [String: Any]]
     }
 
-    func executor(stopped: @escaping () -> Bool = { false }) -> CommandExecutor {
+    func executor(stopped: @escaping () -> Bool = { false }, focus: CommandFocusGate? = nil) -> CommandExecutor {
         CommandExecutor(resolver: self, ax: self, launcher: self, keys: self, hotkeys: HotkeyTable(source: self),
-                        environment: self, settler: self, clock: self, stopped: stopped,
+                        environment: self, settler: self, clock: self, stopped: stopped, focus: focus,
                         confirmGate: { [unowned self] question in
                             questions.append(question)
                             calls.append("confirm")
@@ -230,6 +230,24 @@ final class CommandExecutorTests: XCTestCase {
         let result = await w.executor(stopped: { true }).run(lines: ["key cmd+n", "text : hi", "press e1"])
         XCTAssertTrue(w.calls.isEmpty)
         XCTAssertNil(result.failure)
+    }
+
+    /// Mutation: dropping `focusLost()` before a key -> the key goes into the wrong app -> RED.
+    func testKeysAreNotPostedWhenTheRunsAppWillNotComeBack() async {
+        let w = World()
+        let gate = CommandFocusGate(ensure: { false }, remember: {})
+        let result = await w.executor(focus: gate).run(lines: ["key cmd+n", "text : hi", "hotkey spotlight_window", "press e1"])
+        XCTAssertEqual(result.failure?.error, "could not return focus to the app the run started in")
+        XCTAssertTrue(w.calls.isEmpty)
+    }
+
+    func testAnAppTheRunOpenedBecomesTheOneKeysGoTo() async {
+        let w = World()
+        var remembered = 0
+        let gate = CommandFocusGate(ensure: { true }, remember: { remembered += 1 })
+        _ = await w.executor(focus: gate).run(lines: ["open Notes", "key cmd+n"])
+        XCTAssertEqual(remembered, 1)
+        XCTAssertEqual(w.calls, ["open Notes", "post 45/8"])
     }
 
     func testAStopDuringAConfirmPostsNothing() async {

@@ -54,6 +54,17 @@ public protocol CommandClock {
     func sleep(milliseconds: Int) async
 }
 
+/// Keeps keys going to the app the run started in. `ensure` brings it back before keys are posted and answers false
+/// when it will not come (fail closed: nothing is typed into the wrong app); `remember` follows an app the run opened.
+public struct CommandFocusGate {
+    public var ensure: () async -> Bool
+    public var remember: () -> Void
+    public init(ensure: @escaping () async -> Bool, remember: @escaping () -> Void) {
+        self.ensure = ensure
+        self.remember = remember
+    }
+}
+
 /// The live state a command depends on, read at the moment it runs.
 public protocol CommandEnvironment {
     var frontmostBundleID: String? { get }
@@ -105,12 +116,14 @@ public final class CommandExecutor {
     private let clock: CommandClock
     private let confirmGate: (String) async -> Bool
     private let stopped: () -> Bool
+    private let focus: CommandFocusGate?
     /// The text last typed or set, capped: what a terminal Enter is about to run.
     private var lastTyped: String?
 
     public init(resolver: ElementResolver, ax: AXActions, launcher: AppLauncher, keys: KeyPoster,
                 hotkeys: HotkeyTable, environment: CommandEnvironment, settler: Settler, clock: CommandClock,
-                stopped: @escaping () -> Bool = { false }, confirmGate: @escaping (String) async -> Bool) {
+                stopped: @escaping () -> Bool = { false }, focus: CommandFocusGate? = nil,
+                confirmGate: @escaping (String) async -> Bool) {
         self.resolver = resolver
         self.ax = ax
         self.launcher = launcher
@@ -121,6 +134,7 @@ public final class CommandExecutor {
         self.clock = clock
         self.confirmGate = confirmGate
         self.stopped = stopped
+        self.focus = focus
     }
 
     /// What one command did.
@@ -180,12 +194,15 @@ public final class CommandExecutor {
         switch command {
         case .open(let name):
             if let refusal = await gate(command, label: name, modelQuestion: modelQuestion, focus: focus) { return refusal }
-            return await launcher.open(name) ? .ok : .error("open \(name): no such app")
+            guard await launcher.open(name) else { return .error("open \(name): no such app") }
+            self.focus?.remember()
+            return .ok
         case .hotkey(let name):
             switch hotkeys.resolve(name) {
             case .failure(let error): return .error(error.message)
             case .success(let combo):
                 if let refusal = await gate(.key(combo), label: nil, modelQuestion: modelQuestion, focus: focus) { return refusal }
+                if let lost = await focusLost() { return lost }
                 keys.post(combo)
                 return .ok
             }
@@ -207,12 +224,14 @@ public final class CommandExecutor {
             if environment.isSecureInputOn { return .error("text: secure input is on") }
             let command_ = String(((lastTyped ?? "") + text).prefix(Self.typedMemory))
             if let refusal = await gate(command, label: command_, modelQuestion: modelQuestion, focus: focus) { return refusal }
+            if let lost = await focusLost() { return lost }
             if text.count > Self.pasteThreshold { keys.paste(text) } else { keys.type(text) }
             lastTyped = command_
             return .ok
         case .key(let combo):
             if environment.isSecureInputOn { return .error("key: secure input is on") }
             if let refusal = await gate(command, label: lastTyped, modelQuestion: modelQuestion, focus: focus) { return refusal }
+            if let lost = await focusLost() { return lost }
             keys.post(combo)
             lastTyped = nil
             return .ok
@@ -275,6 +294,12 @@ public final class CommandExecutor {
         case .ambiguous: return .error("\(verb) \(id): ambiguous element")
         case .missing: return .error("\(verb) \(id): no such element")
         }
+    }
+
+    /// Before keys are posted: the run's app must be frontmost. An error outcome when it will not come back.
+    private func focusLost() async -> Outcome? {
+        guard let focus, !(await focus.ensure()) else { return nil }
+        return .error("could not return focus to the app the run started in")
     }
 
     /// The confirm an action needs: the policy's own question when it has one, else the model's `confirm` text.
