@@ -329,3 +329,108 @@ final class CommandFlagClientTests: XCTestCase {
         XCTAssertEqual(d.string(forKey: "commandModeStartHook"), "say hi")
     }
 }
+
+// MARK: the session driver
+
+private final class FakeBackend: CommandSessionBackend {
+    let states: AsyncStream<SessionState>
+    let emit: AsyncStream<SessionState>.Continuation
+    private let lock = NSLock()
+    private var _calls: [String] = []
+    private var release: CheckedContinuation<Void, Never>?
+    var calls: [String] { lock.lock(); defer { lock.unlock() }; return _calls }
+
+    init() { (states, emit) = AsyncStream.makeStream(of: SessionState.self) }
+
+    private func note(_ call: String) { lock.lock(); _calls.append(call); lock.unlock() }
+
+    /// A run lasts until `stop` or `finish`.
+    func run(request: String) async -> SessionState {
+        note("run:\(request)")
+        await withCheckedContinuation { c in lock.lock(); release = c; lock.unlock() }
+        return .done(nil)
+    }
+    func answer(_ text: String) async -> Bool { note("answer:\(text)"); return true }
+    func answerConfirm(_ yes: Bool) async { note("confirm:\(yes)") }
+    func stop(_ reason: StopReason) async {
+        note("stop:\(reason.rawValue)")
+        emit.yield(.stopped(reason))
+        finish()
+    }
+    func finish() { lock.lock(); let c = release; release = nil; lock.unlock(); c?.resume() }
+}
+
+@MainActor
+final class CommandSessionDriverTests: XCTestCase {
+    private func wait(_ what: String, _ condition: @escaping () -> Bool) async {
+        for _ in 0..<200 where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(condition(), what)
+    }
+
+    private func snapshot(after states: [SessionState], user: Bool = false) -> CommandSnapshot {
+        states.reduce(CommandSnapshot()) { CommandSessionDriver.snapshot(after: $0, state: $1, userStopped: user) }
+    }
+
+    func testStatesMapToWhatThePillShows() {
+        XCTAssertEqual(snapshot(after: [.observing]).state, .thinking)
+        XCTAssertEqual(snapshot(after: [.thinking, .running(0)]).state, .acting)
+        XCTAssertEqual(snapshot(after: [.busy]).state, .waiting)
+        XCTAssertEqual(snapshot(after: [.running(0), .said("Opening")]), CommandSnapshot(state: .acting, say: "Opening"))
+        XCTAssertEqual(snapshot(after: [.confirming("Send?")]).question, CommandQuestion(kind: .confirm, text: "Send?"))
+        XCTAssertEqual(snapshot(after: [.asking("Which?")]).question, CommandQuestion(kind: .ask, text: "Which?"))
+        XCTAssertNil(snapshot(after: [.asking("Which?"), .observing]).question, "the next state clears the question")
+        XCTAssertEqual(snapshot(after: [.done("408")]), CommandSnapshot(state: .done, say: "408"))
+        XCTAssertEqual(snapshot(after: [.said("Opening"), .done(nil)]).say, "Opening", "the last say stays")
+        XCTAssertEqual(snapshot(after: [.done("408"), .observing]).say, nil, "a new run starts without the last run's line")
+    }
+
+    func testEndsAndHeldReasonsAreCarriedAsCodes() {
+        XCTAssertEqual(snapshot(after: [.stopped(.focusLost)]).state, .stopped("focusLost"))
+        XCTAssertEqual(snapshot(after: [.stopped(.userTookControl)], user: true).state, .stopped("user"))
+        XCTAssertEqual(snapshot(after: [.failed("model_busy")]).state, .held("model_busy"))
+        XCTAssertEqual(snapshot(after: [.failed("dictation")]).state, .held("dictation"))
+        XCTAssertEqual(snapshot(after: [.failed("truncated")]).state, .stopped("truncated"))
+        XCTAssertEqual(snapshot(after: [.modelUnavailable(L10nKey.commandModelLowMemory.text)]).state, .held("memory"))
+        XCTAssertEqual(snapshot(after: [.modelUnavailable(L10nKey.commandModelNotInstalled.text)]).state, .held("not_installed"))
+        XCTAssertEqual(snapshot(after: [.modelUnavailable("x")]).state, .held("other"))
+        XCTAssertEqual(snapshot(after: [.disabled]).state, .stopped("disabled"))
+    }
+
+    /// Mutation: submit, start a second run instead of stopping the first -> RED.
+    func testATypedLineDuringARunStopsItAndStartsOneWithTheCorrection() async {
+        let backend = FakeBackend()
+        let driver = CommandSessionDriver(backend: backend)
+        var seen: [CommandSnapshot] = []
+        driver.onChange = { seen.append($0) }
+        driver.submit("open Calculator")
+        await wait("first run") { backend.calls == ["run:open Calculator"] }
+        backend.emit.yield(.running(0))
+        driver.submit("and add 2 and 3")
+        await wait("restart") { backend.calls.count == 3 }
+        XCTAssertEqual(backend.calls, ["run:open Calculator", "stop:userTookControl", "run:open Calculator\nand add 2 and 3"])
+        XCTAssertFalse(seen.contains { $0.state == .stopped("userTookControl") }, "the stop that makes room is not shown")
+        backend.finish()
+    }
+
+    func testTheStopButtonStopsForGoodAndReadsAsTheUsersOwn() async {
+        let backend = FakeBackend()
+        let driver = CommandSessionDriver(backend: backend)
+        var seen: [CommandSnapshot] = []
+        driver.onChange = { seen.append($0) }
+        driver.submit("task")
+        await wait("run") { backend.calls == ["run:task"] }
+        driver.stop()
+        await wait("stopped") { seen.last?.state == .stopped("user") }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(backend.calls, ["run:task", "stop:userTookControl"], "no new run follows a stop")
+    }
+
+    func testAnswersReachTheSession() async {
+        let backend = FakeBackend()
+        let driver = CommandSessionDriver(backend: backend)
+        driver.answer(.confirm(true))
+        driver.answer(.reply("the second"))
+        await wait("answers") { backend.calls.count == 2 }
+        XCTAssertEqual(Set(backend.calls), ["confirm:true", "answer:the second"])
+    }
+}

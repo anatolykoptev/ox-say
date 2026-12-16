@@ -309,3 +309,132 @@ public final class CommandModeController {
         onChange?(next)
     }
 }
+
+// MARK: the session driver
+
+/// The part of `CommandSession` the driver uses; the actor conforms below, a test supplies its own.
+public protocol CommandSessionBackend: AnyObject {
+    var states: AsyncStream<SessionState> { get }
+    func run(request: String) async -> SessionState
+    func answer(_ text: String) async -> Bool
+    func answerConfirm(_ yes: Bool) async
+    func stop(_ reason: StopReason) async
+}
+
+extension CommandSession: CommandSessionBackend {}
+
+/// Turns a session's states into the pill's snapshots (`CommandSnapshot`) and the pill's calls into session calls. A
+/// task starts a run; a typed line during a run is a correction: the run is stopped and a new one starts at once with
+/// the task and the correction together (the session keeps no run open for a second request). The Stop button's stop
+/// reads as the user's own, not as a takeover.
+@MainActor
+public final class CommandSessionDriver: CommandSessionDriving {
+    public var onChange: ((CommandSnapshot) -> Void)?
+
+    private let backend: CommandSessionBackend
+    private var snapshot = CommandSnapshot()
+    private var running = false
+    private var task = ""
+    /// A correction waits here for the stopped run to end.
+    private var nextRequest: String?
+    private var userStopped = false
+    private var listener: Task<Void, Never>?
+
+    public init(backend: CommandSessionBackend) {
+        self.backend = backend
+        let states = backend.states
+        listener = Task { [weak self] in
+            for await state in states { self?.received(state) }
+        }
+    }
+
+    deinit { listener?.cancel() }
+
+    public func submit(_ text: String) {
+        if running {
+            nextRequest = task + "\n" + text
+            task = nextRequest ?? task
+            Task { await backend.stop(.userTookControl) }
+        } else {
+            task = text
+            start(text)
+        }
+    }
+
+    public func answer(_ answer: CommandAnswer) {
+        Task {
+            switch answer {
+            case .confirm(let yes): await backend.answerConfirm(yes)
+            case .reply(let text): _ = await backend.answer(text)
+            }
+        }
+    }
+
+    public func stop() {
+        userStopped = true
+        nextRequest = nil
+        Task { await backend.stop(.userTookControl) }
+    }
+
+    private func start(_ request: String) {
+        running = true
+        userStopped = false
+        Task { [weak self, backend] in
+            _ = await backend.run(request: request)
+            self?.runEnded()
+        }
+    }
+
+    private func runEnded() {
+        running = false
+        if let next = nextRequest {
+            nextRequest = nil
+            start(next)
+        }
+    }
+
+    private func received(_ state: SessionState) {
+        // A stop that only makes room for a correction is not shown.
+        if case .stopped = state, nextRequest != nil { return }
+        let next = Self.snapshot(after: snapshot, state: state, userStopped: userStopped)
+        guard next != snapshot else { return }
+        snapshot = next
+        onChange?(next)
+    }
+
+    /// One state's effect on what the pill shows. A `say` line stays up until the next one; a question is cleared by
+    /// any later state.
+    static func snapshot(after old: CommandSnapshot, state: SessionState, userStopped: Bool) -> CommandSnapshot {
+        var out = CommandSnapshot(state: old.state, say: old.say, question: nil)
+        switch state {
+        case .idle: out = CommandSnapshot()
+        case .observing, .thinking: out.state = .thinking
+        case .running: out.state = .acting
+        case .busy: out.state = .waiting
+        case .said(let text): out.say = text
+        case .asking(let text):
+            out.state = .waiting
+            out.question = CommandQuestion(kind: .ask, text: text)
+        case .confirming(let text):
+            out.state = .waiting
+            out.question = CommandQuestion(kind: .confirm, text: text)
+        case .done(let result):
+            out.state = .done
+            if let result, !result.isEmpty { out.say = result }
+        case .stopped(let reason): out.state = .stopped(userStopped ? "user" : reason.rawValue)
+        case .failed(let code):
+            switch code {
+            case "model_busy", "dictation", "notes", "command": out.state = .held(code)
+            default: out.state = .stopped(code)
+            }
+        case .modelUnavailable(let text):
+            out.state = .held(text == L10nKey.commandModelLowMemory.text ? "memory"
+                                : text == L10nKey.commandModelNotInstalled.text ? "not_installed" : "other")
+        case .disabled: out.state = .stopped("disabled")
+        case .limit: out.state = .stopped("limit")
+        }
+        // A new run starts clean: the last run's line is not this run's.
+        if case .observing = state, old.state.isFinished { out.say = nil }
+        return out
+    }
+}
