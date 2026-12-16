@@ -112,8 +112,16 @@ final class FocusRestoreTests: XCTestCase {
 
 private final class FakePoster: ReleasePoster {
     var log: [String] = []
-    func postKeyUp(keyCode: Int64) { log.append("key\(keyCode)") }
-    func postMouseUp(button: Int, x: Double, y: Double) { log.append("mouse\(button)@\(Int(x)),\(Int(y))") }
+    /// While true every release fails and posts nothing.
+    var failing = false
+    func postKeyUp(keyCode: Int64) -> Bool {
+        if failing { return false }
+        log.append("key\(keyCode)"); return true
+    }
+    func postMouseUp(button: Int, x: Double, y: Double) -> Bool {
+        if failing { return false }
+        log.append("mouse\(button)@\(Int(x)),\(Int(y))"); return true
+    }
 }
 
 final class ReleaseAllTests: XCTestCase {
@@ -257,5 +265,123 @@ final class CommandEventMarkerTests: XCTestCase {
         XCTAssertEqual(mapped, CommandEvent(kind: .keyDown, keyCode: 53, flags: 0, isOurs: true, time: 1))
         XCTAssertNil(CommandEvent(type: .keyUp, event: e, time: 1))
         XCTAssertNil(CommandEvent(type: .flagsChanged, event: e, time: 1))
+    }
+}
+
+private func move(_ t: TimeInterval, dx: Double, dy: Double = 0) -> CommandEvent {
+    CommandEvent(kind: .mouseMove, isOurs: false, time: t, dx: dx, dy: dy)
+}
+
+final class StopLayerFailClosedTests: XCTestCase {
+    /// Mutation: TakeoverDetector.feed, drop the `isRepeat` early return -> RED.
+    func testAnAutorepeatIsHeldNotANewTakeover() {
+        let d = TakeoverDetector()
+        XCTAssertEqual(d.feed(CommandEvent(kind: .keyDown, keyCode: 0, isOurs: false, time: 0, isRepeat: true)), .held)
+        XCTAssertEqual(d.feed(CommandEvent(kind: .keyDown, keyCode: 53, isOurs: false, time: 0, isRepeat: true)), .held,
+                       "a held Esc does not stop twice")
+        XCTAssertEqual(d.feed(key(0)), .pause)
+    }
+
+    /// Mutation: StopController.feed, drop the `.held` branch -> RED (a repeat after resume pauses again).
+    func testARepeatAfterResumeDoesNotPauseAgainButKeepsAPauseAlive() {
+        let p = FakePoster()
+        var now = 0.0
+        var pauses = 0
+        let c = StopController(release: ReleaseAll(poster: p), clock: { now }, onPause: { pauses += 1 }, onStop: { _ in })
+        c.start()
+        c.feed(key(0))
+        now = 5
+        c.feed(CommandEvent(kind: .keyDown, isOurs: false, time: 5, isRepeat: true))
+        XCTAssertEqual(c.lastInput, 5, "the person still holds the key: the quiet restarts")
+        c.resume()
+        now = 6
+        c.feed(CommandEvent(kind: .keyDown, isOurs: false, time: 6, isRepeat: true))
+        XCTAssertEqual(pauses, 1)
+        XCTAssertFalse(c.halted)
+        XCTAssertEqual(c.lastInput, -.infinity)
+    }
+
+    /// Mutation: TakeoverDetector, compare against 0 instead of `deadband` -> RED.
+    func testASmallPointerBrushIsNotATakeoverAndALargerMotionIs() {
+        let d = TakeoverDetector()
+        XCTAssertEqual(d.feed(move(0, dx: 2)), .none)
+        XCTAssertEqual(d.feed(move(0.05, dx: 2)), .none, "4 pt so far")
+        XCTAssertEqual(d.feed(move(0.1, dx: 3)), .pause, "7 pt adds up past the deadband")
+        let e = TakeoverDetector()
+        XCTAssertEqual(e.feed(move(0, dx: 40)), .pause)
+    }
+
+    /// Mutation: TakeoverDetector, drop the `motionGap` reset -> RED (slow drift adds up over minutes).
+    func testSlowDriftDoesNotAddUp() {
+        let d = TakeoverDetector()
+        for i in 0..<20 { XCTAssertEqual(d.feed(move(Double(i), dx: 2)), .none) }
+    }
+
+    func testClicksAndScrollsAreNeverUnderTheDeadband() {
+        XCTAssertEqual(TakeoverDetector().feed(mouse(0)), .pause)
+    }
+
+    /// Mutation: CommandEvent.init(type:), map a move to `.mouse` -> RED.
+    func testAMoveEventCarriesItsDelta() {
+        let e = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: .zero, mouseButton: .left)!
+        e.setDoubleValueField(.mouseEventDeltaX, value: 3)
+        e.setDoubleValueField(.mouseEventDeltaY, value: -4)
+        XCTAssertEqual(CommandEvent(type: .mouseMoved, event: e, time: 1), CommandEvent(kind: .mouseMove, isOurs: false, time: 1, dx: 3, dy: -4))
+        let k = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!
+        k.setIntegerValueField(.keyboardEventAutorepeat, value: 1)
+        XCTAssertEqual(CommandEvent(type: .keyDown, event: k, time: 1)?.isRepeat, true)
+    }
+
+    private func make() -> (StopController, FakePoster) {
+        let p = FakePoster()
+        let r = ReleaseAll(poster: p)
+        r.keyDown(55)
+        let c = StopController(release: r, onStop: { _ in })
+        c.start()
+        return (c, p)
+    }
+
+    /// Mutation: ReleaseAll.releaseAll, drop the re-keeping of failed releases -> RED (a retry finds nothing held).
+    func testAFailedReleaseStaysHeldInTheBooksForARetry() {
+        let p = FakePoster()
+        let r = ReleaseAll(poster: p)
+        r.keyDown(55)
+        p.failing = true
+        XCTAssertFalse(r.releaseAll())
+        p.failing = false
+        XCTAssertTrue(r.releaseAll())
+        XCTAssertEqual(p.log, ["key55"])
+    }
+
+    /// Mutation: StopController.letGo, ignore the result of `releaseAll()` -> RED.
+    func testAFailedReleaseKeepsThePauseUntilARetrySucceeds() {
+        let (c, p) = make()
+        p.failing = true
+        c.feed(key(0))
+        c.resume()
+        XCTAssertTrue(c.isPaused, "keys may still be down: no resume")
+        XCTAssertTrue(c.halted)
+        p.failing = false
+        c.resume()
+        XCTAssertFalse(c.halted)
+        XCTAssertEqual(p.log, ["key55"])
+    }
+
+    /// Mutation: StopController.finish, call `release.releaseAll()` directly instead of `letGo()` -> RED.
+    func testARunThatEndsWithAFailedReleaseEndsPausedNotRunning() {
+        let (c, p) = make()
+        p.failing = true
+        c.finish()
+        XCTAssertTrue(c.halted)
+        XCTAssertTrue(c.isPaused)
+    }
+
+    /// Mutation: StopController.stop, call `release.releaseAll()` directly instead of `letGo()` -> RED.
+    func testAStopWithAFailedReleaseLeavesTheRunHalted() {
+        let (c, p) = make()
+        p.failing = true
+        c.feed(key(0, code: 53))
+        XCTAssertEqual(c.reason, .userStopped)
+        XCTAssertTrue(c.isPaused)
     }
 }

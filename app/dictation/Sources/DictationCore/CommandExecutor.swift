@@ -223,12 +223,8 @@ public final class CommandExecutor {
         // through here again leaves the read to that inner run.
         var judged = command
         if case .confirm(_, let inner) = command { judged = inner }
-        let wrapsRunVerb: Bool
-        switch judged {
-        case .press, .set, .text, .key, .open, .hotkey, .openTarget, .menu: wrapsRunVerb = judged != command
-        default: wrapsRunVerb = false
-        }
-        let focus = !wrapsRunVerb && Self.looksAtScreen(judged) ? environment.focus : FocusSnapshot()
+        let wrapsRunVerb = judged != command && judged.traits.gated
+        let focus = !wrapsRunVerb && judged.traits.readsFocus ? environment.focus : FocusSnapshot()
         if !wrapsRunVerb, let refusal = refusal(for: judged, elementRole: nil, focus: focus) { return .error(refusal.message) }
         switch command {
         case .open(let name):
@@ -307,14 +303,10 @@ public final class CommandExecutor {
         case .wait(.until(let text, let gone, let seconds)):
             return await waitUntil(text, gone: gone, seconds: seconds)
         case .confirm(let question, let inner):
-            switch inner {
-            case .press, .set, .text, .key, .open, .hotkey, .openTarget, .menu:
-                return await execute(inner, modelQuestion: question)
-            default:
-                guard await confirmGate(question) else { return .error("confirm declined by the user") }
-                if stopped() { return .error("stopped by the user") }
-                return await execute(inner, modelQuestion: nil)
-            }
+            if inner.traits.gated { return await execute(inner, modelQuestion: question) }
+            guard await confirmGate(question) else { return .error("confirm declined by the user") }
+            if stopped() { return .error("stopped by the user") }
+            return await execute(inner, modelQuestion: nil)
         case .say(let text): return .event(.say(text), ends: false)
         case .ask(let text): return .event(.ask(text), ends: true)
         case .done(let text): return .event(.done(text), ends: true)
@@ -377,13 +369,6 @@ public final class CommandExecutor {
     private func refusal(for command: Command, elementRole: String?, focus: FocusSnapshot) -> ActionRefusal? {
         ConfirmPolicy.refusal(for: command, elementRole: elementRole, frontmostBundleID: environment.frontmostBundleID,
                               focus: focus)
-    }
-
-    private static func looksAtScreen(_ command: Command) -> Bool {
-        switch command {
-        case .press, .focus, .set, .text, .key, .hotkey, .scroll, .menu: return true
-        default: return false
-        }
     }
 
     private func withElement(id: String, verb: String, _ action: (ResolvedElement) -> Outcome) -> Outcome {

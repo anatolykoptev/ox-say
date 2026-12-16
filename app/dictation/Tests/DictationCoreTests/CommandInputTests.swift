@@ -10,8 +10,8 @@ final class CommandInputTests: XCTestCase {
     }
     private final class Poster: ReleasePoster {
         var ups: [Int64] = []
-        func postKeyUp(keyCode: Int64) { ups.append(keyCode) }
-        func postMouseUp(button: Int, x: Double, y: Double) {}
+        func postKeyUp(keyCode: Int64) -> Bool { ups.append(keyCode); return true }
+        func postMouseUp(button: Int, x: Double, y: Double) -> Bool { true }
     }
 
     /// Mutation: dropping `CommandEventMarker.mark` in `keyEvent` -> RED.

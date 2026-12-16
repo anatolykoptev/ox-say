@@ -11,9 +11,10 @@ public enum StopReason: String, Equatable {
 /// Posts the releases. The real poster (the session's) must mark every event it
 /// posts with `CommandEventMarker`, or the stop layer will read the release as
 /// the person's input.
+/// Each returns false when the event could not be made or posted.
 public protocol ReleasePoster {
-    func postKeyUp(keyCode: Int64)
-    func postMouseUp(button: Int, x: Double, y: Double)
+    func postKeyUp(keyCode: Int64) -> Bool
+    func postMouseUp(button: Int, x: Double, y: Double) -> Bool
 }
 
 /// Tracks the keys and buttons a run holds down, so a stop can let go of all of them.
@@ -43,18 +44,28 @@ public final class ReleaseAll {
         buttons[button] = nil
     }
 
-    /// Idempotent: a second call finds nothing held.
-    public func releaseAll() {
+    /// Idempotent: a second call finds nothing held. False when a release failed: that key or button stays held
+    /// in the books, so the next call tries it again.
+    @discardableResult
+    public func releaseAll() -> Bool {
         lock.lock()
         let heldKeys = keys.reversed() as [Int64]
         let heldButtons = buttons
         keys = []
         buttons = [:]
         lock.unlock()
-        for key in heldKeys { poster.postKeyUp(keyCode: key) }
-        for (button, at) in heldButtons.sorted(by: { $0.key < $1.key }) {
-            poster.postMouseUp(button: button, x: at.x, y: at.y)
+        var failedKeys: [Int64] = []
+        var failedButtons: [Int: (x: Double, y: Double)] = [:]
+        for key in heldKeys where !poster.postKeyUp(keyCode: key) { failedKeys.append(key) }
+        for (button, at) in heldButtons.sorted(by: { $0.key < $1.key }) where !poster.postMouseUp(button: button, x: at.x, y: at.y) {
+            failedButtons[button] = at
         }
+        guard !failedKeys.isEmpty || !failedButtons.isEmpty else { return true }
+        lock.lock()
+        for key in failedKeys.reversed() where !keys.contains(key) { keys.append(key) }
+        for (button, at) in failedButtons where buttons[button] == nil { buttons[button] = at }
+        lock.unlock()
+        return false
     }
 }
 
@@ -73,6 +84,8 @@ public final class StopController {
     private var active = false
     private var answering = false
     private var paused = false
+    /// A release failed: keys may still be held, so the run stays paused until a retry lets go.
+    private var unreleased = false
     private var input = -TimeInterval.infinity
     private var stopReason: StopReason?
     public var reason: StopReason? { lock.lock(); defer { lock.unlock() }; return stopReason }
@@ -97,14 +110,23 @@ public final class StopController {
         active = true
         answering = false
         paused = false
+        unreleased = false
         input = -.infinity
         stopReason = nil
+        takeover.reset()
     }
 
     public func feed(_ event: CommandEvent) {
         let verdict = takeover.feed(event)
         guard verdict != .none else { return }
         if verdict == .stop { return stop(.userStopped) }
+        if verdict == .held {
+            // A held key repeating is not a new takeover, but while paused it means the person is still there.
+            lock.lock()
+            if paused { input = clock() }
+            lock.unlock()
+            return
+        }
         lock.lock()
         guard active, !answering, stopReason == nil else { lock.unlock(); return }
         input = clock()
@@ -112,13 +134,29 @@ public final class StopController {
         paused = true
         lock.unlock()
         guard first else { return }
-        release.releaseAll()
+        letGo()
         onPause()
     }
 
-    /// The quiet is over: the run may post again, and the next input pauses it afresh.
+    /// The quiet is over: the run may post again, and the next input pauses it afresh. Not while a release is still
+    /// failing: the run stays paused and the quiet starts over.
     public func resume() {
-        lock.lock(); paused = false; input = -.infinity; lock.unlock()
+        lock.lock()
+        let retry = unreleased
+        lock.unlock()
+        if retry { letGo() }
+        lock.lock()
+        if unreleased { input = clock() } else { paused = false; input = -.infinity }
+        lock.unlock()
+    }
+
+    /// Releases everything held. A failure leaves the run paused rather than running with a key or button stuck down.
+    private func letGo() {
+        let released = release.releaseAll()
+        lock.lock()
+        unreleased = !released
+        if !released { paused = true }
+        lock.unlock()
     }
 
     /// A question waits for the person's answer: reaching for its button is not a pause. Esc still stops.
@@ -132,7 +170,7 @@ public final class StopController {
     /// Normal end of a run: no reason, nothing emitted, still lets go of everything.
     public func finish() {
         lock.lock(); active = false; paused = false; lock.unlock()
-        release.releaseAll()
+        letGo()
     }
 
     private func stop(_ why: StopReason) {
@@ -141,7 +179,7 @@ public final class StopController {
         active = false
         stopReason = why
         lock.unlock()
-        release.releaseAll()
+        letGo()
         onStop(why)
     }
 }

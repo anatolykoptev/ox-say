@@ -30,7 +30,7 @@ public enum CommandLookResult: Equatable {
 
 /// Where a command session is, for the UI. `failed` carries a reason code, not a sentence: `model_busy`, `dictation`,
 /// `notes`, `command`, `superseded`, `timeout`, `truncated`, `model_error`, `interrupted`, `unreachable`,
-/// `accessibility_off`.
+/// `accessibility_off`, `stop_layer_off`.
 public enum SessionState: Equatable {
     case idle
     case observing
@@ -386,6 +386,13 @@ public actor CommandSession {
         var final = SessionState.limit
         clearPause()
         stopControl?.start()
+        // Fail closed: a run nobody can interrupt does not start.
+        if let control = stopControl, !control.isArmed {
+            control.finish()
+            running = false
+            emit.yield(.failed("stop_layer_off"))
+            return .failed("stop_layer_off")
+        }
 
         turns: for _ in 0..<Self.maxTurns {
             if let reason = stopReason { final = .stopped(reason); break }
@@ -589,11 +596,8 @@ public actor CommandSession {
     static func changesState(before lines: [String]) -> Bool {
         for line in lines {
             guard case .success(let command) = CommandParser.parse(line.trimmingCharacters(in: .whitespacesAndNewlines)) else { continue }
-            switch command {
-            case .done: return false
-            case .say, .ask, .wait, .look: continue
-            default: return true
-            }
+            if case .done = command { return false }
+            if command.traits.acts { return true }
         }
         return false
     }

@@ -166,16 +166,11 @@ public enum ConfirmPolicy {
     /// `text` goes to the focused element, so its role comes from `focus`.
     public static func refusal(for command: Command, elementRole: String?, frontmostBundleID: String?,
                                focus: FocusSnapshot) -> ActionRefusal? {
-        switch command {
-        case .press, .focus, .set, .text, .key, .hotkey, .scroll, .menu:
-            if isWithheld(bundleID: frontmostBundleID, windowTitle: focus.windowTitle) { return .withheld }
-        default: return nil
-        }
-        switch command {
-        case .set where elementRole == "AXSecureTextField": return .secureField
-        case .text where focus.elementRole == "AXSecureTextField": return .secureField
-        default: return nil
-        }
+        guard command.traits.readsFocus else { return nil }
+        if isWithheld(bundleID: frontmostBundleID, windowTitle: focus.windowTitle) { return .withheld }
+        if case .set = command, elementRole == "AXSecureTextField" { return .secureField }
+        if case .text = command, focus.elementRole == "AXSecureTextField" { return .secureField }
+        return nil
     }
 
     /// Menu items that end a session, erase or power down, matched on the folded start of the title
@@ -266,7 +261,8 @@ public enum ConfirmPolicy {
             if containsCardNumber(text) { return .cardNumber }
         case .set(_, let text):
             if containsCardNumber(text) { return .cardNumber }
-        default: break
+        case .hotkey, .focus, .scroll, .look, .wait, .confirm, .say, .ask, .done:
+            break
         }
         return nil
     }

@@ -30,6 +30,9 @@ public protocol CommandStopControl {
     func adoptFrontmost()
     /// When the person last acted, on the session's clock; `-infinity` when never.
     var lastInput: TimeInterval { get }
+    /// After `start`: the stop layer is watching the person's input. False (the monitor did not install): the run
+    /// does not begin.
+    var isArmed: Bool { get }
 }
 
 extension CommandStopControl {
@@ -37,6 +40,7 @@ extension CommandStopControl {
     public func waiting(_ on: Bool) {}
     public func adoptFrontmost() {}
     public var lastInput: TimeInterval { -.infinity }
+    public var isArmed: Bool { true }
 }
 
 extension StopController: CommandStopControl {}

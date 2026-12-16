@@ -67,16 +67,20 @@ public struct CommandReleasePoster: ReleasePoster {
     private let sink: (CGEvent) -> Void
     public init(sink: @escaping (CGEvent) -> Void) { self.sink = sink }
 
-    public func postKeyUp(keyCode: Int64) {
-        CommandInput.keyEvent(keyCode: UInt16(truncatingIfNeeded: keyCode), down: false, flags: []).map(sink)
+    public func postKeyUp(keyCode: Int64) -> Bool {
+        guard let event = CommandInput.keyEvent(keyCode: UInt16(truncatingIfNeeded: keyCode), down: false, flags: []) else { return false }
+        sink(event)
+        return true
     }
 
-    public func postMouseUp(button: Int, x: Double, y: Double) {
+    public func postMouseUp(button: Int, x: Double, y: Double) -> Bool {
         let types: [CGEventType] = [.leftMouseUp, .rightMouseUp, .otherMouseUp]
         let type = types[min(max(button, 0), 2)]
         let event = CGEvent(mouseEventSource: CGEventSource(stateID: .combinedSessionState), mouseType: type,
                             mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: CGMouseButton(rawValue: UInt32(min(max(button, 0), 31))) ?? .left)
-        event.map(CommandEventMarker.mark)
-        event.map(sink)
+        guard let event else { return false }
+        CommandEventMarker.mark(event)
+        sink(event)
+        return true
     }
 }

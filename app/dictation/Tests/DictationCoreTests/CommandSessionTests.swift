@@ -119,6 +119,8 @@ final class CommandSessionTests: XCTestCase {
         let counts = Locked((start: 0, finish: 0, resume: 0, adopt: 0))
         let waits = Locked<[Bool]>([])
         let input = Locked(-TimeInterval.infinity)
+        let armed = Locked(true)
+        var isArmed: Bool { armed.with { $0 } }
         func start() { counts.with { $0.start += 1 } }
         func finish() { counts.with { $0.finish += 1 } }
         func resume() { counts.with { $0.resume += 1 } }
@@ -519,6 +521,20 @@ final class CommandSessionTests: XCTestCase {
         XCTAssertTrue(r.client.all.isEmpty)
         XCTAssertEqual(r.stop.counts.with { $0.start }, 0)
         XCTAssertEqual(r.observer.count, 0)
+    }
+
+    /// Mutation: CommandSession.run, drop the `isArmed` check after `stopControl?.start()` -> RED (the run asks the model).
+    func testWithoutAWorkingStopLayerNothingRuns() async {
+        let r = rig([lines("press e1", "done")])
+        r.stop.armed.with { $0 = false }
+        let final = await r.session.run(request: "x")
+        XCTAssertEqual(final, .failed("stop_layer_off"))
+        XCTAssertTrue(r.client.all.isEmpty, "no model turn, so nothing is posted")
+        XCTAssertEqual(r.stop.counts.with { $0.finish }, 1, "the layer is let go again")
+        XCTAssertEqual(r.observer.count, 0)
+        r.stop.armed.with { $0 = true }
+        let again = await r.session.run(request: "x")
+        XCTAssertNotEqual(again, .failed("stop_layer_off"), "the refusal does not stick")
     }
 
     func testAStopMidRunEndsTheSessionAndTheNextOneStartsClean() async {
