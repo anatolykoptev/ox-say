@@ -11,6 +11,8 @@ public struct CommandDriveArgs: Equatable {
     public var daemon: URL?
     public var timeout: TimeInterval
     public var confirm: Bool
+    /// Approve only a confirm whose question contains this text (case-insensitive, whitespace collapsed); decline the rest.
+    public var confirmMatch: String?
     /// Dev only: also print every model line, each runner outcome and every observation (screen text).
     public var trace = false
 
@@ -21,6 +23,8 @@ public struct CommandDriveArgs: Equatable {
         case badDaemon(String)
         case badTimeout(String)
         case badConfirm(String)
+        case badConfirmMatch
+        case confirmConflict
 
         public var message: String {
             switch self {
@@ -30,11 +34,13 @@ public struct CommandDriveArgs: Equatable {
             case .badDaemon(let value): return "--daemon: not an http(s) URL with a host: \(value)"
             case .badTimeout(let value): return "--timeout: not a positive number of seconds: \(value)"
             case .badConfirm(let value): return "--confirm: expected no or yes, got \(value)"
+            case .badConfirmMatch: return "--confirm-match: text is empty"
+            case .confirmConflict: return "--confirm yes and --confirm-match cannot be combined"
             }
         }
     }
 
-    public static let usage = "usage: OxSayDictation --command-drive [--daemon URL] [--timeout SECONDS] [--confirm no|yes] [--trace] [--] REQUEST..."
+    public static let usage = "usage: OxSayDictation --command-drive [--daemon URL] [--timeout SECONDS] [--confirm no|yes | --confirm-match TEXT] [--trace] [--] REQUEST..."
 
     /// `arguments` is argv without the program name; the `--command-drive` flag may stand anywhere in it.
     public static func parse(_ arguments: [String]) -> Result<CommandDriveArgs, UsageError> {
@@ -73,12 +79,29 @@ public struct CommandDriveArgs: Equatable {
                 case "no": parsed.confirm = false
                 default: return .failure(.badConfirm(raw))
                 }
+            case "--confirm-match":
+                guard let raw = value(argument) else { return .failure(.missingValue(argument)) }
+                guard !Self.collapse(raw).isEmpty else { return .failure(.badConfirmMatch) }
+                parsed.confirmMatch = raw
             default: return .failure(.unknownOption(argument))
             }
         }
+        if parsed.confirm && parsed.confirmMatch != nil { return .failure(.confirmConflict) }
         parsed.request = words.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !parsed.request.isEmpty else { return .failure(.missingRequest) }
         return .success(parsed)
+    }
+}
+
+extension CommandDriveArgs {
+    /// The answer to one confirm question: `--confirm-match` approves only a question containing its text.
+    public func answers(confirm question: String) -> Bool {
+        guard let confirmMatch else { return confirm }
+        return Self.collapse(question).contains(Self.collapse(confirmMatch))
+    }
+
+    fileprivate static func collapse(_ text: String) -> String {
+        text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").lowercased()
     }
 }
 
@@ -131,6 +154,11 @@ public enum CommandDriveTrace {
 }
 
 extension CommandDriveTrace {
+    /// Every confirm question the driver answered, with its decision.
+    public static func confirmDecision(question: String, approved: Bool, tMs: Int) -> String {
+        event("confirm_decision", tMs: tMs, ["question": question, "approved": approved])
+    }
+
     /// `--trace`: one model line, verbatim.
     public static func modelLine(_ text: String, n: Int, tMs: Int) -> String {
         event("line", tMs: tMs, ["n": n, "text": text])
