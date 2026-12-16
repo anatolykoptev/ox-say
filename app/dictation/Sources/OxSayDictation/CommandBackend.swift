@@ -24,7 +24,8 @@ final class CommandScreen: @unchecked Sendable, ScreenTextSource {
         }
         guard let observation = build() else { return CommandObserved(text: "frontmost: none", hash: 0) }
         lock.lock(); current = observation; lock.unlock()
-        return CommandObserved(text: observation.text, hash: observation.text.hashValue, cut: observation.cut != nil)
+        return CommandObserved(text: observation.text, hash: observation.text.hashValue, cut: observation.cut != nil,
+                               skeleton: observation.skeleton)
     }
 
     /// The screen as text for `wait until`. The element map of the running turn is left as it is.
@@ -162,6 +163,20 @@ struct CommandAX: AXActions {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
         return value as? String
+    }
+
+    /// The live element against what the model saw: still there, still enabled, still labelled the same. Electron and
+    /// browsers re-render, and an element id can then point at something else.
+    func revalidate(_ e: ResolvedElement) -> String? {
+        guard let element = handle(e) else { return "the element is gone" }
+        guard let node = AXUIElementNodeSource().read(AXElementHandle(element)) else { return "the element is gone" }
+        var enabled: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &enabled) == .success,
+           let enabled = enabled as? Bool, !enabled { return "the element is disabled" }
+        if let seen = e.label, !seen.isEmpty, CommandObservation<AXElementHandle>.printedLabel(of: node) != seen {
+            return "the element changed since it was read; observe again"
+        }
+        return nil
     }
 
     /// `dy` 0 scrolls the element into view; otherwise by `dy` lines (positive down) through a marked wheel event at

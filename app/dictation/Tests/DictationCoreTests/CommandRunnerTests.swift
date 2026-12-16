@@ -29,6 +29,7 @@ final class CommandRunnerTests: XCTestCase {
             if slowOpen { try? await Task.sleep(nanoseconds: 300_000_000) }
             return true
         }
+        func revalidate(_ e: ResolvedElement) -> String? { nil }
         func openTarget(_ target: String, app: String?) async -> Bool { true }
         func pressMenu(path: [String]) -> MenuOutcome { .pressed }
         func menuStartsAtAppleMenu(_ path: [String]) -> Bool { false }

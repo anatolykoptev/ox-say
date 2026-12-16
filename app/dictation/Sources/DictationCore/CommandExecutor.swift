@@ -20,6 +20,12 @@ public enum ElementLookup: Equatable {
 public protocol ElementResolver {
     func element(forID id: String) -> ElementLookup
     func element(forLabel label: String) -> ElementLookup
+    /// Up to `limit` labels on screen closest to `label`, for the error of a press that found none.
+    func nearLabels(to label: String, limit: Int) -> [String]
+}
+
+extension ElementResolver {
+    public func nearLabels(to label: String, limit: Int) -> [String] { [] }
 }
 
 /// Accessibility actions. Each returns false when the action failed. `press` picks the
@@ -34,6 +40,9 @@ public protocol AXActions {
     func pressMenu(path: [String]) -> MenuOutcome
     /// The path starts at the first menu bar item (the Apple menu), by position: its title is not reliable.
     func menuStartsAtAppleMenu(_ path: [String]) -> Bool
+    /// Read right before a press: why the element can no longer be pressed (gone, disabled, now something else), nil
+    /// when it still is what the model saw. A press on a re-rendered screen must fail, not land elsewhere.
+    func revalidate(_ element: ResolvedElement) -> String?
 }
 
 public protocol AppLauncher {
@@ -346,11 +355,18 @@ public final class CommandExecutor {
         }
         let element: ResolvedElement
         switch lookup {
-        case .missing: return .error("press \(shown): no such element")
+        case .missing:
+            var message = "press \(shown): no such element"
+            if case .label(let label) = ref {
+                let near = resolver.nearLabels(to: label, limit: 3)
+                if !near.isEmpty { message += "; closest labels: " + near.map { "\"\($0)\"" }.joined(separator: ", ") }
+            }
+            return .error(message)
         case .ambiguous(let count): return .error("press \(shown): \(count) elements have this label, use an id")
         case .found(let found): element = found
         }
         if let refusal = await gate(.press(ref), label: element.label, modelQuestion: modelQuestion, focus: focus) { return refusal }
+        if let stale = ax.revalidate(element) { return .error("press \(shown): \(stale)") }
         return ax.press(element) ? .ok : .error("press \(shown): action failed")
     }
 

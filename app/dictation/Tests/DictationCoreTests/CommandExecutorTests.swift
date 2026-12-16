@@ -12,6 +12,9 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
                                            "Отправить": .found(.init(id: "e2", label: "Отправить")),
                                            "Same": .ambiguous(3)]
     var axFails = false
+    var near: [String] = []
+    var revalidation: String?
+    var revalidated: [String] = []
     var frontmostBundleID: String?
     var focusedIsMessageComposer = false
     var isSecureInputOn = false
@@ -38,6 +41,8 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
 
     func element(forID id: String) -> ElementLookup { elements[id].map { .found($0) } ?? .missing }
     func element(forLabel label: String) -> ElementLookup { labels[label] ?? .missing }
+    func nearLabels(to label: String, limit: Int) -> [String] { Array(near.prefix(limit)) }
+    func revalidate(_ e: ResolvedElement) -> String? { revalidated.append(e.id); return revalidation }
     func press(_ e: ResolvedElement) -> Bool { calls.append("press \(e.id)"); return !axFails }
     func focus(_ e: ResolvedElement) -> Bool { calls.append("focus \(e.id)"); return !axFails }
     func setValue(_ e: ResolvedElement, to text: String) -> Bool { calls.append("set \(e.id) \(text)"); return !axFails }
@@ -74,6 +79,33 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
 }
 
 final class CommandExecutorTests: XCTestCase {
+    /// Mutation: dropping the hint from the missing-label error -> RED.
+    func testAMissingLabelNamesTheClosestLabelsOnTheScreen() async {
+        let w = World()
+        w.near = ["Open", "Opened", "Opener", "Fourth"]
+        let result = await w.executor().run(lines: ["press \"Opne\""])
+        XCTAssertEqual(result.failure?.error, "press \"Opne\": no such element; closest labels: \"Open\", \"Opened\", \"Opener\"")
+        XCTAssertEqual(w.calls, [])
+    }
+
+    /// Mutation: removing the `revalidate` call before `ax.press` -> RED.
+    func testAStaleElementIsRefusedRightBeforeThePress() async {
+        let w = World()
+        w.revalidation = "the element is disabled"
+        let result = await w.executor().run(lines: ["press e1"])
+        XCTAssertEqual(result.failure?.error, "press e1: the element is disabled")
+        XCTAssertEqual(w.calls, [], "no press on a stale element")
+        XCTAssertEqual(w.revalidated, ["e1"])
+    }
+
+    func testAConfirmedPressIsRevalidatedOnceBeforeThePress() async {
+        let w = World()
+        let result = await w.executor().run(lines: ["press \"Отправить\""])
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(w.calls, ["confirm", "press e2"])
+        XCTAssertEqual(w.revalidated, ["e2"])
+    }
+
     func testLinesRunInOrder() async {
         let w = World()
         let result = await w.executor().run(lines: ["open Notes", "focus e3", "set e3 : hi", "key cmd+n", "wait 100", "press e1"])
