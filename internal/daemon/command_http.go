@@ -31,6 +31,11 @@ const (
 	commandTurnMax = 2 * time.Minute
 	// commandBusyBudget is the longest a turn waits for a busy model before it gives up with model_busy.
 	commandBusyBudget = 8 * time.Second
+	// commandHostedMaxTokens is the reply limit of a turn on a command server of its own. A hosted reasoning model
+	// cannot switch reasoning off and spends the token budget before the first line, so command.MaxTokens (512) cut
+	// it with no output. The limit stays finite (commandTurnMax and the fallback list still bound the turn) and
+	// lines stream as they are written, so a model that does not reason pays nothing for the headroom.
+	commandHostedMaxTokens = 4096
 	// commandAnalyzeMax bounds an analyze turn: the model reasons about the screenshot before it answers.
 	commandAnalyzeMax = 5 * time.Minute
 	// commandTextMax bounds the request's text fields (everything but the image's base64): the old route limit.
@@ -349,6 +354,9 @@ func checkCommandImage(img *command.Image) (size int, rej *commandReject) {
 // running it, and a retry would repeat or contradict it.
 func (d *Daemon) runCommandTurn(ctx context.Context, req meeting.Request, out commandEventWriter) (commandRun, error) {
 	provider := localHintProvider{d: d, command: true}
+	if d.commandSeparate() && req.MaxTokens < commandHostedMaxTokens {
+		req.MaxTokens = commandHostedMaxTokens
+	}
 	start := time.Now()
 	var run commandRun
 	emit := func(batch []string) {
@@ -371,8 +379,9 @@ func (d *Daemon) runCommandTurn(ctx context.Context, req meeting.Request, out co
 			return run, nil
 		}
 		se, busy := commandBusy(err)
-		if run.lines == 0 && ctx.Err() == nil && (busy || commandUnreachable(err)) && provider.model+1 < nModels && d.commandSeparate() {
-			// The next model of the fallback list answers this turn at once, no wait: nothing has been sent.
+		if run.lines == 0 && ctx.Err() == nil && (busy || commandUnreachable(err) || errors.Is(err, meeting.ErrTruncated)) && provider.model+1 < nModels && d.commandSeparate() {
+			// The next model of the fallback list answers this turn at once, no wait: nothing has been sent. A reply
+			// cut at the token limit before its first line (a reasoning model that spent the budget) counts too.
 			provider.model++
 			run.retries++
 			attempt--

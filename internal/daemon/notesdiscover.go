@@ -866,18 +866,18 @@ func notesPinnedKey(path string) func() (string, error) {
 		// A FIFO or device would block ReadFile until a writer appears: only a regular file is read.
 		info, err := os.Stat(path)
 		if err != nil {
-			return "", fmt.Errorf("the notes key file %s could not be read: %w", path, err)
+			return "", fmt.Errorf("the model key file %s could not be read: %w", path, err)
 		}
 		if !info.Mode().IsRegular() {
-			return "", fmt.Errorf("the notes key file %s is not a regular file", path)
+			return "", fmt.Errorf("the model key file %s is not a regular file", path)
 		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
-			return "", fmt.Errorf("the notes key file %s could not be read: %w", path, err)
+			return "", fmt.Errorf("the model key file %s could not be read: %w", path, err)
 		}
 		key := strings.TrimSpace(string(raw))
 		if key == "" {
-			return "", fmt.Errorf("the notes key file %s is empty", path)
+			return "", fmt.Errorf("the model key file %s is empty", path)
 		}
 		return key, nil
 	}

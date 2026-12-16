@@ -1071,6 +1071,14 @@ func TestCommandURLPinsALoopbackServer(t *testing.T) {
 	if c.CommandURL != "http://127.0.0.1:8099" || c.CommandModelID != "cmd-model" || c.CommandKeyFile != "/tmp/oxk-4917/command.key" || c.NotesURL != "" {
 		t.Fatalf("command trio: %q %q %q notes %q", c.CommandURL, c.CommandModelID, c.CommandKeyFile, c.NotesURL)
 	}
+	// An id list with no usable entry would silently send turns to the notes model.
+	for _, bad := range []string{",", " ", " , ,"} {
+		t.Setenv("OX_SAY_COMMAND_MODEL_ID", bad)
+		if _, err := Load(nil); err == nil || !strings.Contains(err.Error(), "OX_SAY_COMMAND_MODEL_ID") {
+			t.Fatalf("OX_SAY_COMMAND_MODEL_ID=%q accepted: %v", bad, err)
+		}
+	}
+	t.Setenv("OX_SAY_COMMAND_MODEL_ID", "cmd-model")
 	for _, bad := range []string{"http://192.168.1.10:8099", "https://openrouter.ai", "http://127.0.0.1:8099/v1", "127.0.0.1:8099"} {
 		t.Setenv("OX_SAY_COMMAND_URL", bad)
 		if _, err := Load(nil); err == nil || !strings.Contains(err.Error(), "OX_SAY_COMMAND_URL") {

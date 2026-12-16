@@ -183,3 +183,37 @@ func TestCommandModel_MemoryGateDoesNotHoldACloudCommandModel(t *testing.T) {
 		t.Fatalf("a turn on the shared notes model under memory pressure = %v, want held memory", err)
 	}
 }
+
+// A reasoning model that spends its token budget before the first line ends the reply with finish_reason=length and
+// no content: the same turn moves to the next model of the list. Once a line has gone out there is no retry.
+// Mutation: command_http.go runCommandTurn, drop the ErrTruncated clause -> RED (the turn ends "truncated").
+func TestCommandModel_TruncatedBeforeAnyLineFallsBack(t *testing.T) {
+	rig, cmd := newSplitRig(t, func(c *config.Config, _ string) { c.CommandModelID = "thinker-model,writer-model" })
+	cmd.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		cmd.mu.Lock()
+		cmd.bodies = append(cmd.bodies, body)
+		cmd.mu.Unlock()
+		if strings.Contains(string(body), `"thinker-model"`) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		cmdDeltas(w, "open Notes\n")
+	})
+	got := readEvents(t, rig.post(t, context.Background(), cmdBody))
+	wantEvents(t, got, cmdEvent{"line", "open Notes"}, cmdEvent{"done", `{"lines":1}`})
+	if cmd.requests() != 2 || !strings.Contains(string(cmd.bodies[1]), `"writer-model"`) {
+		t.Fatalf("command server saw %d requests, want the truncated model then the writer", cmd.requests())
+	}
+}
+
+// A command server of its own gets reasoning headroom; the notes model keeps the 512-token cap.
+// Mutation: command_http.go runCommandTurn, drop the commandHostedMaxTokens raise -> RED.
+func TestCommandModel_HostedServerGetsReasoningHeadroom(t *testing.T) {
+	rig, cmd := newSplitRig(t, nil)
+	readEvents(t, rig.post(t, context.Background(), cmdBody))
+	if !strings.Contains(string(cmd.bodies[0]), `"max_tokens":4096`) {
+		t.Fatalf("hosted command request lacks max_tokens 4096: %.300s", cmd.bodies[0])
+	}
+}
