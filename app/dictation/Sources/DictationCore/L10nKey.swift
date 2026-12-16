@@ -323,6 +323,8 @@ public enum L10nKey: String, CaseIterable {
     case permMicWhy = "permission.mic.why"
     case permAccessibility = "permission.accessibility"
     case permAccessibilityWhy = "permission.accessibility.why"
+    case permScreenRecording = "permission.screen_recording"
+    case permScreenRecordingWhy = "permission.screen_recording.why"
     case permSystemAudio = "permission.system_audio"
     case permSystemAudioWhy = "permission.system_audio.why"
     case permAllowed = "permission.state.allowed"

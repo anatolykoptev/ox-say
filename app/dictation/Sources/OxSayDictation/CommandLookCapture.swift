@@ -31,7 +31,7 @@ enum CommandLookCapture {
         case unavailable(Reason)
     }
 
-        static var hasPermission: Bool { CGPreflightScreenCaptureAccess() }
+    static var hasPermission: Bool { CGPreflightScreenCaptureAccess() }
 
     /// For the Settings UI only: the capture itself never prompts. Returns whether access
     /// is granted right now (a first grant usually needs an app restart to take effect).

@@ -360,6 +360,8 @@ final class MainWindowSource {
         a.saveSpeakers = { [weak self] id, edits in self?.saveSpeakers(id, edits) }
         a.changeMeetingSetting = { [weak self] change in self?.apply(change) }
         a.openPermissionPane = { pane in
+            // The one prompt for Screen Recording is this click; a look during a command never asks.
+            if pane == .screenRecording, !CommandLookCapture.hasPermission { CommandLookCapture.requestPermission() }
             if let url = URL(string: pane.settingsURL) { NSWorkspace.shared.open(url) }
         }
         a.chooseNotesFolder = { [weak self] in
@@ -731,7 +733,8 @@ final class MainWindowSource {
         case .notDetermined: mic = .notDetermined
         default: mic = .denied
         }
-        model.data.permissions = PermissionModel.items(microphone: mic, accessibility: AXIsProcessTrusted(), notifications: notificationAuth)
+        model.data.permissions = PermissionModel.items(microphone: mic, accessibility: AXIsProcessTrusted(),
+                                                      screenRecording: CommandLookCapture.hasPermission, notifications: notificationAuth)
     }
 
     // MARK: search
