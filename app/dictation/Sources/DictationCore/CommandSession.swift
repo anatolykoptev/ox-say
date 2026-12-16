@@ -161,11 +161,12 @@ public actor CommandSession {
         confirmWaiter = nil
     }
 
-    /// Waits for the screen to settle, at most 5 s. The cheap probe is polled every 150 ms from the start and counts as
-    /// calm after 700 ms unchanged; that is the whole rule without an event source and for an app that posts no
-    /// notifications, so it is never slower than polling alone. Once a notification arrives the rule switches to one
-    /// quiet gap (150 ms) after the last one. No tree walk, and the element map of the running turn is untouched:
-    /// this is what `wait settle` inside a turn calls.
+    /// Waits for the screen to settle, at most 5 s. The cheap probe is polled every 150 ms from the start the whole
+    /// time, and the wait ends at whichever comes first: (a) the probe unchanged for 700 ms, the old rule, or (b) with
+    /// an event source, a 150 ms quiet gap after the last notification. So it is never slower than polling alone, an
+    /// app that posts none or floods them settles as before, and (b) can end the wait while a quiet async load is
+    /// still pending: that is the intended trade, (a) stays the safety net. No tree walk, and the element map of the
+    /// running turn is untouched: this is what `wait settle` inside a turn calls.
     public func waitCalm() async {
         let start = clock()
         let signal = SettleSignal()
@@ -173,19 +174,16 @@ public actor CommandSession {
         let end = events?.begin(onEvent: { signal.mark(clock()) })
         defer { end?() }
         let gate = SettleGate(start: start)
-        var seen: Int?
-        var changed = start
+        var seen = await probe()
+        var changed = clock()
         while true {
-            let now = self.clock()
-            switch gate.step(now: now, lastEvent: signal.latest, cancelled: stopReason != nil || Task.isCancelled) {
+            if clock() - changed >= Self.settleQuiet - 1e-9 { return }
+            switch gate.step(now: clock(), lastEvent: signal.latest, cancelled: stopReason != nil || Task.isCancelled) {
             case .settled, .cancelled: return
-            case .wait(let d): await sleep(d)
-            case .poll:
-                guard let before = seen else { seen = await probe(); changed = self.clock(); continue }
-                if now - changed >= Self.settleQuiet - 1e-9 { return }
-                await sleep(min(Self.settlePoll, Self.settleMax - (now - start)))
+            case .wait(let d):
+                await sleep(d)
                 let next = await probe()
-                if next != before { changed = self.clock() }
+                if next != seen { changed = clock() }
                 seen = next
             }
         }

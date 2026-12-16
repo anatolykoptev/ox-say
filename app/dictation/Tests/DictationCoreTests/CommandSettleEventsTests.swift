@@ -17,8 +17,9 @@ final class CommandSettleEventsTests: XCTestCase {
         var onEvent: (@Sendable () -> Void)?
         let available: Bool
         let every: TimeInterval?
-        init(events: [TimeInterval] = [], every: TimeInterval? = nil, available: Bool = true) {
-            self.available = available; self.every = every
+        let probeChanges: Bool
+        init(events: [TimeInterval] = [], every: TimeInterval? = nil, available: Bool = true, probeChanges: Bool = false) {
+            self.available = available; self.every = every; self.probeChanges = probeChanges
             state.with { $0.pending = events; $0.nextEvery = every ?? .infinity }
         }
         var now: TimeInterval { state.with { $0.now } }
@@ -44,7 +45,7 @@ final class CommandSettleEventsTests: XCTestCase {
             }
             state.with { $0.now = target }
         }
-        func probe() async -> Int { state.with { $0.probes += 1; return 7 } }
+        func probe() async -> Int { state.with { $0.probes += 1; return probeChanges ? $0.probes : 7 } }
     }
 
     private func session(_ w: World, source: Bool = true) -> CommandSession {
@@ -64,7 +65,7 @@ final class CommandSettleEventsTests: XCTestCase {
         let w = World(events: [0.05, 0.12])
         await session(w).waitCalm()
         XCTAssertEqual(w.now, 0.27, accuracy: 1e-9, "was a flat 0.75 s of polling")
-        XCTAssertEqual(w.probes, 2, "the poll runs only until the first notification: a baseline and one tick")
+        XCTAssertEqual(w.probes, 3, "the probe is read all along; it is the safety net")
         XCTAssertEqual(w.begins, 1)
         XCTAssertEqual(w.ends, 1)
     }
@@ -85,11 +86,20 @@ final class CommandSettleEventsTests: XCTestCase {
         XCTAssertEqual(w.probes, 6)
     }
 
-    func testTheCapHoldsAndTearsDownWhileNotificationsNeverStop() async {
+    /// A flood of notifications (a clock, a progress bar) never reaches a quiet gap; the stable probe settles it at the
+    /// old 0.75 s. Mutation: not polling the probe once a notification has arrived (the 5 s cap) -> RED.
+    func testAFloodWithAStableProbeSettlesAsTheOldPollDid() async {
         let w = World(every: 0.1)
         await session(w).waitCalm()
+        XCTAssertEqual(w.now, 0.75, accuracy: 1e-6)
+        XCTAssertLessThanOrEqual(w.probes, 8, "the sleeps shorten to the quiet gap's edge, so a probe or two more than the poll alone")
+        XCTAssertEqual(w.ends, 1)
+    }
+
+    func testTheCapHoldsAndTearsDownWhileNotificationsAndTheProbeNeverStop() async {
+        let w = World(every: 0.1, probeChanges: true)
+        await session(w).waitCalm()
         XCTAssertEqual(w.now, 5, accuracy: 1e-6)
-        XCTAssertLessThanOrEqual(w.probes, 2)
         XCTAssertEqual(w.ends, 1)
     }
 
@@ -101,7 +111,7 @@ final class CommandSettleEventsTests: XCTestCase {
         t.cancel()
         await t.value
         XCTAssertEqual(w.now, 0, accuracy: 1e-9)
-        XCTAssertEqual(w.probes, 0)
+        XCTAssertLessThanOrEqual(w.probes, 1)
         XCTAssertEqual(w.begins, w.ends)
     }
 }

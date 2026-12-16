@@ -30,10 +30,14 @@ struct AXScreenEvents: ScreenEventSource {
             return nil
         }
         let root = AXUIElementCreateApplication(app.processIdentifier)
-        AXUIElementSetMessagingTimeout(root, 0.3)
+        // Registration must not hold the settle: each call gets 100 ms and the loop stops after 100 ms in all. The
+        // probe poll runs regardless, and a notification counts once it is registered.
+        AXUIElementSetMessagingTimeout(root, 0.1)
+        let began = ProcessInfo.processInfo.systemUptime
         var added = 0
-        for name in Self.names where AXObserverAddNotification(observer, root, name as CFString, box.toOpaque()) == .success {
-            added += 1
+        for name in Self.names {
+            if ProcessInfo.processInfo.systemUptime - began > 0.1 { break }
+            if AXObserverAddNotification(observer, root, name as CFString, box.toOpaque()) == .success { added += 1 }
         }
         guard added > 0 else {
             box.release()
@@ -66,7 +70,8 @@ private final class TeardownHandle: @unchecked Sendable {
         lock.lock(); let l = live; live = nil; lock.unlock()
         guard let l else { return }
         NSWorkspace.shared.notificationCenter.removeObserver(l.front)
-        // Removing the source stops delivery; the observer's subscriptions die with it when the last reference goes.
+        // Removing the source stops delivery. Subscriptions are not removed one by one: they are dropped when the
+        // observer is released, which happens when `l` goes out of scope here (nothing else holds it).
         CFRunLoopRemoveSource(CFRunLoopGetMain(), l.source, .commonModes)
         CFRunLoopSourceInvalidate(l.source)
         // Released on main, after any callback already running there: the refcon is never freed under it.

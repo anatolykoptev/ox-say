@@ -5,10 +5,10 @@ import XCTest
 final class SettleGateTests: XCTestCase {
     private let gate = SettleGate(start: 10)
 
-    /// No notification yet: the poll decides, however long the silence (the app may post none).
-    func testWithoutANotificationThePollDecides() {
-        XCTAssertEqual(gate.step(now: 10, lastEvent: nil, cancelled: false), .poll)
-        XCTAssertEqual(gate.step(now: 11, lastEvent: nil, cancelled: false), .poll)
+    /// No notification: nothing to settle on here; the session's poll decides, so the gate just paces the next read.
+    func testWithoutANotificationItOnlyPacesThePoll() {
+        XCTAssertEqual(gate.step(now: 10, lastEvent: nil, cancelled: false), .wait(0.15))
+        XCTAssertEqual(gate.step(now: 14.9, lastEvent: nil, cancelled: false), .wait(0.1), accuracy: 1e-9)
     }
 
     func testSettlesOneQuietGapAfterTheLastNotification() {
@@ -23,9 +23,9 @@ final class SettleGateTests: XCTestCase {
     }
 
     func testTheCapEndsTheWaitWhileNotificationsKeepComing() {
-        XCTAssertEqual(gate.step(now: 14.9, lastEvent: 14.89, cancelled: false), .wait(0.1), accuracy: 1e-9)
+        XCTAssertEqual(gate.step(now: 14.95, lastEvent: 14.94, cancelled: false), .wait(0.05), accuracy: 1e-9)
         XCTAssertEqual(gate.step(now: 15, lastEvent: 14.99, cancelled: false), .settled)
-        XCTAssertEqual(gate.step(now: 16, lastEvent: nil, cancelled: false), .settled, "the cap beats the poll too")
+        XCTAssertEqual(gate.step(now: 16, lastEvent: nil, cancelled: false), .settled, "the cap beats the pacing too")
     }
 
     /// Mutation: dropping the `cancelled` check -> the first step waits instead -> RED.
