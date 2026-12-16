@@ -51,6 +51,17 @@ public protocol CommandClock {
     func sleep(milliseconds: Int) async
 }
 
+/// Keeps keys going to the app the run started in. `ensure` brings it back before keys are posted and answers false
+/// when it will not come (fail closed: nothing is typed into the wrong app); `remember` follows an app the run opened.
+public struct CommandFocusGate {
+    public var ensure: () async -> Bool
+    public var remember: () -> Void
+    public init(ensure: @escaping () async -> Bool, remember: @escaping () -> Void) {
+        self.ensure = ensure
+        self.remember = remember
+    }
+}
+
 /// The live state a command depends on, read at the moment it runs.
 public protocol CommandEnvironment {
     var frontmostBundleID: String? { get }
@@ -97,9 +108,12 @@ public final class CommandExecutor {
     private let settler: Settler
     private let clock: CommandClock
     private let confirmGate: (String) async -> Bool
+    private let stopped: () -> Bool
+    private let focus: CommandFocusGate?
 
     public init(resolver: ElementResolver, ax: AXActions, launcher: AppLauncher, keys: KeyPoster,
                 hotkeys: HotkeyTable, environment: CommandEnvironment, settler: Settler, clock: CommandClock,
+                stopped: @escaping () -> Bool = { false }, focus: CommandFocusGate? = nil,
                 confirmGate: @escaping (String) async -> Bool) {
         self.resolver = resolver
         self.ax = ax
@@ -110,24 +124,33 @@ public final class CommandExecutor {
         self.settler = settler
         self.clock = clock
         self.confirmGate = confirmGate
+        self.stopped = stopped
+        self.focus = focus
     }
 
-    private enum Outcome {
+    /// What one command did.
+    public enum Outcome: Equatable {
         case ok
         case event(CommandRunEvent, ends: Bool)
         case error(String)
     }
 
+    /// Runs one already-parsed command. The runner owns the sequencing around it (what follows a failure, an ask or a
+    /// done); `run(lines:)` is the same loop over a whole reply.
+    public func run(_ command: Command) async -> Outcome { await execute(command, modelQuestion: nil) }
+
     public func run(lines: [String]) async -> CommandRunResult {
         var result = CommandRunResult()
         for (index, line) in lines.enumerated() {
+            // The stop layer has spoken: nothing more is posted, whatever is left of the reply.
+            if stopped() { return result }
             let rest = Array(lines[(index + 1)...])
             switch CommandParser.parse(line) {
             case .failure(let error):
                 result.failure = CommandFailure(line: line, error: error.message, notRun: rest)
                 return result
             case .success(let command):
-                switch await execute(command, confirmed: false) {
+                switch await execute(command, modelQuestion: nil) {
                 case .ok: continue
                 case .event(let event, let ends):
                     result.events.append(event)
@@ -144,33 +167,42 @@ public final class CommandExecutor {
         return result
     }
 
-    private func execute(_ command: Command, confirmed: Bool) async -> Outcome {
+    /// `modelQuestion` is the model's own `confirm` text for this command. It is asked only when the policy has no
+    /// question of its own for the action: the model's wording comes from the screen and may not describe what runs.
+    private func execute(_ command: Command, modelQuestion: String?) async -> Outcome {
+        if stopped() { return .error("stopped by the user") }
         switch command {
         case .open(let name):
-            return await launcher.open(name) ? .ok : .error("open \(name): no such app")
+            guard await launcher.open(name) else { return .error("open \(name): no such app") }
+            focus?.remember()
+            return .ok
         case .hotkey(let name):
             switch hotkeys.resolve(name) {
             case .failure(let error): return .error(error.message)
             case .success(let combo):
+                if let lost = await focusLost() { return lost }
                 keys.post(combo)
                 return .ok
             }
         case .press(let ref):
-            return await press(ref, confirmed: confirmed)
+            return await press(ref, modelQuestion: modelQuestion)
         case .focus(let id):
             return withElement(id: id, verb: "focus") { ax.focus($0) ? .ok : .error("focus \(id): action failed") }
         case .set(let id, let text):
             guard case .found(let element) = resolver.element(forID: id) else { return .error("set \(id): no such element") }
-            if let refusal = await gate(command, label: nil, confirmed: confirmed) { return refusal }
+            if environment.isSecureInputOn { return .error("set \(id): secure input is on") }
+            if let refusal = await gate(command, label: nil, modelQuestion: modelQuestion) { return refusal }
             return ax.setValue(element, to: text) ? .ok : .error("set \(id): action failed")
         case .text(let text):
             if environment.isSecureInputOn { return .error("text: secure input is on") }
-            if let refusal = await gate(command, label: nil, confirmed: confirmed) { return refusal }
+            if let refusal = await gate(command, label: nil, modelQuestion: modelQuestion) { return refusal }
+            if let lost = await focusLost() { return lost }
             if text.count > Self.pasteThreshold { keys.paste(text) } else { keys.type(text) }
             return .ok
         case .key(let combo):
             if environment.isSecureInputOn { return .error("key: secure input is on") }
-            if let refusal = await gate(command, label: nil, confirmed: confirmed) { return refusal }
+            if let refusal = await gate(command, label: nil, modelQuestion: modelQuestion) { return refusal }
+            if let lost = await focusLost() { return lost }
             keys.post(combo)
             return .ok
         case .scroll(let id, let dy):
@@ -182,15 +214,21 @@ public final class CommandExecutor {
             await clock.sleep(milliseconds: min(ms, Self.maxWaitMilliseconds))
             return .ok
         case .confirm(let question, let inner):
-            guard await confirmGate(question) else { return .error("confirm declined by the user") }
-            return await execute(inner, confirmed: true)
+            switch inner {
+            case .press, .set, .text, .key:
+                return await execute(inner, modelQuestion: question)
+            default:
+                guard await confirmGate(question) else { return .error("confirm declined by the user") }
+                if stopped() { return .error("stopped by the user") }
+                return await execute(inner, modelQuestion: nil)
+            }
         case .say(let text): return .event(.say(text), ends: false)
         case .ask(let text): return .event(.ask(text), ends: true)
         case .done(let text): return .event(.done(text), ends: true)
         }
     }
 
-    private func press(_ ref: ElementRef, confirmed: Bool) async -> Outcome {
+    private func press(_ ref: ElementRef, modelQuestion: String?) async -> Outcome {
         let lookup: ElementLookup
         let shown: String
         switch ref {
@@ -203,7 +241,7 @@ public final class CommandExecutor {
         case .ambiguous(let count): return .error("press \(shown): \(count) elements have this label, use an id")
         case .found(let found): element = found
         }
-        if let refusal = await gate(.press(ref), label: element.label, confirmed: confirmed) { return refusal }
+        if let refusal = await gate(.press(ref), label: element.label, modelQuestion: modelQuestion) { return refusal }
         return ax.press(element) ? .ok : .error("press \(shown): action failed")
     }
 
@@ -215,13 +253,26 @@ public final class CommandExecutor {
         }
     }
 
-    /// The policy's confirm for an action the model did not wrap. Nil: go ahead.
-    private func gate(_ command: Command, label: String?, confirmed: Bool) async -> Outcome? {
-        guard !confirmed,
-              let reason = ConfirmPolicy.reason(for: command, elementLabel: label,
-                                                frontmostBundleID: environment.frontmostBundleID,
-                                                focusedIsComposer: environment.focusedIsMessageComposer) else { return nil }
-        let question = ConfirmPolicy.question(for: reason, label: label, language: environment.language)
-        return await confirmGate(question) ? nil : .error("confirm declined by the user")
+    /// Before keys are posted: the run's app must be frontmost. An error outcome when it will not come back.
+    private func focusLost() async -> Outcome? {
+        guard let focus, !(await focus.ensure()) else { return nil }
+        return .error("could not return focus to the app the run started in")
+    }
+
+    /// The confirm an action needs: the policy's own question when it has one, else the model's `confirm` text.
+    /// Nil: go ahead.
+    private func gate(_ command: Command, label: String?, modelQuestion: String?) async -> Outcome? {
+        let question: String
+        if let reason = ConfirmPolicy.reason(for: command, elementLabel: label,
+                                             frontmostBundleID: environment.frontmostBundleID,
+                                             focusedIsComposer: environment.focusedIsMessageComposer) {
+            question = ConfirmPolicy.question(for: reason, label: label, language: environment.language)
+        } else if let modelQuestion {
+            question = modelQuestion
+        } else {
+            return nil
+        }
+        guard await confirmGate(question) else { return .error("confirm declined by the user") }
+        return stopped() ? .error("stopped by the user") : nil
     }
 }
