@@ -392,7 +392,7 @@ public actor CommandSession {
             if let reason = stopReason { final = .stopped(reason); break }
             switch await resolvePause() {
             case .ended(let state): final = state; break turns
-            case .resumed: stateLines.append(Self.pausedStateLine); pending = nil; unchanged = 0
+            case .resumed: stateLines.append(Self.pausedStateLine); pending = nil; unchanged = 0; lastActions = nil
             case .none: break
             }
             // The start hook runs while the screen is read; a stop or a pause does not wait for it.
@@ -406,7 +406,7 @@ public actor CommandSession {
             if paused { continue turns } // the look is stale: the pause is resolved, and the next turn looks again
 
             // A correction that came between turns (during the settle) joins this turn's request.
-            if let text = correction { correction = nil; requestText += "\ncorrection: " + text }
+            if let text = correction { correction = nil; requestText += "\ncorrection: " + text; lastActions = nil }
             var image: CommandImage?
             if wantLook {
                 switch await capture() {
@@ -453,6 +453,7 @@ public actor CommandSession {
                 stateLines = next
                 pending = nil
                 unchanged = 0
+                lastActions = nil
                 continue turns
             }
 
@@ -518,6 +519,7 @@ public actor CommandSession {
                 stateLines.append(Self.pausedStateLine)
                 pending = nil
                 unchanged = 0
+                lastActions = nil
                 continue turns
             case .none: break
             }
@@ -604,9 +606,22 @@ public actor CommandSession {
             }
         }
         guard !actions.isEmpty else { return 0 }
+        // Walking a list or a wizard repeats the same key or scroll on a changing screen: not a loop, and it breaks a streak.
+        if actions.allSatisfy(Self.isNavigation) { last = nil; return 0 }
         let runs = last?.lines == actions ? last!.runs + 1 : 1
         last = (actions, runs)
         return runs
+    }
+
+    private static let navigationKeys: Set<UInt16> = [123, 124, 125, 126, 48, 116, 121] // left right down up tab pageup pagedown
+
+    private static func isNavigation(_ line: String) -> Bool {
+        guard case .success(let command) = CommandParser.parse(line) else { return false }
+        switch command {
+        case .scroll: return true
+        case .key(let combo): return navigationKeys.contains(combo.keyCode)
+        default: return false
+        }
     }
 
     /// Whether a line before the first `done` changes the screen: anything but `say`, `ask` and `wait`.
