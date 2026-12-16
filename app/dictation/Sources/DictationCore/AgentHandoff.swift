@@ -31,6 +31,8 @@ public protocol AgentChatPort {
     func plan(name: String, task: String) -> AgentHandoffStep
     /// Reads the screen again, so the next `plan` and the element ids of its lines are fresh.
     func observeAgain() async
+    /// Seconds on a monotonic clock: the reply wait is bounded by it, because each poll is a tree walk of its own.
+    func now() -> TimeInterval
 }
 
 /// The port over the observation the executor resolves ids against.
@@ -38,17 +40,18 @@ public struct ObservationAgentPort<Source: AXNodeSource>: AgentChatPort {
     private let source: Source
     private let current: () -> CommandObservation<Source.Element>?
     private let refresh: () async -> Void
-    private let now: () -> TimeInterval
+    private let clock: () -> TimeInterval
 
     public init(source: Source, current: @escaping () -> CommandObservation<Source.Element>?,
                 observeAgain: @escaping () async -> Void, now: @escaping () -> TimeInterval) {
         self.source = source
         self.current = current
         refresh = observeAgain
-        self.now = now
+        clock = now
     }
 
     public func observeAgain() async { await refresh() }
+    public func now() -> TimeInterval { clock() }
 
     public func plan(name: String, task: String) -> AgentHandoffStep {
         let scan = current()?.agent ?? AgentChatScan()
@@ -72,17 +75,18 @@ public struct ObservationAgentPort<Source: AXNodeSource>: AgentChatPort {
     private func link(_ chat: AgentChat<Source.Element>) -> AgentChatLink {
         AgentChatLink(
             title: chat.title,
-            userTurns: { [source, now] in AgentChatLocator.userTurnCount(source: source, chat: chat, now: now) },
-            reply: { [source, now] baseline in
+            userTurns: { [source, clock] in AgentChatLocator.userTurnCount(source: source, chat: chat, now: clock) },
+            reply: { [source, clock] baseline in
                 AgentChatLocator.readReply(source: source, chat: chat, baselineUserTurns: baseline,
-                                           maxCharacters: AgentHandoffFlow.replyLimit, now: now)
+                                           maxCharacters: AgentHandoffFlow.replyLimit, now: clock)
             })
     }
 }
 
 /// The `handoff` verb: match, reveal, send behind the confirm, wait for the answer, hand it back as a state line.
 enum AgentHandoffFlow {
-    /// How long the answer is waited for, counted in polls like `wait until`.
+    /// How long the answer is waited for: at most this many seconds of the port's clock, and at most this long in polls
+    /// (the polls bound a clock that does not move).
     static let replyDeadlineSeconds = 180
     /// The answer is cut here before it goes to the model.
     static let replyLimit = 1_500
@@ -106,16 +110,18 @@ enum AgentHandoffFlow {
             // Read before the send: a read that comes before the new turn must not return the previous answer.
             guard let baseline = chat.userTurns() else { return .error("\(shown): this chat's replies cannot be read") }
             if let held = await runLines(lines) { return held }
-            return await awaitReply(chat, baseline: baseline, clock: clock, stopped: stopped)
+            return await awaitReply(chat, baseline: baseline, port: port, clock: clock, stopped: stopped)
         }
     }
 
     /// Polls until the answer exists, the agent is no longer busy and its text is the same as one poll earlier.
-    private static func awaitReply(_ chat: AgentChatLink, baseline: Int, clock: CommandClock,
+    private static func awaitReply(_ chat: AgentChatLink, baseline: Int, port: AgentChatPort, clock: CommandClock,
                                    stopped: () -> Bool) async -> CommandExecutor.Outcome {
         let poll = CommandExecutor.waitPollMilliseconds
         var previous: String?
+        let started = port.now()
         for _ in 0..<(replyDeadlineSeconds * 1000 / poll) {
+            if port.now() - started >= TimeInterval(replyDeadlineSeconds) { break }
             await clock.sleep(milliseconds: poll)
             if stopped() || Task.isCancelled { return .error("stopped by the user") }
             guard let reply = chat.reply(baseline) else { previous = nil; continue }

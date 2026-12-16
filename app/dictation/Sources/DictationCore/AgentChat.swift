@@ -338,7 +338,7 @@ public enum AgentChatLocator {
     /// Most chats the observation lists.
     static let maxListed = 8
 
-    /// `"piter-now" [busy]; "Other chat"`: the chats a task can be handed to, by name. A title the tree cut is shown
+    /// `"alpha-svc" [busy]; "Other chat"`: the chats a task can be handed to, by name. A title the tree cut is shown
     /// as its tab shows it; a chat with no title cannot be named and is left out. Nil when none can.
     static func listing<Element: Equatable>(_ scan: AgentChatScan<Element>) -> String? {
         let items = scan.chats.compactMap { chat -> String? in

@@ -332,7 +332,7 @@ public final class CommandExecutor {
             return await waitUntil(text, gone: gone, seconds: seconds)
         case .confirm(let question, let inner):
             switch inner {
-            case .press, .set, .text, .key, .open, .hotkey, .openTarget, .menu:
+            case .press, .set, .text, .key, .open, .hotkey, .openTarget, .menu, .handoff:
                 return await execute(inner, modelQuestion: question)
             default:
                 guard await confirmGate(question) else { return .error("confirm declined by the user") }
