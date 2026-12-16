@@ -64,16 +64,17 @@ final class CommandSettleEventsTests: XCTestCase {
         let w = World(events: [0.05, 0.12])
         await session(w).waitCalm()
         XCTAssertEqual(w.now, 0.27, accuracy: 1e-9, "was a flat 0.75 s of polling")
-        XCTAssertEqual(w.probes, 0, "notifications are the signal: no AX read")
+        XCTAssertEqual(w.probes, 2, "the poll runs only until the first notification: a baseline and one tick")
         XCTAssertEqual(w.begins, 1)
         XCTAssertEqual(w.ends, 1)
     }
 
-    func testNoNotificationFallsBackToThePollAndStillTearsDown() async {
+    /// Mutation: starting the poll only after a silence window (the 1.05 s behaviour) -> RED.
+    func testNoNotificationIsNeverSlowerThanThePollAlone() async {
         let w = World()
         await session(w).waitCalm()
-        XCTAssertEqual(w.now, 1.05, accuracy: 1e-9, "0.3 s of silence, then the unchanged 0.7 s poll")
-        XCTAssertGreaterThan(w.probes, 0)
+        XCTAssertEqual(w.now, 0.75, accuracy: 1e-9, "same as without a source")
+        XCTAssertEqual(w.probes, 6, "same probe count as without a source")
         XCTAssertEqual(w.ends, 1)
     }
 
@@ -88,11 +89,11 @@ final class CommandSettleEventsTests: XCTestCase {
         let w = World(every: 0.1)
         await session(w).waitCalm()
         XCTAssertEqual(w.now, 5, accuracy: 1e-6)
-        XCTAssertEqual(w.probes, 0)
+        XCTAssertLessThanOrEqual(w.probes, 2)
         XCTAssertEqual(w.ends, 1)
     }
 
-    /// Mutation: not passing the task's cancellation to the gate -> the wait runs to the fallback (now > 0) -> RED.
+    /// Mutation: not passing the task's cancellation to the gate -> the wait runs on (now > 0) -> RED.
     func testACancelledWaitEndsAtOnceAndTearsDown() async {
         let w = World()
         let s = session(w)

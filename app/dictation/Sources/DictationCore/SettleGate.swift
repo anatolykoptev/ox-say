@@ -9,10 +9,9 @@ public protocol ScreenEventSource: Sendable {
     func begin(onEvent: @escaping @Sendable () -> Void) -> (@Sendable () -> Void)?
 }
 
-/// When the screen counts as settled, from notifications alone. Pure: every time is an argument.
+/// When the screen counts as settled once notifications are the signal. Pure: every time is an argument.
 public struct SettleGate: Equatable, Sendable {
     public static let quiet: TimeInterval = 0.15
-    public static let firstEvent: TimeInterval = 0.3
     public static let cap: TimeInterval = 5
 
     public enum Step: Equatable, Sendable {
@@ -20,8 +19,9 @@ public struct SettleGate: Equatable, Sendable {
         case wait(TimeInterval)
         /// A quiet gap passed after the last notification, or the cap did.
         case settled
-        /// No notification came in the first 300 ms: the app may post none, so poll the probe instead.
-        case fallback
+        /// No notification yet: the old probe poll decides. It runs from the start, so a screen whose app posts
+        /// none settles exactly when it did before (never later).
+        case poll
         case cancelled
     }
 
@@ -33,14 +33,9 @@ public struct SettleGate: Equatable, Sendable {
         if cancelled { return .cancelled }
         let capLeft = Self.cap - (now - start)
         if capLeft <= 1e-9 { return .settled }
-        if let last = lastEvent {
-            let left = Self.quiet - (now - last)
-            return left <= 1e-9 ? .settled : .wait(min(left, capLeft))
-        }
-        let left = Self.firstEvent - (now - start)
-        if left <= 1e-9 { return .fallback }
-        // In slices of the quiet gap, so a notification inside the first window is not noticed later than that.
-        return .wait(min(left, Self.quiet, capLeft))
+        guard let last = lastEvent else { return .poll }
+        let left = Self.quiet - (now - last)
+        return left <= 1e-9 ? .settled : .wait(min(left, capLeft))
     }
 }
 

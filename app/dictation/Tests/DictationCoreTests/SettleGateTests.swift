@@ -5,14 +5,10 @@ import XCTest
 final class SettleGateTests: XCTestCase {
     private let gate = SettleGate(start: 10)
 
-    func testWaitsForTheFirstNotificationInSlicesOfTheQuietGap() {
-        XCTAssertEqual(gate.step(now: 10, lastEvent: nil, cancelled: false), .wait(0.15))
-        XCTAssertEqual(gate.step(now: 10.25, lastEvent: nil, cancelled: false), .wait(0.05), accuracy: 1e-9)
-    }
-
-    func testSilenceForThreeHundredMillisecondsFallsBackToThePoll() {
-        XCTAssertEqual(gate.step(now: 10.3, lastEvent: nil, cancelled: false), .fallback)
-        XCTAssertEqual(gate.step(now: 11, lastEvent: nil, cancelled: false), .fallback)
+    /// No notification yet: the poll decides, however long the silence (the app may post none).
+    func testWithoutANotificationThePollDecides() {
+        XCTAssertEqual(gate.step(now: 10, lastEvent: nil, cancelled: false), .poll)
+        XCTAssertEqual(gate.step(now: 11, lastEvent: nil, cancelled: false), .poll)
     }
 
     func testSettlesOneQuietGapAfterTheLastNotification() {
@@ -26,14 +22,10 @@ final class SettleGateTests: XCTestCase {
         XCTAssertEqual(gate.step(now: 10.27, lastEvent: 10.12, cancelled: false), .settled)
     }
 
-    func testANotificationLateInTheFirstWindowStillBeatsTheFallback() {
-        XCTAssertEqual(gate.step(now: 10.35, lastEvent: 10.34, cancelled: false), .wait(0.14), accuracy: 1e-9)
-    }
-
     func testTheCapEndsTheWaitWhileNotificationsKeepComing() {
         XCTAssertEqual(gate.step(now: 14.9, lastEvent: 14.89, cancelled: false), .wait(0.1), accuracy: 1e-9)
         XCTAssertEqual(gate.step(now: 15, lastEvent: 14.99, cancelled: false), .settled)
-        XCTAssertEqual(gate.step(now: 16, lastEvent: nil, cancelled: false), .settled, "the cap beats the fallback too")
+        XCTAssertEqual(gate.step(now: 16, lastEvent: nil, cancelled: false), .settled, "the cap beats the poll too")
     }
 
     /// Mutation: dropping the `cancelled` check -> the first step waits instead -> RED.
