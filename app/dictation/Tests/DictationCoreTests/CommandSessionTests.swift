@@ -604,6 +604,39 @@ final class CommandSessionTests: XCTestCase {
                                                            state: [CommandSession.pausedStateLine]))
     }
 
+    /// The exclusive window's start hook can take seconds; a pause that lands in it must stay on the pill and the run
+    /// must not look at the screen. Mutation: run loop, drop the `if paused { continue turns }` after `window?.turn()` -> RED.
+    func testAPauseDuringTheStartHookStaysOnTheScreen() async {
+        final class Gate: HookRunner {
+            let open: Locked<Bool>, started = Locked(false)
+            init(_ open: Locked<Bool>) { self.open = open }
+            func run(_ command: String, timeout: TimeInterval) async -> HookResult {
+                started.with { $0 = true }
+                while !open.with({ $0 }) { try? await Task.sleep(nanoseconds: 2_000_000) }
+                return .exited(0)
+            }
+        }
+        let open = Locked(false), gate = Gate(open)
+        let window = CommandExclusiveWindow(hooks: { ("start", "") }, runner: gate, sleep: { _ in }, log: { _ in })
+        let r = rig([lines("done")], [.finished([.done(nil)])], window: window)
+        r.clock.block()
+        r.stop.input.with { $0 = 0 }
+        let session = r.session
+        let run = Task { await session.run(request: "x") }
+        for _ in 0..<600 where !gate.started.with({ $0 }) { try? await Task.sleep(nanoseconds: 5_000_000) }
+        let pausing = Task { await session.pause() }
+        await r.states.until { $0.contains(.paused) }
+        open.with { $0 = true }
+        await pausing.value
+        // A fixed wait after the trigger: the loop has no observable event to wait on while it correctly does nothing.
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(r.states.all.last, .paused, ".observing must not overwrite the pause")
+        XCTAssertEqual(r.observer.count, 0, "no look at the screen while the person has the mouse")
+        await session.stop(.userStopped)
+        let final = await end(r, run)
+        XCTAssertEqual(final, .stopped(.userStopped))
+    }
+
     /// A paused run is still ours: the exclusive-model window is pushed back when the pause begins.
     /// Mutation: pause(), drop `window?.turn()` -> RED.
     func testAPausePushesTheExclusiveWindowBack() async {
