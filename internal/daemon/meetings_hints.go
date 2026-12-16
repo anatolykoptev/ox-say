@@ -528,6 +528,8 @@ type localHintProvider struct {
 	// admit is the final step after every hold check: the session gate authorizes the request and registers it for
 	// revocation; nil (tests that build a bare provider) skips it.
 	admit func(context.Context) (context.Context, func(), error)
+	// command marks a command-mode turn: it is the caller the "command" hold protects, so it skips that one hold.
+	command bool
 }
 
 // admission runs the slow hold checks and then the final admission; the returned context carries the request.
@@ -559,24 +561,34 @@ func (p localHintProvider) hold() error {
 	if p.d.notesJobs.Load() > 0 {
 		return meeting.ErrHintHeld{Reason: "notes"}
 	}
+	// A command turn has priority over live hints (S1 priority rule): while one is in flight no hint call starts.
+	if !p.command && p.d.cmd.turns.Load() > 0 {
+		return meeting.ErrHintHeld{Reason: "command"}
+	}
 	return nil
 }
 
 func (p localHintProvider) Stream(ctx context.Context, system, user string, sent func(), onDelta func(string)) error {
+	return p.stream(ctx, hintChatRequest(system, user), sent, onDelta)
+}
+
+// stream is Stream for any request: a command turn sends its own messages and token limit through the same
+// resolution, holds and admission.
+func (p localHintProvider) stream(ctx context.Context, req meeting.Request, sent func(), onDelta func(string)) error {
 	if err := p.hold(); err != nil {
 		return err
 	}
 	if ext := p.d.notesExternalServer(ctx); ext != nil {
-		return p.streamExternal(ctx, ext, system, user, sent, onDelta)
+		return p.streamExternal(ctx, ext, req, sent, onDelta)
 	}
-	return p.streamChild(ctx, system, user, sent, onDelta)
+	return p.streamChild(ctx, req, sent, onDelta)
 }
 
 func hintChatRequest(system, user string) meeting.Request {
 	return meeting.Request{System: system, User: user, MaxTokens: meeting.HintMaxTokens}
 }
 
-func (p localHintProvider) streamExternal(ctx context.Context, ext *notesExternal, system, user string, sent func(), onDelta func(string)) error {
+func (p localHintProvider) streamExternal(ctx context.Context, ext *notesExternal, req meeting.Request, sent func(), onDelta func(string)) error {
 	key, err := ext.Key()
 	if err != nil {
 		return err
@@ -612,7 +624,7 @@ func (p localHintProvider) streamExternal(ctx context.Context, ext *notesExterna
 		chat.Key = func() (string, error) { return key, nil }
 	}
 	sent()
-	err = chat.Stream(ctx, hintChatRequest(system, user), onDelta)
+	err = chat.Stream(ctx, req, onDelta)
 	if err != nil && ext.How == notesHowDiscovered && notesFailureForgetsDiscovery(err) {
 		p.d.notesDiscoverForget()
 	}
@@ -648,7 +660,7 @@ func (p localHintProvider) hintAdmissionError(err error) error {
 	return err
 }
 
-func (p localHintProvider) streamChild(ctx context.Context, system, user string, sent func(), onDelta func(string)) error {
+func (p localHintProvider) streamChild(ctx context.Context, req meeting.Request, sent func(), onDelta func(string)) error {
 	base, release, err := p.d.llmAdmit(ctx)
 	if err != nil {
 		return p.hintAdmissionError(err)
@@ -671,5 +683,5 @@ func (p localHintProvider) streamChild(ctx context.Context, system, user string,
 		Key:     func() (string, error) { return key, nil },
 		Model:   backend.Model(spawned),
 		Extra:   backend.ThinkingOff(),
-	}.Stream(ctx, hintChatRequest(system, user), onDelta)
+	}.Stream(ctx, req, onDelta)
 }
