@@ -152,4 +152,26 @@ final class LookFrameTests: XCTestCase {
         XCTAssertEqual(LookWindowPick.pick(list, frontPID: 10, ownPID: 10), 900)
         XCTAssertEqual(LookWindowPick.pick(list, frontPID: 30, ownPID: 10), 7)
     }
+
+    func testRankedTriesFrontAppFirstThenOthersInZOrder() {
+        let list = [cand(1, pid: 30), cand(2, pid: 20), cand(3, pid: 10), cand(4, pid: 20)]
+        XCTAssertEqual(LookWindowPick.ranked(list, frontPID: 20, ownPID: 10), [2, 4, 1])
+        XCTAssertEqual(LookWindowPick.ranked(list, frontPID: 10, ownPID: 10), [1, 2, 4])
+    }
+
+    func testDefaultsFavourLegibleText() {
+        XCTAssertEqual(LookFrame.defaultMaxLongSide, 1568)
+        XCTAssertEqual(LookJPEG.defaultQuality, 0.88)
+        // Default frame: a 1568 px long side, ring proportional to the 1280 reference.
+        let f = LookFrame(windowFrame: CGRect(x: 0, y: 0, width: 1600, height: 900), scale: 2)!
+        XCTAssertEqual(f.outputSize, CGSize(width: 1568, height: 882))
+        XCTAssertEqual(f.ringRadius, 22)  // round(18 * 1568 / 1280)
+    }
+
+    func testRenderedImageIsOpaqueSRGB() {
+        let f = frame(CGRect(x: 0, y: 0, width: 100, height: 100), scale: 1)
+        let out = LookRender.render(solid(100, 100), frame: f, cursor: nil)!
+        XCTAssertEqual(out.alphaInfo, .noneSkipLast)
+        XCTAssertEqual(out.colorSpace?.name as String?, CGColorSpace.sRGB as String)
+    }
 }

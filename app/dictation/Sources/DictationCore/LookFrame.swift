@@ -6,9 +6,11 @@ import ImageIO
 /// in the SAME global point space with a top-left origin (what ScreenCaptureKit and
 /// CGEvent report); the caller converts `NSEvent.mouseLocation` (bottom-left) first.
 public struct LookFrame: Equatable {
-    public static let defaultMaxLongSide = 1280
-    /// Ring radius at the default long side; other sizes scale proportionally.
+    /// 1568 keeps 11-13 pt UI text legible on a full-screen Retina window.
+    public static let defaultMaxLongSide = 1568
+    /// Ring radius at `referenceLongSide`; other sizes scale proportionally.
     public static let referenceRingRadius: CGFloat = 18
+    public static let referenceLongSide = 1280
 
     public let windowFrame: CGRect
     public let scale: CGFloat
@@ -35,7 +37,7 @@ public struct LookFrame: Equatable {
     }
 
     public var ringRadius: CGFloat {
-        max(4, (Self.referenceRingRadius * max(outputSize.width, outputSize.height) / CGFloat(Self.defaultMaxLongSide)).rounded())
+        max(4, (Self.referenceRingRadius * max(outputSize.width, outputSize.height) / CGFloat(Self.referenceLongSide)).rounded())
     }
 
     /// Cursor position in image pixels from the top-left, nil when the cursor is outside
@@ -56,8 +58,8 @@ public enum LookRender {
         let size = frame.outputSize
         let w = Int(size.width), h = Int(size.height)
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-                                  space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+                                  space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
         ctx.interpolationQuality = .high
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         if let cursor, let p = frame.cursorInImage(cursor) {
@@ -72,8 +74,9 @@ public enum LookRender {
 }
 
 public enum LookJPEG {
+    public static let defaultQuality = 0.88
     /// JPEG bytes in memory; nothing touches the disk. nil when encoding fails.
-    public static func encode(_ image: CGImage, quality: Double = 0.8) -> Data? {
+    public static func encode(_ image: CGImage, quality: Double = LookJPEG.defaultQuality) -> Data? {
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
@@ -100,8 +103,14 @@ public enum LookWindowPick {
     /// itself is frontmost (or the app has none), the topmost window of any other app.
     /// Our own windows, menu-bar-level layers and slivers are never chosen.
     public static func pick(_ candidates: [LookWindowCandidate], frontPID: Int32?, ownPID: Int32) -> UInt32? {
+        ranked(candidates, frontPID: frontPID, ownPID: ownPID).first
+    }
+
+    /// Every usable window in the order to try them: the frontmost app's first (front to
+    /// back), then the rest. A caller whose first choice vanished moves to the next.
+    public static func ranked(_ candidates: [LookWindowCandidate], frontPID: Int32?, ownPID: Int32) -> [UInt32] {
         let usable = candidates.filter { $0.layer == 0 && $0.pid != ownPID && $0.width >= 50 && $0.height >= 50 }
-        if let frontPID, frontPID != ownPID, let hit = usable.first(where: { $0.pid == frontPID }) { return hit.id }
-        return usable.first?.id
+        guard let frontPID, frontPID != ownPID else { return usable.map(\.id) }
+        return usable.filter { $0.pid == frontPID }.map(\.id) + usable.filter { $0.pid != frontPID }.map(\.id)
     }
 }

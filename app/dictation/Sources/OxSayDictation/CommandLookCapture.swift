@@ -31,9 +31,7 @@ enum CommandLookCapture {
         case unavailable(Reason)
     }
 
-    static let jpegQuality = 0.8
-
-    static var hasPermission: Bool { CGPreflightScreenCaptureAccess() }
+        static var hasPermission: Bool { CGPreflightScreenCaptureAccess() }
 
     /// For the Settings UI only: the capture itself never prompts. Returns whether access
     /// is granted right now (a first grant usually needs an app restart to take effect).
@@ -42,7 +40,7 @@ enum CommandLookCapture {
 
     /// The frontmost app's frontmost on-screen window (see `LookWindowPick`); OxSay's own
     /// windows are skipped by pid, not hidden. No state is kept between looks.
-    static func capture(maxLongSide: Int = LookFrame.defaultMaxLongSide) async -> Outcome {
+    static func capture(maxLongSide: Int = LookFrame.defaultMaxLongSide) async throws -> Outcome {
         let started = Date()
         func fail(_ reason: Reason) -> Outcome {
             lookLog.info("look unavailable reason=\(reason.rawValue, privacy: .public) ms=\(Int(Date().timeIntervalSince(started) * 1000), privacy: .public)")
@@ -56,11 +54,15 @@ enum CommandLookCapture {
         do {
             content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
         } catch {
+            try Task.checkCancellation()
             return fail(.captureFailed)
         }
+        try Task.checkCancellation()
         let candidates = frontToBackWindows()
-        guard let id = LookWindowPick.pick(candidates, frontPID: frontPID, ownPID: ownPID),
-              let window = content.windows.first(where: { $0.windowID == id }) else { return fail(.noWindow) }
+        // A window can close between the two lists: fall through to the next one in z-order.
+        guard let window = LookWindowPick.ranked(candidates, frontPID: frontPID, ownPID: ownPID)
+            .lazy.compactMap({ id in content.windows.first { $0.windowID == id } }).first
+        else { return fail(.noWindow) }
 
         let filter = SCContentFilter(desktopIndependentWindow: window)
         guard let frame = LookFrame(windowFrame: window.frame, scale: CGFloat(filter.pointPixelScale),
@@ -70,6 +72,9 @@ enum CommandLookCapture {
         config.width = Int(frame.outputSize.width)
         config.height = Int(frame.outputSize.height)
         config.showsCursor = false
+        // Exactly window.frame: with the shadow the content is squeezed and the ring misses the cursor.
+        config.ignoreShadowsSingleWindow = true
+        config.shouldBeOpaque = true
         config.capturesAudio = false
         let cursor = topLeftCursorLocation()
 
@@ -77,12 +82,14 @@ enum CommandLookCapture {
         do {
             captured = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         } catch {
+            try Task.checkCancellation()
             return fail(.captureFailed)
         }
+        try Task.checkCancellation()
         // Ring + JPEG inside one pool so the bitmaps are released before we return.
         let encoded: (Data, Int, Int)? = autoreleasepool {
             guard let ringed = LookRender.render(captured, frame: frame, cursor: cursor),
-                  let jpeg = LookJPEG.encode(ringed, quality: jpegQuality) else { return nil }
+                  let jpeg = LookJPEG.encode(ringed, quality: LookJPEG.defaultQuality) else { return nil }
             return (jpeg, ringed.width, ringed.height)
         }
         guard let (jpeg, w, h) = encoded else { return fail(.encodeFailed) }
