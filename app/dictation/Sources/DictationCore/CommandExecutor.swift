@@ -166,40 +166,53 @@ public final class CommandExecutor {
     /// question of its own for the action: the model's wording comes from the screen and may not describe what runs.
     private func execute(_ command: Command, modelQuestion: String?) async -> Outcome {
         if stopped() { return .error("stopped by the user") }
-        if let refusal = refusal(for: command, elementRole: nil) { return .error(refusal.message) }
+        // One AX read per command, and only for the verbs that look at the screen. A `confirm` around a verb that runs
+        // through here again leaves the read to that inner run.
+        var judged = command
+        if case .confirm(_, let inner) = command { judged = inner }
+        let wrapsRunVerb: Bool
+        switch judged {
+        case .press, .set, .text, .key, .open, .hotkey: wrapsRunVerb = judged != command
+        default: wrapsRunVerb = false
+        }
+        let focus = !wrapsRunVerb && Self.looksAtScreen(judged) ? environment.focus : FocusSnapshot()
+        if !wrapsRunVerb, let refusal = refusal(for: judged, elementRole: nil, focus: focus) { return .error(refusal.message) }
         switch command {
         case .open(let name):
-            if let refusal = await gate(command, label: name, modelQuestion: modelQuestion) { return refusal }
+            if let refusal = await gate(command, label: name, modelQuestion: modelQuestion, focus: focus) { return refusal }
             return await launcher.open(name) ? .ok : .error("open \(name): no such app")
         case .hotkey(let name):
             switch hotkeys.resolve(name) {
             case .failure(let error): return .error(error.message)
             case .success(let combo):
-                if let refusal = await gate(.key(combo), label: nil, modelQuestion: modelQuestion) { return refusal }
+                if let refusal = await gate(.key(combo), label: nil, modelQuestion: modelQuestion, focus: focus) { return refusal }
                 keys.post(combo)
                 return .ok
             }
         case .press(let ref):
-            return await press(ref, modelQuestion: modelQuestion)
+            lastTyped = nil
+            return await press(ref, modelQuestion: modelQuestion, focus: focus)
         case .focus(let id):
+            lastTyped = nil
             return withElement(id: id, verb: "focus") { ax.focus($0) ? .ok : .error("focus \(id): action failed") }
         case .set(let id, let text):
             guard case .found(let element) = resolver.element(forID: id) else { return .error("set \(id): no such element") }
             if environment.isSecureInputOn { return .error("set \(id): secure input is on") }
-            if let refusal = refusal(for: command, elementRole: element.role) { return .error(refusal.message) }
-            if let refusal = await gate(command, label: nil, modelQuestion: modelQuestion) { return refusal }
+            if let refusal = refusal(for: command, elementRole: element.role, focus: focus) { return .error(refusal.message) }
+            if let refusal = await gate(command, label: nil, modelQuestion: modelQuestion, focus: focus) { return refusal }
             guard ax.setValue(element, to: text) else { return .error("set \(id): action failed") }
-            lastTyped = String(text.prefix(Self.typedMemory))
+            lastTyped = nil
             return .ok
         case .text(let text):
             if environment.isSecureInputOn { return .error("text: secure input is on") }
-            if let refusal = await gate(command, label: text, modelQuestion: modelQuestion) { return refusal }
+            let command_ = String(((lastTyped ?? "") + text).prefix(Self.typedMemory))
+            if let refusal = await gate(command, label: command_, modelQuestion: modelQuestion, focus: focus) { return refusal }
             if text.count > Self.pasteThreshold { keys.paste(text) } else { keys.type(text) }
-            lastTyped = String(text.prefix(Self.typedMemory))
+            lastTyped = command_
             return .ok
         case .key(let combo):
             if environment.isSecureInputOn { return .error("key: secure input is on") }
-            if let refusal = await gate(command, label: lastTyped, modelQuestion: modelQuestion) { return refusal }
+            if let refusal = await gate(command, label: lastTyped, modelQuestion: modelQuestion, focus: focus) { return refusal }
             keys.post(combo)
             lastTyped = nil
             return .ok
@@ -226,7 +239,7 @@ public final class CommandExecutor {
         }
     }
 
-    private func press(_ ref: ElementRef, modelQuestion: String?) async -> Outcome {
+    private func press(_ ref: ElementRef, modelQuestion: String?, focus: FocusSnapshot) async -> Outcome {
         let lookup: ElementLookup
         let shown: String
         switch ref {
@@ -239,16 +252,21 @@ public final class CommandExecutor {
         case .ambiguous(let count): return .error("press \(shown): \(count) elements have this label, use an id")
         case .found(let found): element = found
         }
-        if let refusal = await gate(.press(ref), label: element.label, modelQuestion: modelQuestion) { return refusal }
+        if let refusal = await gate(.press(ref), label: element.label, modelQuestion: modelQuestion, focus: focus) { return refusal }
         return ax.press(element) ? .ok : .error("press \(shown): action failed")
     }
 
-    /// A refusal for the command, looking through a model `confirm`: a withheld window is never asked about.
-    private func refusal(for command: Command, elementRole: String?) -> ActionRefusal? {
-        var inner = command
-        if case .confirm(_, let then) = command { inner = then }
-        return ConfirmPolicy.refusal(for: inner, elementRole: elementRole, frontmostBundleID: environment.frontmostBundleID,
-                                     focus: environment.focus)
+    /// A withheld window is refused before any question is asked.
+    private func refusal(for command: Command, elementRole: String?, focus: FocusSnapshot) -> ActionRefusal? {
+        ConfirmPolicy.refusal(for: command, elementRole: elementRole, frontmostBundleID: environment.frontmostBundleID,
+                              focus: focus)
+    }
+
+    private static func looksAtScreen(_ command: Command) -> Bool {
+        switch command {
+        case .press, .focus, .set, .text, .key, .hotkey, .scroll: return true
+        default: return false
+        }
     }
 
     private func withElement(id: String, verb: String, _ action: (ResolvedElement) -> Outcome) -> Outcome {
@@ -261,12 +279,12 @@ public final class CommandExecutor {
 
     /// The confirm an action needs: the policy's own question when it has one, else the model's `confirm` text.
     /// Nil: go ahead.
-    private func gate(_ command: Command, label: String?, modelQuestion: String?) async -> Outcome? {
+    private func gate(_ command: Command, label: String?, modelQuestion: String?, focus: FocusSnapshot) async -> Outcome? {
         let question: String
         if let reason = ConfirmPolicy.reason(for: command, elementLabel: label,
                                              frontmostBundleID: environment.frontmostBundleID,
                                              focusedIsComposer: environment.focusedIsMessageComposer,
-                                             focus: environment.focus) {
+                                             focus: focus) {
             question = ConfirmPolicy.question(for: reason, label: label, language: environment.language)
         } else if let modelQuestion {
             question = modelQuestion
@@ -274,6 +292,9 @@ public final class CommandExecutor {
             return nil
         }
         guard await confirmGate(question) else { return .error("confirm declined by the user") }
-        return stopped() ? .error("stopped by the user") : nil
+        if stopped() { return .error("stopped by the user") }
+        // The user took time to answer: the front window may have changed to one that must not be acted on.
+        if let refusal = refusal(for: command, elementRole: nil, focus: environment.focus) { return .error(refusal.message) }
+        return nil
     }
 }

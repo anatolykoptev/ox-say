@@ -202,6 +202,16 @@ public enum ConfirmPolicy {
         return flush()
     }
 
+    /// Swift's `"\r\n"` is one Character, so line breaks are matched per scalar.
+    private static let lineBreaks: Set<Unicode.Scalar> = ["\n", "\r", "\u{85}", "\u{2028}", "\u{2029}"]
+
+    /// What a shell reads as a finished line: Return or keypad Enter with any modifier, ctrl+m (CR), ctrl+j (LF)
+    /// and ctrl+o (readline accept-line).
+    private static func runsLine(_ combo: KeyCombo) -> Bool {
+        if combo.keyCode == 36 || combo.keyCode == 76 { return true }
+        return combo.modifiers == .control && [46, 38, 31].contains(combo.keyCode)
+    }
+
     private static func isSendKey(_ combo: KeyCombo) -> Bool {
         switch combo.keyCode {
         case 36, 76: return combo.modifiers.isEmpty || combo.modifiers == .command
@@ -223,14 +233,14 @@ public enum ConfirmPolicy {
             if isRiskyLabel(name) { return .openRisky }
         case .key(let combo):
             if isTerminal(bundleID: frontmostBundleID, focus: focus),
-               combo.modifiers.isEmpty, combo.keyCode == 36 || combo.keyCode == 76 { return .terminalCommand }
+               runsLine(combo) { return .terminalCommand }
             let chat = frontmostBundleID.map(chatBundleIDs.contains) ?? false
             if (chat || focusedIsComposer), isSendKey(combo) { return .sendKey }
             if focus.documentEdited, combo.modifiers == .command, combo.keyCode == 12 || combo.keyCode == 13 {
                 return .unsavedDocument
             }
         case .text(let text):
-            if isTerminal(bundleID: frontmostBundleID, focus: focus), text.contains(where: { $0 == "\n" || $0 == "\r" }) {
+            if isTerminal(bundleID: frontmostBundleID, focus: focus), text.unicodeScalars.contains(where: { lineBreaks.contains($0) }) {
                 return .terminalCommand
             }
             if containsCardNumber(text) { return .cardNumber }

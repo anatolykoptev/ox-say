@@ -189,4 +189,22 @@ final class ConfirmPolicyTests: XCTestCase {
         XCTAssertEqual(reason(.open("Uninstall Tool")), .openRisky)
         XCTAssertNil(reason(.open("Notes")))
     }
+
+    func testTerminalLineBreaksInAnyForm() {
+        for text in ["ls\r\n", "ls\r", "ls\n", "ls\u{85}", "ls\u{2028}", "ls\u{2029}"] {
+            XCTAssertEqual(reason(.text(text), app: "com.apple.Terminal", focus: FocusSnapshot()), .terminalCommand,
+                           text.unicodeScalars.map { String($0.value) }.joined(separator: ","))
+        }
+    }
+
+    func testTerminalKeysThatRunALine() {
+        let runs: [KeyCombo] = [KeyCombo(modifiers: .shift, keyCode: 36), KeyCombo(modifiers: .control, keyCode: 36),
+                                KeyCombo(modifiers: .option, keyCode: 76), KeyCombo(modifiers: .control, keyCode: 46),
+                                KeyCombo(modifiers: .control, keyCode: 38), KeyCombo(modifiers: .control, keyCode: 31)]
+        for combo in runs {
+            XCTAssertEqual(reason(.key(combo), app: "com.googlecode.iterm2", focus: FocusSnapshot()), .terminalCommand, "\(combo)")
+        }
+        XCTAssertNil(reason(.key(KeyCombo(modifiers: .control, keyCode: 8)), app: "com.apple.Terminal", focus: FocusSnapshot()), "ctrl+c")
+        XCTAssertNil(reason(.key(KeyCombo(modifiers: .command, keyCode: 46)), app: "com.apple.Terminal", focus: FocusSnapshot()), "cmd+m")
+    }
 }
