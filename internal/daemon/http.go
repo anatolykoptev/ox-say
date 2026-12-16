@@ -46,6 +46,7 @@ func (d *Daemon) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/audio/clean", d.handleClean)
 	d.produceRoutes(mux)
 	d.meetingRoutes(mux)
+	d.commandRoutes(mux)
 	d.transcriptRoutes(mux)
 	d.modelRoutes(mux)
 	d.glossaryRoutes(mux)

@@ -18,6 +18,7 @@ struct SettingsPage: View {
                 permissions
                 codeVocabulary
                 llmEndpoint
+                commandMode
                 general
             }
             .formStyle(.grouped)
@@ -271,6 +272,35 @@ struct SettingsPage: View {
             }
         } header: {
             Text(L10nKey.settingsLLMEndpointSection.text)
+        }
+    }
+
+    // MARK: Command mode
+
+    private var commandMode: some View {
+        let command = model.data.command
+        return Section {
+            Toggle(isOn: Binding(get: { model.data.command.enabled },
+                                 set: { model.data.command.enabled = $0; model.actions.setCommandMode($0) })) {
+                Text(L10nKey.settingsCommandToggle.text)
+                Text(L10nKey.settingsCommandToggleFooter.text)
+            }
+            .disabled(!command.verified)
+            LabeledContent {
+                Text(CommandShortcut.title).foregroundStyle(.secondary)
+            } label: {
+                Text(L10nKey.settingsCommandHotkey.text)
+            }
+            TextField(L10nKey.settingsCommandStartHook.text, text: Binding(
+                get: { model.data.command.startHook },
+                set: { model.data.command.startHook = $0; model.actions.setCommandHook(.start, $0) }))
+            TextField(L10nKey.settingsCommandEndHook.text, text: Binding(
+                get: { model.data.command.endHook },
+                set: { model.data.command.endHook = $0; model.actions.setCommandHook(.end, $0) }))
+            Text(L10nKey.settingsCommandHooksFooter.text)
+                .font(.callout).foregroundStyle(.secondary)
+        } header: {
+            Text(L10nKey.settingsCommandSection.text)
         }
     }
 
