@@ -88,6 +88,8 @@ public indirect enum Command: Equatable {
     case text(String)
     case key(KeyCombo)
     case scroll(id: String, dy: Int)
+    /// Ask the app for a screenshot of the frontmost window with the next turn.
+    case look
     case wait(WaitSpec)
     case confirm(question: String, then: Command)
     case say(String)
@@ -105,7 +107,7 @@ public struct CommandParseError: Error, Equatable {
 /// is an error naming what is wrong.
 public enum CommandParser {
     /// Verbs the daemon's prompt teaches; the daemon pins the same list in its own test.
-    public static let verbs = ["open", "hotkey", "press", "focus", "set", "text", "key", "scroll", "menu",
+    public static let verbs = ["open", "hotkey", "press", "focus", "set", "text", "key", "scroll", "look", "menu",
                                "wait", "confirm", "say", "ask", "done"]
 
     public static func parse(_ raw: String) -> Result<Command, CommandParseError> {
@@ -165,6 +167,9 @@ public enum CommandParser {
                 throw fail("scroll needs: scroll eN <dy>")
             }
             return .scroll(id: parts[0], dy: dy)
+        case "look":
+            guard rest.isEmpty else { throw fail("look takes no arguments") }
+            return .look
         case "menu":
             let usage = "menu needs: menu \"File > New Window\""
             var body = rest

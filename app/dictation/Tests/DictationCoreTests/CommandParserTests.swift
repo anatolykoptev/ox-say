@@ -95,7 +95,7 @@ final class CommandParserTests: XCTestCase {
     /// The daemon pins this list in its own test; both must change together.
     func testVerbListIsPinned() {
         XCTAssertEqual(CommandParser.verbs,
-                       ["open", "hotkey", "press", "focus", "set", "text", "key", "scroll", "menu", "wait", "confirm", "say", "ask",
+                       ["open", "hotkey", "press", "focus", "set", "text", "key", "scroll", "look", "menu", "wait", "confirm", "say", "ask",
                         "done"])
     }
 

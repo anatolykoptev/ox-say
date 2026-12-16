@@ -352,10 +352,24 @@ enum CommandBackendFactory {
             window: CommandExclusiveWindow(hooks: {
                 (CommandModeSettings.startHook(defaults), CommandModeSettings.endHook(defaults))
             }),
-            frontApp: { NSWorkspace.shared.frontmostApplication?.localizedName }, events: AXScreenEvents())
+            frontApp: { NSWorkspace.shared.frontmostApplication?.localizedName }, events: AXScreenEvents(),
+            look: { await lookOnce() })
         box.session = session
         settlerBox.inner = session.settler
         return session
+    }
+}
+
+/// One look for the session: the frontmost window as JPEG, or why not. Only sizes and reason codes are ever logged.
+private func lookOnce() async -> CommandLookResult {
+    do {
+        switch try await CommandLookCapture.capture() {
+        case .frame(let frame): return .image(CommandImage(mime: "image/jpeg", data: frame.jpeg))
+        case .unavailable(.permissionDenied): return .denied
+        case .unavailable(let reason): return .failed(reason.rawValue)
+        }
+    } catch {
+        return .failed("cancelled")
     }
 }
 
