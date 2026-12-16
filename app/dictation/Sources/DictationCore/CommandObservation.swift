@@ -84,7 +84,7 @@ public struct CommandObservation<Element: Equatable> {
     public let cut: CommandObservationCut?
     private let elements: [Element]
     private let labels: [String]
-    private let byLabel: [String: [Element]]
+    private let byLabel: [String: [Int]]
 
     /// `e<N>` as printed in the text; nil for an unknown id.
     public func element(forID id: String) -> Element? {
@@ -97,17 +97,21 @@ public struct CommandObservation<Element: Equatable> {
         element(forID: id).map { _ in labels[Int(id.dropFirst())! - 1] }
     }
 
-    /// The `e<N>` an element was printed under.
-    public func id(of element: Element) -> String? {
-        elements.firstIndex(of: element).map { "e\($0 + 1)" }
+    /// The `e<N>` of the one kept node whose label is exactly `label`; a clash or a miss is a result the executor reports.
+    public func id(forLabel label: String) -> LabelLookup<String> {
+        let key = Self.clean(label)
+        guard !key.isEmpty, let hits = byLabel[key] else { return .missing }
+        return hits.count == 1 ? .found("e\(hits[0] + 1)") : .ambiguous(hits.count)
     }
 
     /// The element whose label is exactly `label` (after the same whitespace collapse),
     /// when one kept node has it; a clash or a miss is a result the executor reports.
     public func element(forLabel label: String) -> LabelLookup<Element> {
-        let key = Self.clean(label)
-        guard !key.isEmpty, let hits = byLabel[key] else { return .missing }
-        return hits.count == 1 ? .found(hits[0]) : .ambiguous(hits.count)
+        switch id(forLabel: label) {
+        case .found(let id): return element(forID: id).map { .found($0) } ?? .missing
+        case .ambiguous(let count): return .ambiguous(count)
+        case .missing: return .missing
+        }
     }
 
     /// Whitespace runs (newlines, tabs, no-break spaces) become one space; the ends are trimmed.
@@ -153,8 +157,11 @@ public struct CommandObservation<Element: Equatable> {
         focusedElement: Element?, selectedText: String?,
         limits: CommandObservationLimits = .standard, now: () -> TimeInterval
     ) -> CommandObservation where Source.Element == Element {
+        let rootElement = focusedWindow ?? windows.first
+        // The walked window is read once: the header and the walk share it.
+        let rootRead = rootElement.flatMap { source.read($0) }
         let titles = windows.prefix(maxWindows).map { w in
-            quoted(clean(source.read(w).map(labelOf) ?? ""))
+            quoted(clean((w == rootElement ? rootRead : source.read(w)).map(labelOf) ?? ""))
         }
         var seen = 0
         var cut: CommandObservationCut?
@@ -169,7 +176,7 @@ public struct CommandObservation<Element: Equatable> {
             if seen >= limits.nodes { cut = .nodeLimit; break }
             if now() - started >= limits.seconds { cut = .time; break }
             seen += 1
-            guard let node = source.read(item.element) else { continue }
+            guard let node = item.isRoot ? rootRead : source.read(item.element) else { continue }
             let inFocus = item.inFocus || item.element == focusedElement
             var parent = item.parent
             if item.isRoot {
@@ -178,6 +185,12 @@ public struct CommandObservation<Element: Equatable> {
                                                 parent: item.parent, window: windowFrame) {
                 candidates.append(candidate)
                 parent = candidates.count - 1
+            }
+            // A container wholly outside the window (scrolled away) has nothing to show: its children are not read.
+            if !item.isRoot, !inFocus, let window = windowFrame, window.width > 0, window.height > 0,
+               let frame = node.frame, frame.width > 0, frame.height > 0 {
+                let overlap = window.intersection(frame)
+                if overlap.isNull || overlap.width <= 0 || overlap.height <= 0 { continue }
             }
             for child in node.children.reversed() {
                 stack.append(Pending(element: child, parent: parent, inFocus: inFocus, isRoot: false))
@@ -188,7 +201,7 @@ public struct CommandObservation<Element: Equatable> {
         var lines: [String] = []
         var elements: [Element] = []
         var labels: [String] = []
-        var byLabel: [String: [Element]] = [:]
+        var byLabel: [String: [Int]] = [:]
         var focusedID = "none"
         for index in kept {
             let c = candidates[index]
@@ -200,7 +213,7 @@ public struct CommandObservation<Element: Equatable> {
             labels.append(c.label)
             let id = "e\(elements.count)"
             if let f = focusedElement, c.element == f { focusedID = id }
-            if !c.label.isEmpty { byLabel[c.label, default: []].append(c.element) }
+            if !c.label.isEmpty { byLabel[c.label, default: []].append(elements.count - 1) }
             lines.append(String(repeating: "  ", count: min(d, maxIndent)) + "\(id) \(c.role) \(quoted(c.label))")
         }
         let selected = selectedText.map { String(collapse($0).prefix(maxSelected)) } ?? ""

@@ -51,20 +51,33 @@ final class CommandSessionTests: XCTestCase {
             var got: [String] = []
             for await line in lines { got.append(line) }
             received.with { $0.append(got) }
-            if hang { while !Task.isCancelled { try? await Task.sleep(nanoseconds: 5_000_000) } }
+            // Only the first run hangs: the test stops it.
+            if hang, received.with({ $0.count }) == 1 {
+                while !Task.isCancelled { try? await Task.sleep(nanoseconds: 5_000_000) }
+                return .stopped(.focusLost)
+            }
             return outcomes.with { $0.isEmpty ? .finished([]) : $0.removeFirst() }
         }
     }
 
+    /// `hash` is the screen's state as a function of how many reads have happened (full reads and probes alike).
     private final class Observer {
         let calls = Locked(0)
+        let probes = Locked(0)
         let hash: (Int) -> Int
-        init(hash: @escaping (Int) -> Int = { $0 }) { self.hash = hash }
+        let cut: Bool
+        init(hash: @escaping (Int) -> Int = { $0 }, cut: Bool = false) { self.hash = hash; self.cut = cut }
         func observe() async -> CommandObserved {
             let n = calls.with { $0 += 1; return $0 }
-            return CommandObserved(text: "OBS\(n)", hash: hash(n))
+            let tick = n + probes.with { $0 }
+            return CommandObserved(text: "OBS\(n)", hash: hash(tick), cut: cut)
+        }
+        func probe() async -> Int {
+            let p = probes.with { $0 += 1; return $0 }
+            return hash(p + calls.with { $0 })
         }
         var count: Int { calls.with { $0 } }
+        var probeCount: Int { probes.with { $0 } }
     }
 
     private final class Clock {
@@ -99,11 +112,11 @@ final class CommandSessionTests: XCTestCase {
     }
 
     private func rig(_ scripts: [Script], _ outcomes: [RunOutcome] = [], hang: Bool = false,
-                     hash: @escaping (Int) -> Int = { $0 }, trusted: Bool = true,
+                     hash: @escaping (Int) -> Int = { $0 }, cut: Bool = false, trusted: Bool = true,
                      window: CommandExclusiveWindow? = nil, onTurn: @escaping () -> Void = {}) -> Rig {
         let client = Client(scripts, onTurn: onTurn), runner = Runner(outcomes, hang: hang)
-        let observer = Observer(hash: hash), clock = Clock(), stop = Stop()
-        let session = CommandSession(client: client, runner: runner, observe: { await observer.observe() },
+        let observer = Observer(hash: hash, cut: cut), clock = Clock(), stop = Stop()
+        let session = CommandSession(client: client, runner: runner, observe: { await observer.observe() }, probe: { await observer.probe() },
                                      trusted: { trusted }, stop: stop, window: window,
                                      clock: { clock.now }, sleep: { await clock.sleep($0) })
         return Rig(client: client, runner: runner, observer: observer, clock: clock, stop: stop,
@@ -210,7 +223,8 @@ final class CommandSessionTests: XCTestCase {
         _ = await r.session.settle()
         XCTAssertEqual(r.clock.sleeps.count, 5)
         XCTAssertTrue(r.clock.sleeps.allSatisfy { abs($0 - 0.15) < 1e-9 })
-        XCTAssertEqual(r.observer.count, 6)
+        XCTAssertEqual(r.observer.probeCount, 6)
+        XCTAssertEqual(r.observer.count, 1, "polling never walks the tree; one full read ends the settle")
     }
 
     func testSettleRestartsTheCalmWhenTheScreenChanges() async {
@@ -224,6 +238,25 @@ final class CommandSessionTests: XCTestCase {
         let r = rig([], hash: { $0 })
         _ = await r.session.settle()
         XCTAssertEqual(r.clock.now, 5.0, accuracy: 0.001)
+    }
+
+    /// `wait settle` inside a turn must not read the screen again: the element map of the turn stays fixed.
+    /// Mutation: making `SessionSettler.settle` call `settle()` (a full read) -> RED.
+    func testWaitSettleInsideATurnDoesNotWalkTheTree() async {
+        let r = rig([], hash: { _ in 7 })
+        await r.session.settler.settle()
+        XCTAssertEqual(r.observer.count, 0)
+        XCTAssertEqual(r.observer.probeCount, 6)
+    }
+
+    /// An unreliable (cut) hash never counts as "nothing changed".
+    func testACutObservationIsNeverStuck() async {
+        let r = rig([lines("press e1"), lines("press e1"), lines("press e1"), lines("press e1"), lines("done")],
+                    [.finished([]), .finished([]), .finished([]), .finished([]), .finished([.done(nil)])],
+                    hash: { _ in 7 }, cut: true)
+        let final = await r.session.run(request: "go")
+        XCTAssertEqual(final, .done(nil))
+        XCTAssertFalse(r.states.all.contains { if case .asking = $0 { return true } else { return false } })
     }
 
     func testThreeTurnsOfActionsWithAnUnchangedScreenAskTheUser() async {
@@ -243,12 +276,10 @@ final class CommandSessionTests: XCTestCase {
 
     func testAChangeOrAQuietTurnDoesNotCountAsStuck() async {
         // Two unchanged turns, then a changed screen, then turns that ran nothing: never three in a row.
-        var hashes = [7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7]
-        _ = hashes.removeLast()
         let r = rig([lines("press e1"), lines("press e1"), lines("press e1"), .events([.done(lines: 0)]), .events([.done(lines: 0)]),
                      .events([.done(lines: 0)]), lines("done")],
-                    [.finished([]), .finished([]), .finished([]), .finished([]), .finished([]), .finished([]), .finished([.done(nil)])],
-                    hash: { $0 > 14 && $0 < 18 ? $0 : 7 })
+                    [.finished([]), .finished([]), .finished([]), .finished([.done(nil)])],
+                    hash: { $0 >= 12 ? $0 : 7 })
         let final = await r.session.run(request: "go")
         XCTAssertEqual(final, .done(nil))
         XCTAssertFalse(r.states.all.contains { if case .asking = $0 { return true } else { return false } })

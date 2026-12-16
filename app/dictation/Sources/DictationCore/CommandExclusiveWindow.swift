@@ -69,7 +69,7 @@ public actor CommandExclusiveWindow {
     private let sleep: (TimeInterval) async -> Void
     private let log: (String) -> Void
     private var open = false
-    private var generation = 0
+    private var expiry: Task<Void, Never>?
     private var tail: Task<Void, Never>?
 
     public init(hooks: @escaping () -> (start: String, end: String), runner: HookRunner = ShellHookRunner(),
@@ -81,20 +81,21 @@ public actor CommandExclusiveWindow {
         self.log = log ?? { windowLog.info("\($0, privacy: .public)") }
     }
 
-    /// A turn starts or ends: opens the window (start hook, awaited) and pushes the end back.
+    /// A turn starts or ends: opens the window (start hook, awaited) and pushes the end back. One timer lives at a
+    /// time: a new turn cancels the old one.
     public func turn() async {
-        generation += 1
-        let mine = generation
+        expiry?.cancel()
         await enqueue { await self.openIfClosed() }
-        Task { [sleep] in
+        expiry = Task { [sleep] in
             await sleep(Self.hold)
-            await self.expire(mine)
+            if Task.isCancelled { return }
+            await self.expire()
         }
     }
 
-    private func expire(_ mine: Int) async {
+    private func expire() async {
         await enqueue {
-            guard await self.generation == mine, await self.open else { return }
+            guard await self.open else { return }
             await self.close()
         }
     }

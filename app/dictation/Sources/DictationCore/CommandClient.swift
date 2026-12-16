@@ -62,29 +62,27 @@ struct SSEEvent: Equatable {
 /// Server-sent events, fed in whatever pieces the network delivers. A line ends at LF (a CR before it is dropped), so a
 /// multi-byte character cut between two pieces is whole again before it is decoded.
 struct SSEParser {
-    private var buffer = Data()
+    private var line: [UInt8] = []
     private var name = ""
     private var data: [String] = []
 
-    mutating func feed(_ chunk: Data) -> [SSEEvent] {
-        buffer.append(chunk)
-        var events: [SSEEvent] = []
-        while let end = buffer.firstIndex(of: 0x0A) {
-            var raw = buffer[buffer.startIndex..<end]
-            buffer = Data(buffer[buffer.index(after: end)...])
-            if raw.last == 0x0D { raw = raw.dropLast() }
-            let line = String(decoding: raw, as: UTF8.self)
-            if line.isEmpty {
-                if !name.isEmpty || !data.isEmpty { events.append(SSEEvent(name: name, data: data.joined(separator: "\n"))) }
-                name = ""
-                data = []
-            } else if !line.hasPrefix(":") {
-                let (field, value) = Self.split(line)
-                if field == "event" { name = value } else if field == "data" { data.append(value) }
-            }
+    /// One byte; an event comes out when its blank line does. Bytes are collected to the LF before they are decoded, so a
+    /// multi-byte character cut between two network pieces is whole again.
+    mutating func feed(_ byte: UInt8) -> SSEEvent? {
+        guard byte == 0x0A else { line.append(byte); return nil }
+        if line.last == 0x0D { line.removeLast() }
+        defer { line.removeAll(keepingCapacity: true) }
+        if line.isEmpty {
+            defer { name = ""; data = [] }
+            return (name.isEmpty && data.isEmpty) ? nil : SSEEvent(name: name, data: data.joined(separator: "\n"))
         }
-        return events
+        guard line.first != 0x3A else { return nil } // a comment
+        let (field, value) = Self.split(String(decoding: line, as: UTF8.self))
+        if field == "event" { name = value } else if field == "data" { data.append(value) }
+        return nil
     }
+
+    mutating func feed(_ chunk: Data) -> [SSEEvent] { chunk.compactMap { feed($0) } }
 
     private static func split(_ line: String) -> (String, String) {
         guard let colon = line.firstIndex(of: ":") else { return (line, "") }
@@ -133,24 +131,14 @@ public struct CommandClient: CommandTurning {
                     if status == 403 { throw CommandClientError.disabled }
                     guard status == 200 else { throw CommandClientError.refused(status) }
                     var parser = SSEParser()
-                    var chunk = Data()
                     var closed = false
                     do {
                         for try await byte in bytes {
-                            chunk.append(byte)
-                            guard byte == 0x0A else { continue }
-                            for event in parser.feed(chunk) {
-                                let mapped = Self.map(event)
-                                if let mapped {
-                                    continuation.yield(mapped)
-                                    switch mapped {
-                                    case .line: break
-                                    default: closed = true
-                                    }
-                                }
-                            }
-                            chunk = Data()
-                            if closed { break }
+                            guard let event = parser.feed(byte), let mapped = Self.map(event) else { continue }
+                            continuation.yield(mapped)
+                            if case .line = mapped { continue }
+                            closed = true
+                            break
                         }
                     } catch is CancellationError { throw CancellationError() } catch {
                         if Task.isCancelled { throw CancellationError() }

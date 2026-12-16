@@ -5,9 +5,12 @@ import Foundation
 public struct CommandObserved: Equatable {
     public var text: String
     public var hash: Int
-    public init(text: String, hash: Int) {
+    /// A limit stopped the walk: the hash covers a different prefix of the tree each time, so it proves nothing.
+    public var cut: Bool
+    public init(text: String, hash: Int, cut: Bool = false) {
         self.text = text
         self.hash = hash
+        self.cut = cut
     }
 }
 
@@ -55,7 +58,8 @@ public actor CommandSession {
 
     private let client: CommandTurning
     private let runner: CommandRunner
-    private let observe: () async -> CommandObserved
+    private let observe: @Sendable () async -> CommandObserved
+    private let probe: @Sendable () async -> Int
     private let trusted: () -> Bool
     private let stopControl: CommandStopControl?
     private let window: CommandExclusiveWindow?
@@ -70,15 +74,21 @@ public actor CommandSession {
     private var answerWaiter: CheckedContinuation<String?, Never>?
     private var confirmWaiter: CheckedContinuation<Bool, Never>?
 
-    public init(client: CommandTurning, runner: CommandRunner, observe: @escaping () async -> CommandObserved,
+    /// - Parameters:
+    ///   - observe: one full read of the screen. Must not be main-actor bound: it can take a second, and the pill and
+    ///     the stop button live on the main thread.
+    ///   - probe: a cheap read (no tree walk) whose value changes when the screen does; only the settle wait polls it.
+    public init(client: CommandTurning, runner: CommandRunner, observe: @escaping @Sendable () async -> CommandObserved,
+                probe: @escaping @Sendable () async -> Int,
                 trusted: @escaping () -> Bool = { true }, stop: CommandStopControl? = nil,
                 window: CommandExclusiveWindow? = nil,
                 clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
                 sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1e9)) }) {
-        (states, emit) = AsyncStream.makeStream(of: SessionState.self)
+        (states, emit) = AsyncStream.makeStream(of: SessionState.self, bufferingPolicy: .bufferingNewest(16))
         self.client = client
         self.runner = runner
         self.observe = observe
+        self.probe = probe
         self.trusted = trusted
         self.stopControl = stop
         self.window = window
@@ -126,20 +136,27 @@ public actor CommandSession {
         confirmWaiter = nil
     }
 
-    /// Re-reads the screen every 150 ms until it has not changed for 700 ms, at most 5 s. Returns the last reading.
-    public func settle() async -> CommandObserved {
-        var seen = await observe()
+    /// Polls the cheap probe every 150 ms until it has not changed for 700 ms, at most 5 s. No tree walk, and the
+    /// element map of the running turn is untouched: this is what `wait settle` inside a turn calls.
+    public func waitCalm() async {
+        var seen = await probe()
         let start = clock()
         var changed = start
         while stopReason == nil {
             let now = clock()
             if now - changed >= Self.settleQuiet - 1e-9 || now - start >= Self.settleMax - 1e-9 { break }
             await sleep(min(Self.settlePoll, Self.settleMax - (now - start)))
-            let next = await observe()
-            if next.hash != seen.hash { changed = clock() }
+            let next = await probe()
+            if next != seen { changed = clock() }
             seen = next
         }
-        return seen
+    }
+
+    /// After a turn: wait for calm, then ONE full read. Its result is the next turn's observation, never the map of a
+    /// turn that is still running.
+    public func settle() async -> CommandObserved {
+        await waitCalm()
+        return await observe()
     }
 
     // MARK: the run
@@ -234,7 +251,7 @@ public actor CommandSession {
             let after = await settle()
             if let reason = stopReason { final = .stopped(reason); break }
             pending = after
-            unchanged = (acted >= 1 && after.hash == before.hash) ? unchanged + 1 : 0
+            unchanged = (acted >= 1 && !after.cut && !before.cut && after.hash == before.hash) ? unchanged + 1 : 0
             if unchanged >= Self.stuckTurns {
                 guard let answer = await ask(L10nKey.commandStuck.text) else { final = .stopped(stopReason ?? .focusLost); break }
                 requestText = answer
@@ -341,5 +358,5 @@ public actor CommandSession {
 /// `Settler` over a session.
 public struct SessionSettler: Settler {
     let session: CommandSession
-    public func settle() async { _ = await session.settle() }
+    public func settle() async { await session.waitCalm() }
 }

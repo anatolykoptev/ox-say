@@ -161,6 +161,28 @@ final class CommandObservationTests: XCTestCase {
         XCTAssertEqual(treeLines(o), ["e1 AXGroup \"A\"", "  e2 AXButton \"B\""])
     }
 
+    /// A scrolled-away container (wholly outside the window) is not entered; one that intersects, or holds the focus, is.
+    /// Mutation: removing the intersection skip -> the hidden container's children are read -> RED.
+    func testAContainerWhollyOutsideTheWindowIsNotWalked() {
+        let t = FakeTree()
+        let hiddenChild = t.add("AXButton", "hidden")
+        let away = t.add("AXGroup", frame: CGRect(x: 0, y: 5000, width: 100, height: 100), children: [hiddenChild])
+        let shownChild = t.add("AXButton", "shown")
+        let partly = t.add("AXGroup", frame: CGRect(x: 250, y: 350, width: 400, height: 400), children: [shownChild])
+        let o = build(t, windows: [t.window("W", children: [away, partly])])
+        XCTAssertEqual(treeLines(o), ["e1 AXButton \"shown\""])
+        XCTAssertEqual(o.seenCount, 4, "window, both groups and the shown button; not the hidden one")
+    }
+
+    func testALabelResolvesToItsIDAndAClashIsAmbiguous() {
+        let t = FakeTree()
+        let a = t.add("AXButton", "Save"), b = t.add("AXButton", "Open"), c = t.add("AXButton", "Open")
+        let o = build(t, windows: [t.window("W", children: [a, b, c])])
+        XCTAssertEqual(o.id(forLabel: "Save"), .found("e1"))
+        XCTAssertEqual(o.id(forLabel: "Open"), .ambiguous(2))
+        XCTAssertEqual(o.id(forLabel: "Nope"), .missing)
+    }
+
     func testSelectedTextIsCappedAtTwoHundredCharacters() {
         let t = FakeTree()
         let o = build(t, windows: [t.window("W", children: [])], selected: String(repeating: "s", count: 500))
@@ -215,7 +237,7 @@ final class CommandObservationTests: XCTestCase {
         XCTAssertEqual(o.cut, .nodeLimit)
         XCTAssertEqual(o.seenCount, 4)
         XCTAssertEqual(o.keptCount, 3)
-        XCTAssertEqual(t.reads, 4 + 1, "four walked nodes plus the window title read for the header")
+        XCTAssertEqual(t.reads, 4, "the walked window is read once: the header title and the walk share the read")
     }
 
     func testNodeLimitEqualToTreeSizeIsNotACut() {

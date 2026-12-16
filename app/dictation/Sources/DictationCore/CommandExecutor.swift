@@ -114,11 +114,16 @@ public final class CommandExecutor {
         self.stopped = stopped
     }
 
-    private enum Outcome {
+    /// What one command did.
+    public enum Outcome: Equatable {
         case ok
         case event(CommandRunEvent, ends: Bool)
         case error(String)
     }
+
+    /// Runs one already-parsed command. The runner owns the sequencing around it (what follows a failure, an ask or a
+    /// done); `run(lines:)` is the same loop over a whole reply.
+    public func run(_ command: Command) async -> Outcome { await execute(command, modelQuestion: nil) }
 
     public func run(lines: [String]) async -> CommandRunResult {
         var result = CommandRunResult()

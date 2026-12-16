@@ -49,16 +49,16 @@ public struct ExecutorRunner: CommandRunner {
             guard !Self.isNoise(raw) else { continue }
             let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if held != nil || ended { notRun.append(line); continue }
-            if case .failure(let error) = CommandParser.parse(line) {
-                held = (line, error.message, true)
-                continue
-            }
-            let result = await executor.run(lines: [line])
-            events += result.events
-            if let failure = result.failure {
-                held = (failure.line, failure.error, false)
-            } else if result.events.contains(where: { if case .say = $0 { return false } else { return true } }) {
-                ended = true
+            switch CommandParser.parse(line) {
+            case .failure(let error): held = (line, error.message, true)
+            case .success(let command):
+                switch await executor.run(command) {
+                case .ok: break
+                case .event(let event, let ends):
+                    events.append(event)
+                    ended = ends
+                case .error(let message): held = (line, message, false)
+                }
             }
         }
         if let held {
@@ -83,11 +83,10 @@ public struct ObservationResolver<Element: Equatable>: ElementResolver {
 
     public func element(forLabel label: String) -> ElementLookup {
         guard let observation = current() else { return .missing }
-        switch observation.element(forLabel: label) {
+        switch observation.id(forLabel: label) {
         case .missing: return .missing
         case .ambiguous(let count): return .ambiguous(count)
-        case .found(let element):
-            guard let id = observation.id(of: element) else { return .missing }
+        case .found(let id):
             return .found(ResolvedElement(id: id, label: observation.label(forID: id)))
         }
     }
