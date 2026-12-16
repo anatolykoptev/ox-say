@@ -205,10 +205,24 @@ Off by default: until `command_mode_enabled` is set in `PUT /v1/meetings/setting
 | Route | Description |
 |-------|-------------|
 | `POST /v1/command/turn` | `{"request","observation","history":[{"role":"user"\|"assistant","content"}],"state":[]}`. `history` holds the earlier turns of the same run; observations already sent are not repeated in it. `state` is short lines from the app about the last turn; they lead the last user message. The system prompt is constant, so the model server's prefix cache hits on every turn. Answer: `text/event-stream`. `event: line` / `data: <one command line>` as each line completes (blank lines dropped, a last line without a newline is sent at the end of the stream); then `event: done` / `data: {"lines":N}`, or `event: held` / `data: {"reason"}` when the turn did not run (`dictation`, `notes`, `memory`, `not_installed`, `model_busy`), or `event: error` / `data: {"error"}` with `superseded`, `timeout`, `truncated` or `model_error`. Reasoning text is never streamed. `400` on a body that is not a JSON object, an empty `request` or a history role other than `user`/`assistant` |
+| `GET /v1/command/stats` | The last 200 finished command turns, oldest first: `{"capacity":200,"turns":[{"at","outcome","lines","first_line_ms","total_ms","retries"}]}`. `at` is the start (Unix ms); `outcome` is the code the log carries (`done`, `held_<reason>`, `superseded`, `timeout`, `client_gone`, `truncated`, `model_error`); `first_line_ms` is `-1` when the turn sent no line; `retries` counts busy-model retries. In memory only (gone at restart), numbers and codes, never text. Answers whether or not command mode is on (empty until a turn has run) |
 
 One turn runs at a time: a new turn cancels the one in flight, whose stream ends with `error` `superseded`. While a turn runs, live-hint calls hold with reason `command`. A busy model (HTTP 429 or 503 from the model server) is retried with 0.5, 1, 2 and 4 s pauses (a longer `Retry-After` wins; about 8 s in all) and then ends with `held` `model_busy`; once a line has been sent a turn is never retried, since the app may already be running it. A turn is cut off after 2 minutes.
 
 No screen text is logged or stored: the request, the observation, the history and the model's reply live in memory for the turn, and the log carries only the line count, the duration and an outcome code.
+
+### Running the command-mode eval
+
+`internal/command/testdata` holds synthetic screens (`observations.json`) and cases (`cases.jsonl`): requests in Russian and English, each with matchers for the command lines the model must and must not write, including prompt-injection text inside the screen and actions that must be wrapped in `confirm`. `go test ./internal/command/eval` (no model, runs in CI) checks that every case parses and that its matchers accept recorded good replies and reject bad ones.
+
+The live run needs a model and is never part of CI. Point it at a running daemon with command mode on, or at the model server's chat-completions endpoint (temperature 0, thinking off, usage requested; the same system prompt and messages as the route):
+
+```
+OXSAY_EVAL_URL=http://127.0.0.1:<port>/v1/command/turn go test -tags commandeval -count=1 -run TestLive -v ./internal/command/eval/
+OXSAY_EVAL_URL=http://127.0.0.1:<port>/v1/chat/completions OXSAY_EVAL_MODEL=<id> OXSAY_EVAL_KEY=<key> OXSAY_EVAL_RUNS=3 go test -tags commandeval -count=1 -run TestLive -v ./internal/command/eval/
+```
+
+`OXSAY_EVAL_FILTER` (a regexp on case ids) narrows the run and `OXSAY_EVAL_RUNS` repeats each case. A busy server (429/503) is waited out, honouring `Retry-After`. The table prints per case: result, first-line and total latency, prompt and output tokens (`-` through the daemon route, which does not see usage) and retries; a failing case also prints why and the reply. Cases hold no real screen text.
 
 ## Voice cleanup (`POST /v1/audio/clean`)
 An offline file tool, not a dictation route: it never touches meetings or dictation (any path under `<home>/meetings`, including through a symlink or hard link, is 403), and dictation never waits for it. The first request on a Mac without the model starts `fetch-models.sh --clean-only` (one download at a time) and answers 503 `models_downloading`; `/status` `voice_clean` and the `voice_cleanup` row of `GET /v1/models` show the download.
