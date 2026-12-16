@@ -220,6 +220,7 @@ public struct CommandPillContent: Equatable {
             case "model_busy", "notes", "command": return text(.commandHeldBusy)
             case "dictation": return text(.commandHeldDictation)
             case "accessibility_off": return text(.commandNeedsAccessibility)
+            case "stop_layer_off": return text(.commandStopLayerOff)
             case "unreachable": return text(.commandUnreachable)
             default: return text(.commandStopped)
             }

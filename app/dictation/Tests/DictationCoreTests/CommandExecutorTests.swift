@@ -700,3 +700,129 @@ final class CommandExecutorTests: XCTestCase {
         XCTAssertEqual(result.failure?.error, "wait until needs: wait until \"text\" [gone] [<= N s]")
     }
 }
+
+// MARK: Classification
+
+/// Every `Command` case, listed once. `tag(_:)` has no `default`: adding a verb stops this file compiling until the verb
+/// is listed here, and `testEveryVerbHasASample` fails until it has a sample, so a new verb cannot skip the policy.
+private enum Verb: CaseIterable {
+    case open, openTarget, menu, hotkey, press, focus, set, text, key, scroll, look, wait, confirm, say, ask, done
+
+    static func tag(_ command: Command) -> Verb {
+        switch command {
+        case .open: return .open
+        case .openTarget: return .openTarget
+        case .menu: return .menu
+        case .hotkey: return .hotkey
+        case .press: return .press
+        case .focus: return .focus
+        case .set: return .set
+        case .text: return .text
+        case .key: return .key
+        case .scroll: return .scroll
+        case .look: return .look
+        case .wait: return .wait
+        case .confirm: return .confirm
+        case .say: return .say
+        case .ask: return .ask
+        case .done: return .done
+        }
+    }
+}
+
+private let samples: [Command] = [
+    .open("Notes"), .openTarget("https://example.com", app: nil), .menu(["File", "New"]), .hotkey("spotlight_window"),
+    .press(.id("e1")), .focus("e3"), .set(id: "e3", text: "x"), .text("hi"), .key(KeyCombo(modifiers: .command, keyCode: 45)),
+    .scroll(id: "e3", dy: 10), .look, .wait(.settle), .confirm(question: "sure?", then: .look), .say("s"), .ask("a"), .done(nil),
+]
+
+final class CommandTraitsTests: XCTestCase {
+    private func traits(_ acts: Bool, _ reads: Bool, _ gated: Bool, _ keys: Bool) -> CommandTraits {
+        CommandTraits(acts: acts, readsFocus: reads, gated: gated, needsRunFocus: keys)
+    }
+
+    func testEveryVerbHasASample() {
+        XCTAssertEqual(Set(samples.map(Verb.tag)), Set(Verb.allCases), "a verb without a sample is unclassified in the tests")
+        XCTAssertEqual(samples.count, Verb.allCases.count)
+    }
+
+    /// Mutation: flip any field in `Command.traits` -> RED.
+    func testTheClassificationOfEveryVerb() {
+        let expected: [Verb: CommandTraits] = [
+            .open: traits(true, false, true, false), .openTarget: traits(true, false, true, false),
+            .menu: traits(true, true, true, true), .hotkey: traits(true, true, true, true),
+            .text: traits(true, true, true, true), .key: traits(true, true, true, true),
+            .press: traits(true, true, true, false), .set: traits(true, true, true, false),
+            .focus: traits(true, true, false, false), .scroll: traits(true, true, false, false),
+            .look: traits(false, false, false, false), .wait: traits(false, false, false, false),
+            .say: traits(false, false, false, false), .ask: traits(false, false, false, false),
+            .done: traits(false, false, false, false), .confirm: traits(false, false, false, false),
+        ]
+        XCTAssertEqual(Set(expected.keys), Set(Verb.allCases))
+        for command in samples { XCTAssertEqual(command.traits, expected[Verb.tag(command)], "\(command)") }
+    }
+
+    func testAConfirmActsExactlyWhenItsInnerVerbDoes() {
+        XCTAssertTrue(Command.confirm(question: "q", then: .press(.id("e1"))).traits.acts)
+        XCTAssertTrue(Command.confirm(question: "q", then: .confirm(question: "r", then: .key(KeyCombo(keyCode: 36)))).traits.acts)
+        XCTAssertFalse(Command.confirm(question: "q", then: .say("x")).traits.acts)
+    }
+
+    /// Mutation: CommandSession.changesState, back to a `default: return true` list that forgets a verb -> RED here.
+    func testTheSessionCountsExactlyTheActingVerbsAsChangingState() {
+        let lines = ["open Notes", "menu File > New", "hotkey spotlight_window", "press e1", "focus e3", "set e3 : x", "text : hi",
+                     "key cmd+n", "scroll e3 10", "confirm \"q\"; press e1"]
+        for line in lines { XCTAssertTrue(CommandSession.changesState(before: [line]), line) }
+        for line in ["look", "wait 100", "say : hi", "ask : what?", "done", "wait until \"x\""] {
+            XCTAssertFalse(CommandSession.changesState(before: [line]), line)
+        }
+        XCTAssertFalse(CommandSession.changesState(before: ["say : hi", "done", "press e1"]), "done ends the run first")
+    }
+
+    /// Mutation: CommandExecutor.execute, make `judged.traits.readsFocus` false -> RED.
+    func testEveryVerbThatReadsFocusIsRefusedInAWithheldWindowBareOrConfirmWrapped() async {
+        for command in samples where command.traits.readsFocus {
+            for shape in [command, .confirm(question: "q", then: command)] {
+                let w = World()
+                w.focus = FocusSnapshot(windowTitle: "Bank - Private Browsing")
+                let outcome = await w.executor().run(shape)
+                XCTAssertEqual(outcome, .error("window withheld: private"), "\(shape)")
+                XCTAssertEqual(w.calls, [], "\(shape)")
+            }
+        }
+    }
+
+    /// Mutation: CommandExecutor `.confirm` case, route a gated verb around `execute(inner, modelQuestion:)` -> RED.
+    func testEveryActingVerbWrappedInAConfirmAsksAndDoesNothingWhenDeclined() async {
+        for command in samples where command.traits.acts {
+            let w = World()
+            w.answer = false
+            let outcome = await w.executor().run(.confirm(question: "sure?", then: command))
+            XCTAssertEqual(outcome, .error("confirm declined by the user"), "\(command)")
+            XCTAssertEqual(w.calls, ["confirm"], "\(command): asked once, nothing ran")
+            XCTAssertEqual(w.questions, ["sure?"], "\(command)")
+        }
+    }
+
+    /// Mutation: CommandExecutor.execute, `wrapsRunVerb` always false -> RED (a gated verb is asked twice).
+    func testAGatedVerbInsideAConfirmIsAskedExactlyOnce() async {
+        for command in samples where command.traits.gated {
+            let w = World()
+            let outcome = await w.executor().run(.confirm(question: "sure?", then: command))
+            XCTAssertEqual(outcome, .ok, "\(command)")
+            XCTAssertEqual(w.questions, ["sure?"], "\(command)")
+        }
+    }
+
+    /// Mutation: ConfirmPolicy.reason, drop a `case` of a gated verb -> RED for the verbs with a reason.
+    func testTheVerbsWithAPolicyReasonAreAllGated() {
+        let risky: [Command] = [.press(.id("e1")), .open("Uninstall"), .menu(["File", "Delete"]),
+                                .openTarget("/tmp/x.sh", app: nil), .key(KeyCombo(keyCode: 36)), .text("4111111111111111"),
+                                .set(id: "e3", text: "4111111111111111")]
+        for command in risky {
+            XCTAssertTrue(command.traits.gated, "\(command)")
+            XCTAssertNotNil(ConfirmPolicy.reason(for: command, elementLabel: "Delete", frontmostBundleID: "ru.keepcoder.Telegram",
+                                                 focusedIsComposer: true), "\(command)")
+        }
+    }
+}

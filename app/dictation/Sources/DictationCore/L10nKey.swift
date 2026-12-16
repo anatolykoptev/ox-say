@@ -1083,6 +1083,7 @@ public enum L10nKey: String, CaseIterable {
 
     // Command mode: the session's own words.
     case commandNeedsAccessibility = "command.state.needs_accessibility"
+    case commandStopLayerOff = "command.state.stop_layer_off"
     case commandUnreachable = "command.state.unreachable"
     case commandStuck = "command.stuck"
     case commandRepeated = "command.repeated"

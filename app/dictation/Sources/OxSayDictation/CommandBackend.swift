@@ -298,6 +298,7 @@ final class CommandRunControl: CommandStopControl {
     private let monitor = CommandEventMonitor()
     private let hotkeys: SystemHotKeys
     private let focus: FocusRestore
+    private(set) var isArmed = false
 
     init(stop: StopController, hotkeys: SystemHotKeys, focus: FocusRestore) {
         self.stop = stop
@@ -310,11 +311,12 @@ final class CommandRunControl: CommandStopControl {
         focus.remember()
         stop.start()
         let stop = self.stop
-        _ = monitor.start { [weak stop] event in stop?.feed(event) }
+        isArmed = monitor.start { [weak stop] event in stop?.feed(event) }
     }
 
     func finish() {
         monitor.stop()
+        isArmed = false
         stop.finish()
     }
 

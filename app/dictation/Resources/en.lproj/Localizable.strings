@@ -1073,4 +1073,5 @@
 "command.model.low_memory" = "the model is not loaded: low memory";
 "command.model.not_installed" = "the model is not installed";
 "command.state.needs_accessibility" = "Allow OxSay in System Settings, Privacy & Security, Accessibility, so it can see and control the screen";
+"command.state.stop_layer_off" = "Cannot watch the keyboard and mouse, so nothing runs: allow OxSay in Privacy & Security, Accessibility, then try again";
 "command.state.unreachable" = "The OxSay service does not answer";

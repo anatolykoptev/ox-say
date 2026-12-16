@@ -271,6 +271,7 @@ final class CommandModeControllerTests: XCTestCase {
         XCTAssertEqual(title(.failed("notes")), "command.state.held_busy")
         XCTAssertEqual(title(.failed("dictation")), "command.state.held_dictation")
         XCTAssertEqual(title(.failed("accessibility_off")), "command.state.needs_accessibility")
+        XCTAssertEqual(title(.failed("stop_layer_off")), "command.state.stop_layer_off")
         XCTAssertEqual(title(.failed("unreachable")), "command.state.unreachable")
         XCTAssertEqual(title(.failed("truncated")), "command.state.stopped")
         XCTAssertEqual(title(.modelUnavailable(words(.commandModelLowMemory))), "command.state.held_memory")

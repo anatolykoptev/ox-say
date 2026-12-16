@@ -37,9 +37,12 @@ final class CommandEventMonitor {
         switch event.type {
         case .keyDown:
             return CommandEvent(kind: .keyDown, keyCode: Int64(event.keyCode),
-                                flags: UInt64(event.modifierFlags.rawValue), isOurs: ours, time: event.timestamp)
-        case .mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown,
-             .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel:
+                                flags: UInt64(event.modifierFlags.rawValue), isOurs: ours, time: event.timestamp,
+                                isRepeat: event.isARepeat)
+        case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            return CommandEvent(kind: .mouseMove, isOurs: ours, time: event.timestamp,
+                                dx: Double(event.deltaX), dy: Double(event.deltaY))
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel:
             return CommandEvent(kind: .mouse, isOurs: ours, time: event.timestamp)
         default:
             return nil
