@@ -63,9 +63,9 @@ final class AgentHandoffTests: XCTestCase {
             add("AXWindow", "Editor", frame: CGRect(x: 0, y: 0, width: 300, height: 400), children: children)
         }
 
-        func observe(_ root: Int) -> CommandObservation<Int> {
+        func observe(_ root: Int, focused: Int? = nil) -> CommandObservation<Int> {
             CommandObservation.build(source: self, appName: "Editor", windows: [root], focusedWindow: root,
-                                     focusedElement: nil, selectedText: nil, now: { 0 })
+                                     focusedElement: focused, selectedText: nil, now: { 0 })
         }
     }
 
@@ -175,15 +175,17 @@ final class AgentHandoffTests: XCTestCase {
         var seconds: TimeInterval = 0
         var secondsPerSleep: TimeInterval = 0
 
-        var frontmostBundleID: String? { nil }
+        var frontmostBundleID: String?
         var focusedIsMessageComposer: Bool { false }
         var isSecureInputOn: Bool { false }
-        var focus: FocusSnapshot { FocusSnapshot() }
+        /// What the screen reports as focused when an action runs; tests move it to the element a line focused.
+        var focusSnapshot = FocusSnapshot()
+        var focus: FocusSnapshot { focusSnapshot }
         var language: CommandLanguage { .ru }
 
         func press(_ e: ResolvedElement) -> Bool { calls.append("press \(e.id)"); onPress(); return true }
         func focus(_ e: ResolvedElement) -> Bool { calls.append("focus \(e.id)"); return true }
-        func setValue(_ e: ResolvedElement, to text: String) -> Bool { true }
+        func setValue(_ e: ResolvedElement, to text: String) -> Bool { calls.append("set \(e.id) \(text)"); return true }
         func scroll(_ e: ResolvedElement, dy: Int) -> Bool { true }
         func pressMenu(path: [String]) -> MenuOutcome { .pressed }
         func menuStartsAtAppleMenu(_ path: [String]) -> Bool { false }
@@ -415,6 +417,174 @@ final class AgentHandoffTests: XCTestCase {
         XCTAssertNil(result.failure)
         XCTAssertEqual(result.events, [replyLine("ok")])
         XCTAssertEqual(s.world.questions, [s.question])
+    }
+
+    // MARK: agent chat inputs take only `handoff`
+
+    private static let chatInputFocus = FocusSnapshot(windowTitle: "Editor", elementRole: "AXTextArea",
+                                                       elementDescription: "Message input")
+    private static let refusedLine = "refused: agent chat inputs only take handoff \"<chat>\" : <task>"
+
+    /// The live incident: the chat the user named was not open, and the model typed into the input of another real
+    /// chat instead. Mutation: dropping the `.set where elementIsAgentChat` guard from `ConfirmPolicy.refusal` -> RED.
+    func testASetIntoAnotherChatsInputIsRefusedAndNothingIsTyped() async {
+        let s = Setup()
+        s.world.focusSnapshot = Self.chatInputFocus
+        let result = await s.world.executor(port: s.port()).run(lines: ["set \(s.inputID) : Тест OxSay: ответь одним словом да"])
+        XCTAssertEqual(result.failure?.error, Self.refusedLine)
+        XCTAssertEqual(s.world.calls, [], "nothing is set, typed or pressed")
+    }
+
+    /// The same incident's second line. Mutation: dropping the `.key` guard from `ConfirmPolicy.refusal` -> RED
+    /// (Enter is posted into the owner's chat), for any modifiers.
+    func testEnterIntoTheFocusedChatInputIsRefusedWhateverTheModifiers() async {
+        let s = Setup()
+        s.world.focusSnapshot = Self.chatInputFocus
+        for key in ["enter", "return", "shift+enter", "cmd+enter", "alt+return"] {
+            let result = await s.world.executor(port: s.port()).run(lines: ["key \(key)"])
+            XCTAssertEqual(result.failure?.error, Self.refusedLine, key)
+        }
+        XCTAssertEqual(s.world.calls, [], "no key is posted")
+        XCTAssertTrue(s.world.questions.isEmpty, "refused before any question")
+    }
+
+    /// The whole incident reply, run as the model wrote it. Mutation: dropping the `.set` guard -> RED (the text is set).
+    func testTheIncidentRepliesStopsAtTheFirstRefusedLine() async {
+        let s = Setup()
+        s.world.focusSnapshot = Self.chatInputFocus
+        let result = await s.world.executor(port: s.port()).run(lines: ["set \(s.inputID) : ответь одним словом да", "key enter"])
+        XCTAssertEqual(result.failure,
+                       CommandFailure(line: "set \(s.inputID) : ответь одним словом да", error: Self.refusedLine, notRun: ["key enter"]))
+        XCTAssertEqual(s.world.calls, [])
+    }
+
+    /// Mutation: dropping the `.text` guard -> RED (the text is typed); dropping the `.key` guard -> RED (Enter is posted
+    /// after a `focus` that landed in the chat input).
+    func testTextAndEnterAfterFocusingAChatInputAreRefused() async {
+        let s = Setup()
+        s.world.focusSnapshot = Self.chatInputFocus
+        let typed = await s.world.executor(port: s.port()).run(lines: ["text : hello"])
+        XCTAssertEqual(typed.failure?.error, Self.refusedLine)
+        let sent = await s.world.executor(port: s.port()).run(lines: ["focus \(s.inputID)", "key enter"])
+        XCTAssertEqual(sent.failure?.line, "key enter")
+        XCTAssertEqual(sent.failure?.error, Self.refusedLine)
+        XCTAssertEqual(s.world.calls, ["focus \(s.inputID)"], "focusing is harmless; nothing is typed or pressed")
+    }
+
+    /// A `confirm` the model wrapped around the line does not open the chat. Mutation: dropping the `.key` guard -> RED.
+    func testAConfirmAroundEnterDoesNotOpenAChatInput() async {
+        let s = Setup()
+        s.world.focusSnapshot = Self.chatInputFocus
+        let result = await s.world.executor(port: s.port()).run(lines: ["confirm \"Send it?\" ; key enter"])
+        XCTAssertEqual(result.failure?.error, Self.refusedLine)
+        XCTAssertEqual(s.world.calls, [])
+        XCTAssertTrue(s.world.questions.isEmpty)
+    }
+
+    /// The hand-off writes the same lines the model could, and they still run: the plan carries the capability, the
+    /// model's own lines do not. Focus sits in the chat input as it does once `focus` has landed.
+    /// Mutation: `runPlan` running its lines with `fromPlan: false` -> RED (the `text` line is refused).
+    func testHandoffStillTypesAndSendsBehindItsConfirmWhileFocusIsInTheChatInput() async {
+        let s = Setup()
+        s.world.focusSnapshot = Self.chatInputFocus
+        answerScript(s, ticks: [(1, { s.tree.setTurns(s.chat, [("You", ["q1"]), ("Claude", ["a1"]), ("You", ["q2"]), ("Claude", ["ok"])]) })])
+        let result = await s.run()
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(result.events, [replyLine("ok")])
+        XCTAssertEqual(s.world.effects, ["focus \(s.inputID)", "type fix the build", "confirm", "post 36"])
+        XCTAssertEqual(s.world.questions, [s.question])
+    }
+
+    /// The opened door is for the plan's lines only: the next model line is refused again.
+    /// Mutation: the public `run(lines:)` running its lines `fromPlan: true` -> RED.
+    func testTheCapabilityDoesNotOutliveTheHandoff() async {
+        let s = Setup()
+        s.world.focusSnapshot = Self.chatInputFocus
+        answerScript(s, ticks: [(1, { s.tree.setTurns(s.chat, [("You", ["q1"]), ("Claude", ["a1"]), ("You", ["q2"]), ("Claude", ["ok"])]) })])
+        let executor = s.world.executor(port: s.port())
+        _ = await executor.run(lines: ["handoff \"alpha-svc\" : fix the build"])
+        let before = s.world.calls.count
+        let after = await executor.run(lines: ["text : more", "key enter"])
+        XCTAssertEqual(after.failure?.error, Self.refusedLine)
+        XCTAssertEqual(s.world.calls.count, before)
+    }
+
+    /// The live focus read can fail (Electron answers kAXErrorNoValue; the read also times out): the snapshot is then
+    /// empty. A `focus` the run itself made on a chat input is remembered, so the next text and Enter are still refused.
+    /// Mutation: dropping the run's own memory (`runFocus`) from `agentChatFocused` -> RED.
+    func testAFocusedChatInputStaysRefusedWhenTheLiveFocusReadIsEmpty() async {
+        let s = Setup()
+        s.world.focusSnapshot = FocusSnapshot()
+        let typed = await s.world.executor(port: s.port()).run(lines: ["focus \(s.inputID)", "text : hello"])
+        XCTAssertEqual(typed.failure?.error, Self.refusedLine)
+        let sent = await s.world.executor(port: s.port()).run(lines: ["focus \(s.inputID)", "key enter"])
+        XCTAssertEqual(sent.failure?.error, Self.refusedLine)
+        let pressed = await s.world.executor(port: s.port()).run(lines: ["press \(s.inputID)", "text : hello", "key enter"])
+        XCTAssertEqual(pressed.failure?.line, "text : hello")
+        XCTAssertEqual(s.world.calls, ["focus \(s.inputID)", "focus \(s.inputID)", "press \(s.inputID)"])
+    }
+
+    /// With an empty live read, the observation's own `focused:` element decides. Mutation: dropping the
+    /// `resolver.focusedIsAgentChatInput` term from `agentChatFocused` -> RED.
+    func testAnEmptyLiveReadFallsBackToTheObservationsFocusedElement() async {
+        let s = Setup()
+        s.world.observation = s.tree.observe(s.root, focused: s.chat.input)
+        s.world.focusSnapshot = FocusSnapshot()
+        for line in ["text : hello", "key enter", "key shift+return", "confirm \"Send?\" ; key enter"] {
+            let result = await s.world.executor(port: s.port()).run(lines: [line])
+            XCTAssertEqual(result.failure?.error, Self.refusedLine, line)
+        }
+        XCTAssertEqual(s.world.calls, [])
+        // A readable live focus on something else wins over the observation.
+        s.world.focusSnapshot = FocusSnapshot(elementRole: "AXTextField", elementDescription: "Search")
+        let result = await s.world.executor(port: s.port()).run(lines: ["text : hello"])
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(s.world.calls, ["type hello"])
+    }
+
+    /// A `focus` or `press` that lands on an ordinary element clears the memory, and so does leaving the app; the stale
+    /// observation no longer decides after the run moved focus itself.
+    /// Mutations: not recording the focus of a non-chat element -> RED; dropping the app check -> RED.
+    func testMovingFocusAwayOrChangingAppClearsTheChatFocus() async {
+        let s = Setup(extra: { t in [t.add("AXTextField", "Search")] })
+        s.world.observation = s.tree.observe(s.root, focused: s.chat.input)
+        s.world.focusSnapshot = FocusSnapshot()
+        var search = "?"
+        if case .found(let id)? = s.world.observation?.id(forLabel: "Search") { search = id }
+        s.world.frontmostBundleID = "com.example.editor"
+        let moved = await s.world.executor(port: s.port())
+            .run(lines: ["focus \(s.inputID)", "focus \(search)", "text : swift", "key enter"])
+        XCTAssertNil(moved.failure)
+        XCTAssertEqual(s.world.calls, ["focus \(s.inputID)", "focus \(search)", "type swift", "post 36"])
+
+        s.world.calls = []
+        s.world.observation = s.tree.observe(s.root)
+        let executor = s.world.executor(port: s.port())
+        _ = await executor.run(lines: ["focus \(s.inputID)"])
+        s.world.frontmostBundleID = "com.example.notes"
+        let other = await executor.run(lines: ["text : note"])
+        XCTAssertNil(other.failure, "another app is frontmost: the chat focus does not follow")
+        XCTAssertEqual(s.world.calls, ["focus \(s.inputID)", "type note"])
+    }
+
+    /// Typing into an ordinary field is unaffected: a search box, a note body, a text area titled something else.
+    /// Mutation: matching any `AXTextArea` instead of the pattern's label -> RED.
+    func testOrdinaryInputsStillTakeSetTextAndEnter() async {
+        let s = Setup(extra: { t in [t.add("AXTextField", "Search"), t.add("AXTextArea", "Note body")] })
+        func id(_ label: String) -> String {
+            if case .found(let id)? = s.world.observation?.id(forLabel: label) { return id }
+            return "?"
+        }
+        let search = id("Search"), note = id("Note body")
+        for focus in [FocusSnapshot(elementRole: "AXTextField", elementDescription: "Search"),
+                      FocusSnapshot(elementRole: "AXTextArea", elementDescription: "Note body"),
+                      FocusSnapshot(elementRole: "AXTextArea", elementDescription: nil)] {
+            s.world.focusSnapshot = focus
+            s.world.calls = []
+            let result = await s.world.executor(port: s.port()).run(lines: ["set \(search) : swift", "set \(note) : hi", "text : x", "key enter"])
+            XCTAssertNil(result.failure, "\(focus)")
+            XCTAssertEqual(s.world.calls, ["set \(search) swift", "set \(note) hi", "type x", "post 36"])
+        }
     }
 
     /// A pause cancels the runner's task: the wait ends at once. Mutation: dropping `Task.isCancelled` -> RED.

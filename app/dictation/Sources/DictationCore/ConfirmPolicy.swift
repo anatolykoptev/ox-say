@@ -38,6 +38,13 @@ public struct FocusSnapshot: Equatable {
         self.elementDescription = elementDescription
         self.documentEdited = documentEdited
     }
+
+    /// The focused element is an agent chat input: what `AgentChatCollector` recognises, read off the role and label.
+    public var isAgentChatInput: Bool {
+        guard let elementRole else { return false }
+        return AgentChatLocator.chatKind(role: elementRole, title: nil, description: elementDescription,
+                                         patterns: AgentChatPattern.standard) != nil
+    }
 }
 
 /// An action the executor never runs, whatever the model or the user says.
@@ -45,12 +52,15 @@ public enum ActionRefusal: Equatable {
     case withheld
     case systemPrompt
     case secureField
+    /// A line the model wrote aimed at an agent chat's input: the input only takes `handoff`.
+    case agentChatInput
 
     public var message: String {
         switch self {
         case .withheld: return ConfirmPolicy.withheldLine
         case .systemPrompt: return ConfirmPolicy.systemPromptLine
         case .secureField: return "secure text field: nothing is typed there"
+        case .agentChatInput: return "refused: agent chat inputs only take handoff \"<chat>\" : <task>"
         }
     }
 }
@@ -185,9 +195,13 @@ public enum ConfirmPolicy {
     }
 
     /// Whether the executor refuses the command outright. `elementRole` is the role of the element a `set` targets;
-    /// `text` goes to the focused element, so its role comes from `focus`.
+    /// `text` goes to the focused element, so its role comes from `focus`. An agent chat input takes only the lines a
+    /// `handoff` plans (`fromPlan`): a `set` aimed at one (`elementIsAgentChat`), and `text` or Enter while it holds the
+    /// keyboard focus, are refused for every line the model wrote. `focusIsAgentChat` is what the live focus read cannot
+    /// say (it can come back empty): the run's own `focus` or the observation's `focused:` element is a chat input.
     public static func refusal(for command: Command, elementRole: String?, frontmostBundleID: String?,
-                               focus: FocusSnapshot) -> ActionRefusal? {
+                               focus: FocusSnapshot, elementIsAgentChat: Bool = false, focusIsAgentChat: Bool = false,
+                               fromPlan: Bool = false) -> ActionRefusal? {
         switch command {
         case .press, .focus, .set, .text, .key, .hotkey, .scroll, .menu:
             if isSystemPrompt(bundleID: frontmostBundleID) { return .systemPrompt }
@@ -197,6 +211,11 @@ public enum ConfirmPolicy {
         switch command {
         case .set where elementRole == "AXSecureTextField": return .secureField
         case .text where focus.elementRole == "AXSecureTextField": return .secureField
+        case _ where fromPlan: return nil
+        case .set where elementIsAgentChat: return .agentChatInput
+        case .text where focus.isAgentChatInput || focusIsAgentChat: return .agentChatInput
+        case .key(let combo) where isEnterKey(combo) && (focus.isAgentChatInput || focusIsAgentChat):
+            return .agentChatInput
         default: return nil
         }
     }
@@ -246,9 +265,12 @@ public enum ConfirmPolicy {
     /// What a shell reads as a finished line: Return or keypad Enter with any modifier, ctrl+m (CR), ctrl+j (LF)
     /// and ctrl+o (readline accept-line).
     private static func runsLine(_ combo: KeyCombo) -> Bool {
-        if combo.keyCode == 36 || combo.keyCode == 76 { return true }
+        if isEnterKey(combo) { return true }
         return combo.modifiers.contains(.control) && [46, 38, 31].contains(combo.keyCode)
     }
+
+    /// Return or keypad Enter, with any modifier.
+    private static func isEnterKey(_ combo: KeyCombo) -> Bool { combo.keyCode == 36 || combo.keyCode == 76 }
 
     private static func isSendKey(_ combo: KeyCombo) -> Bool {
         switch combo.keyCode {
