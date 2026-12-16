@@ -384,4 +384,93 @@ final class AgentChatTests: XCTestCase {
         detached.panel = nil
         XCTAssertNil(AgentChatLocator.readReply(source: t, chat: detached, now: { 0 }))
     }
+
+    // MARK: truncated titles
+
+    private func twoTruncated() -> (FakeTree, Int) {
+        let t = FakeTree()
+        let a = liveChat(t, "Refactor the billing mod…")
+        let b = liveChat(t, "Refactor the billing mod…")
+        let c = liveChat(t, "Short chat")
+        return (t, t.window(children: [a.group, b.group, c.group]))
+    }
+
+    func testCutTitleFitsASpokenNameThatContinuesIt() {
+        let t = FakeTree()
+        let a = liveChat(t, "Refactor the billing mod…")
+        let b = liveChat(t, "Short chat")
+        let chats = locate(t, root: t.window(children: [a.group, b.group]))
+        guard case .found(let chat) = AgentChatLocator.match(name: "refactor the billing module tests", in: chats) else {
+            return XCTFail("name continues the cut title")
+        }
+        XCTAssertEqual(chat.element, a.input)
+    }
+
+    func testTitleContainingTheSpokenNameStillFits() {
+        let t = FakeTree()
+        let a = liveChat(t, "Refactor the billing mod…")
+        let chats = locate(t, root: t.window(children: [a.group]))
+        guard case .found = AgentChatLocator.match(name: "billing", in: chats) else { return XCTFail() }
+    }
+
+    func testUncutTitleDoesNotFitALongerName() {
+        let t = FakeTree()
+        let a = liveChat(t, "ox")
+        let chats = locate(t, root: t.window(children: [a.group]))
+        XCTAssertEqual(AgentChatLocator.match(name: "ox say api", in: chats), .missing)
+    }
+
+    func testCutTitleSharedByTwoChatsIsAmbiguous() {
+        let (t, root) = twoTruncated()
+        XCTAssertEqual(AgentChatLocator.match(name: "refactor the billing module", in: locate(t, root: root)),
+                       .ambiguous(["Refactor the billing mod…", "Refactor the billing mod…"]))
+    }
+
+    func testBareEllipsisTitleFitsNothingLonger() {
+        let t = FakeTree()
+        let a = liveChat(t, "…")
+        XCTAssertEqual(AgentChatLocator.match(name: "anything", in: locate(t, root: t.window(children: [a.group]))), .missing)
+    }
+
+    func testCutTitleRevealsThroughItsFullTab() {
+        let t = FakeTree()
+        let hidden = liveChat(t, "Refactor the billing mod…", visible: false)
+        let wanted = tab(t, "Refactor the billing module, Editor Group 1")
+        let s = scan(t, root: t.window(children: [wanted, hidden.group]))
+        XCTAssertEqual(AgentChatLocator.handoff(chat: s.chats[0], task: "go", tabs: s.tabs),
+                       .reveal(press: "press e\(wanted)", settle: AgentChatLocator.settleSeconds))
+    }
+
+    // MARK: busy
+
+    private func busyPanel(_ t: FakeTree, _ buttonDescription: String, turns: [(String, [String])] = []) -> AgentChat<Int> {
+        let button = t.add("AXButton", description: buttonDescription)
+        let send = t.add("AXButton", description: "Send message")
+        let input = t.add("AXTextArea", description: "Message input")
+        func article(_ who: String, _ texts: [String]) -> Int {
+            t.add("AXGroup", description: who, children: texts.map { t.add("AXStaticText", value: $0) },
+                  subrole: "AXDocumentArticle")
+        }
+        let region = t.add("AXGroup", description: "Claude Code session", children: turns.map { article($0.0, $0.1) })
+        let group = t.add("AXGroup", description: "ox-say", children: [region, button, send, input])
+        return locate(t, root: t.window(children: [group]))[0]
+    }
+
+    func testChatIsBusyWhileAgentsWork() {
+        let t = FakeTree()
+        XCTAssertTrue(busyPanel(t, "3 agents · Agents are working · Click to open the agent map").agentBusy)
+        let idle = FakeTree()
+        XCTAssertFalse(busyPanel(idle, "No agents are working · Click to open the agent map").agentBusy)
+    }
+
+    func testReplyCarriesTheBusyFlag() {
+        let t = FakeTree()
+        let turns = [("You", ["q"]), ("Claude", ["partial"])]
+        let chat = busyPanel(t, "2 agents · Agents are working · Click to open the agent map", turns: turns)
+        XCTAssertEqual(AgentChatLocator.readReply(source: t, chat: chat, now: { 0 }),
+                       AgentReply(text: "partial", truncated: false, answeredAfterLastUser: true, agentBusy: true))
+        let idle = FakeTree()
+        let done = busyPanel(idle, "No agents are working · Click to open the agent map", turns: turns)
+        XCTAssertEqual(AgentChatLocator.readReply(source: idle, chat: done, now: { 0 })?.agentBusy, false)
+    }
 }

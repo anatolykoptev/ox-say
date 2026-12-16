@@ -15,8 +15,12 @@ public struct AgentChatPattern: Equatable {
     public var kind: AgentChatKind
     /// Where this agent's replies sit on screen; nil when unknown (no reply reading).
     public var reply: AgentReplyShape?
+    /// A button description that says the agent is still working (compared folded, as a substring). Note the idle text "No agents are working" must not match.
+    public var busyMarker: String?
 
-    public init(role: String, label: String, kind: AgentChatKind, reply: AgentReplyShape? = nil) {
+    public init(role: String, label: String, kind: AgentChatKind, reply: AgentReplyShape? = nil,
+                busyMarker: String? = nil) {
+        self.busyMarker = busyMarker
         self.role = role
         self.label = label
         self.kind = kind
@@ -24,7 +28,8 @@ public struct AgentChatPattern: Equatable {
     }
 
     public static let standard: [AgentChatPattern] = [
-        AgentChatPattern(role: "AXTextArea", label: "Message input", kind: .claudeCode, reply: .claudeCode),
+        AgentChatPattern(role: "AXTextArea", label: "Message input", kind: .claudeCode, reply: .claudeCode,
+                         busyMarker: "· Agents are working"),
     ]
 }
 
@@ -61,9 +66,12 @@ public struct AgentChat<Element: Equatable>: Equatable {
     public var kind: AgentChatKind
     /// The nearest enclosing titled panel: where the chat's messages live.
     public var panel: Element?
+    /// The panel shows the agent still working: wait and look again before judging a reply.
+    public var agentBusy: Bool
 
     public init(element: Element, inputID: String?, title: String, isFocused: Bool, isVisible: Bool,
-                kind: AgentChatKind, panel: Element? = nil) {
+                kind: AgentChatKind, panel: Element? = nil, agentBusy: Bool = false) {
+        self.agentBusy = agentBusy
         self.element = element
         self.inputID = inputID
         self.title = title
@@ -103,6 +111,8 @@ public struct AgentReply: Equatable {
     /// True when the text comes from agent turns after the last user turn; false when the
     /// session shows no user turn at all, so it cannot be tied to the task just sent.
     public var answeredAfterLastUser: Bool
+    /// The agent is still working, so this may be a partial reply.
+    public var agentBusy: Bool = false
 }
 
 public enum AgentChatMatch<Element: Equatable>: Equatable {
@@ -130,10 +140,13 @@ public struct AgentChatCollector<Element: Equatable> {
     private var windowFrame: CGRect?
     private var chats: [(chat: AgentChat<Element>, input: Element)] = []
     private var tabs: [AgentTab<Element>] = []
+    private var busyPanels: [Element] = []
+    private let busyMarkers: [String]
 
     public init(patterns: [AgentChatPattern] = AgentChatPattern.standard, focusedElement: Element?) {
         self.patterns = patterns
         self.focusedElement = focusedElement
+        busyMarkers = patterns.compactMap { $0.busyMarker.map(AgentChatLocator.fold) }
     }
 
     /// Records the node when it is a chat input or an editor tab and returns the context its
@@ -147,6 +160,10 @@ public struct AgentChatCollector<Element: Equatable> {
            let own = AgentChatLocator.shownLabel(node.title, node.description) {
             context.title = own
             context.panel = element
+        }
+        if role == "AXButton", let panel = context.panel, !busyMarkers.isEmpty,
+           AgentChatLocator.isBusyButton(node.description, markers: busyMarkers) {
+            busyPanels.append(panel)
         }
         if let kind = AgentChatLocator.chatKind(role: role, title: node.title, description: node.description,
                                                 patterns: patterns) {
@@ -164,7 +181,12 @@ public struct AgentChatCollector<Element: Equatable> {
 
     /// The result, with each element's `e<N>` id (nil for one the observation does not hold).
     public func finish(idOf: (Element) -> String?) -> AgentChatScan<Element> {
-        AgentChatScan(chats: chats.map { var c = $0.chat; c.inputID = idOf($0.input); return c },
+        AgentChatScan(chats: chats.map {
+                          var c = $0.chat
+                          c.inputID = idOf($0.input)
+                          c.agentBusy = c.panel.map { p in busyPanels.contains(p) } ?? false
+                          return c
+                      },
                       tabs: tabs.map { var t = $0; t.inputID = idOf(t.element); return t })
     }
 }
@@ -202,6 +224,12 @@ public enum AgentChatLocator {
         return collector.finish(idOf: idOf)
     }
 
+    static func isBusyButton(_ description: String?, markers: [String]) -> Bool {
+        guard let description else { return false }
+        let folded = fold(description)
+        return markers.contains { folded.contains($0) }
+    }
+
     /// Title, else description (never the value: in a text area that is what was typed).
     static func shownLabel(_ title: String?, _ description: String?) -> String? {
         [title, description].lazy.compactMap { $0.map(collapse) }.first { !$0.isEmpty }
@@ -225,13 +253,27 @@ public enum AgentChatLocator {
     public static func match<Element: Equatable>(name: String, in chats: [AgentChat<Element>]) -> AgentChatMatch<Element> {
         let wanted = key(name)
         guard !wanted.isEmpty else { return .missing }
-        var hits = chats.filter { key($0.title).contains(wanted) }
+        var hits = chats.filter { titleFits($0.title, wanted: wanted) }
         if hits.count > 1, hits.contains(where: \.isVisible) { hits = hits.filter(\.isVisible) }
         switch hits.count {
         case 0: return .missing
         case 1: return .found(hits[0])
         default: return .ambiguous(hits.map(\.title))
         }
+    }
+
+    /// Chat titles are cut by the accessibility tree ("…" at the end): a cut title fits when the
+    /// spoken name starts with what is left of it; any title fits when it contains the name.
+    static func titleFits(_ title: String, wanted: String) -> Bool {
+        let (stem, cut) = stripCut(title)
+        let have = key(stem)
+        if have.contains(wanted) { return true }
+        return cut && !have.isEmpty && wanted.hasPrefix(have)
+    }
+
+    static func stripCut(_ title: String) -> (stem: String, cut: Bool) {
+        let t = collapse(title)
+        return t.hasSuffix("…") ? (String(t.dropLast()), true) : (t, false)
     }
 
     /// The commands that put `task` into the chat and send it. The send is always behind a
@@ -255,9 +297,14 @@ public enum AgentChatLocator {
                                                    tabs: [AgentTab<Element>]) -> AgentHandoff {
         if let plan = handoffPlan(chat: chat, task: task) { return .send(plan) }
         guard !chat.isVisible, !collapse(task).isEmpty else { return .unreachable }
-        let wanted = key(chat.title)
+        let (stem, cut) = stripCut(chat.title)
+        let wanted = key(stem)
         guard !wanted.isEmpty,
-              let tab = tabs.first(where: { $0.isVisible && $0.inputID != nil && key(tabTitle($0.label)) == wanted }),
+              let tab = tabs.first(where: {
+                  guard $0.isVisible, $0.inputID != nil else { return false }
+                  let have = key(tabTitle($0.label))
+                  return cut ? have.hasPrefix(wanted) : have == wanted
+              }),
               let id = tab.inputID else { return .unreachable }
         return .reveal(press: "press \(id)", settle: settleSeconds)
     }
@@ -280,6 +327,8 @@ public enum AgentChatLocator {
               let shape = patterns.first(where: { $0.kind == chat.kind && $0.reply != nil })?.reply else { return nil }
         let region = fold(shape.regionDescription), user = fold(shape.userLabel), agent = fold(shape.agentLabel)
         var articles: [(speaker: String, texts: [String])] = []
+        let busyMarkers = patterns.compactMap { $0.kind == chat.kind ? $0.busyMarker.map(fold) : nil }
+        var busy = false
         var seen = 0
         let started = now()
         // inRegion: below the session region; article: index in `articles` of the open article.
@@ -289,6 +338,7 @@ public enum AgentChatLocator {
             seen += 1
             if item.element == chat.element { continue }
             guard let node = source.read(item.element) else { continue }
+            if node.role == "AXButton", isBusyButton(node.description, markers: busyMarkers) { busy = true }
             var inRegion = item.inRegion, article = item.article
             let label = shownLabel(nil, node.description).map(fold)
             if !inRegion, label == region { inRegion = true }
@@ -307,13 +357,13 @@ public enum AgentChatLocator {
         guard !joined.isEmpty else { return nil }
         let truncated = joined.count > maxCharacters
         return AgentReply(text: truncated ? String(joined.prefix(maxCharacters)) : joined, truncated: truncated,
-                          answeredAfterLastUser: lastUser != nil)
+                          answeredAfterLastUser: lastUser != nil, agentBusy: busy)
     }
 
     private static func collapse(_ s: String) -> String { CommandObservation<Int>.collapse(s) }
 
     /// Case and ё folded away.
-    private static func fold(_ s: String) -> String {
+    static func fold(_ s: String) -> String {
         collapse(s).lowercased().replacingOccurrences(of: "ё", with: "е")
     }
 
