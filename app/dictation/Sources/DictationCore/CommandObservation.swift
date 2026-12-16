@@ -91,6 +91,11 @@ public struct CommandObservation<Element: Equatable> {
         return elements[n - 1]
     }
 
+    /// The `e<N>` id an element has in the text; nil when it was not kept.
+    public func id(of element: Element) -> String? {
+        elements.firstIndex(of: element).map { "e\($0 + 1)" }
+    }
+
     /// The element whose label is exactly `label` (after the same whitespace collapse),
     /// when one kept node has it; a clash or a miss is a result the executor reports.
     public func element(forLabel label: String) -> LabelLookup<Element> {
