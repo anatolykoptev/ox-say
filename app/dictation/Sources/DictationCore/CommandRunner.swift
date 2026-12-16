@@ -93,7 +93,12 @@ public struct ObservationResolver<Element: Equatable>: ElementResolver {
 
     public func element(forID id: String) -> ElementLookup {
         guard let observation = current(), observation.element(forID: id) != nil else { return .missing }
-        return .found(ResolvedElement(id: id, label: observation.label(forID: id), role: observation.role(forID: id)))
+        return .found(resolved(id, in: observation))
+    }
+
+    private func resolved(_ id: String, in observation: CommandObservation<Element>) -> ResolvedElement {
+        ResolvedElement(id: id, label: observation.label(forID: id), role: observation.role(forID: id),
+                        isAgentChatInput: observation.agent.chats.contains { $0.inputID == id })
     }
 
     public func nearLabels(to label: String, limit: Int) -> [String] {
@@ -106,7 +111,7 @@ public struct ObservationResolver<Element: Equatable>: ElementResolver {
         case .missing: return .missing
         case .ambiguous(let count): return .ambiguous(count)
         case .found(let id):
-            return .found(ResolvedElement(id: id, label: observation.label(forID: id), role: observation.role(forID: id)))
+            return .found(resolved(id, in: observation))
         }
     }
 }

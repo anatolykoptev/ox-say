@@ -178,12 +178,14 @@ final class AgentHandoffTests: XCTestCase {
         var frontmostBundleID: String? { nil }
         var focusedIsMessageComposer: Bool { false }
         var isSecureInputOn: Bool { false }
-        var focus: FocusSnapshot { FocusSnapshot() }
+        /// What the screen reports as focused when an action runs; tests move it to the element a line focused.
+        var focusSnapshot = FocusSnapshot()
+        var focus: FocusSnapshot { focusSnapshot }
         var language: CommandLanguage { .ru }
 
         func press(_ e: ResolvedElement) -> Bool { calls.append("press \(e.id)"); onPress(); return true }
         func focus(_ e: ResolvedElement) -> Bool { calls.append("focus \(e.id)"); return true }
-        func setValue(_ e: ResolvedElement, to text: String) -> Bool { true }
+        func setValue(_ e: ResolvedElement, to text: String) -> Bool { calls.append("set \(e.id) \(text)"); return true }
         func scroll(_ e: ResolvedElement, dy: Int) -> Bool { true }
         func pressMenu(path: [String]) -> MenuOutcome { .pressed }
         func menuStartsAtAppleMenu(_ path: [String]) -> Bool { false }
@@ -415,6 +417,116 @@ final class AgentHandoffTests: XCTestCase {
         XCTAssertNil(result.failure)
         XCTAssertEqual(result.events, [replyLine("ok")])
         XCTAssertEqual(s.world.questions, [s.question])
+    }
+
+    // MARK: agent chat inputs take only `handoff`
+
+    private static let chatInputFocus = FocusSnapshot(windowTitle: "Editor", elementRole: "AXTextArea",
+                                                       elementDescription: "Message input")
+    private static let refusedLine = "refused: agent chat inputs only take handoff \"<chat>\" : <task>"
+
+    /// The live incident: the chat the user named was not open, and the model typed into the input of another real
+    /// chat instead. Mutation: dropping the `.set where elementIsAgentChat` guard from `ConfirmPolicy.refusal` -> RED.
+    func testASetIntoAnotherChatsInputIsRefusedAndNothingIsTyped() async {
+        let s = Setup()
+        s.world.focusSnapshot = Self.chatInputFocus
+        let result = await s.world.executor(port: s.port()).run(lines: ["set \(s.inputID) : Тест OxSay: ответь одним словом да"])
+        XCTAssertEqual(result.failure?.error, Self.refusedLine)
+        XCTAssertEqual(s.world.calls, [], "nothing is set, typed or pressed")
+    }
+
+    /// The same incident's second line. Mutation: dropping the `.key` guard from `ConfirmPolicy.refusal` -> RED
+    /// (Enter is posted into the owner's chat), for any modifiers.
+    func testEnterIntoTheFocusedChatInputIsRefusedWhateverTheModifiers() async {
+        let s = Setup()
+        s.world.focusSnapshot = Self.chatInputFocus
+        for key in ["enter", "return", "shift+enter", "cmd+enter", "alt+return"] {
+            let result = await s.world.executor(port: s.port()).run(lines: ["key \(key)"])
+            XCTAssertEqual(result.failure?.error, Self.refusedLine, key)
+        }
+        XCTAssertEqual(s.world.calls, [], "no key is posted")
+        XCTAssertTrue(s.world.questions.isEmpty, "refused before any question")
+    }
+
+    /// The whole incident reply, run as the model wrote it. Mutation: dropping the `.set` guard -> RED (the text is set).
+    func testTheIncidentRepliesStopsAtTheFirstRefusedLine() async {
+        let s = Setup()
+        s.world.focusSnapshot = Self.chatInputFocus
+        let result = await s.world.executor(port: s.port()).run(lines: ["set \(s.inputID) : ответь одним словом да", "key enter"])
+        XCTAssertEqual(result.failure,
+                       CommandFailure(line: "set \(s.inputID) : ответь одним словом да", error: Self.refusedLine, notRun: ["key enter"]))
+        XCTAssertEqual(s.world.calls, [])
+    }
+
+    /// Mutation: dropping the `.text` guard -> RED (the text is typed); dropping the `.key` guard -> RED (Enter is posted
+    /// after a `focus` that landed in the chat input).
+    func testTextAndEnterAfterFocusingAChatInputAreRefused() async {
+        let s = Setup()
+        s.world.focusSnapshot = Self.chatInputFocus
+        let typed = await s.world.executor(port: s.port()).run(lines: ["text : hello"])
+        XCTAssertEqual(typed.failure?.error, Self.refusedLine)
+        let sent = await s.world.executor(port: s.port()).run(lines: ["focus \(s.inputID)", "key enter"])
+        XCTAssertEqual(sent.failure?.line, "key enter")
+        XCTAssertEqual(sent.failure?.error, Self.refusedLine)
+        XCTAssertEqual(s.world.calls, ["focus \(s.inputID)"], "focusing is harmless; nothing is typed or pressed")
+    }
+
+    /// A `confirm` the model wrapped around the line does not open the chat. Mutation: dropping the `.key` guard -> RED.
+    func testAConfirmAroundEnterDoesNotOpenAChatInput() async {
+        let s = Setup()
+        s.world.focusSnapshot = Self.chatInputFocus
+        let result = await s.world.executor(port: s.port()).run(lines: ["confirm \"Send it?\" ; key enter"])
+        XCTAssertEqual(result.failure?.error, Self.refusedLine)
+        XCTAssertEqual(s.world.calls, [])
+        XCTAssertTrue(s.world.questions.isEmpty)
+    }
+
+    /// The hand-off writes the same lines the model could, and they still run: the plan carries the capability, the
+    /// model's own lines do not. Focus sits in the chat input as it does once `focus` has landed.
+    /// Mutation: `runPlan` running its lines with `fromPlan: false` -> RED (the `text` line is refused).
+    func testHandoffStillTypesAndSendsBehindItsConfirmWhileFocusIsInTheChatInput() async {
+        let s = Setup()
+        s.world.focusSnapshot = Self.chatInputFocus
+        answerScript(s, ticks: [(1, { s.tree.setTurns(s.chat, [("You", ["q1"]), ("Claude", ["a1"]), ("You", ["q2"]), ("Claude", ["ok"])]) })])
+        let result = await s.run()
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(result.events, [replyLine("ok")])
+        XCTAssertEqual(s.world.effects, ["focus \(s.inputID)", "type fix the build", "confirm", "post 36"])
+        XCTAssertEqual(s.world.questions, [s.question])
+    }
+
+    /// The opened door is for the plan's lines only: the next model line is refused again.
+    /// Mutation: the public `run(lines:)` running its lines `fromPlan: true` -> RED.
+    func testTheCapabilityDoesNotOutliveTheHandoff() async {
+        let s = Setup()
+        s.world.focusSnapshot = Self.chatInputFocus
+        answerScript(s, ticks: [(1, { s.tree.setTurns(s.chat, [("You", ["q1"]), ("Claude", ["a1"]), ("You", ["q2"]), ("Claude", ["ok"])]) })])
+        let executor = s.world.executor(port: s.port())
+        _ = await executor.run(lines: ["handoff \"alpha-svc\" : fix the build"])
+        let before = s.world.calls.count
+        let after = await executor.run(lines: ["text : more", "key enter"])
+        XCTAssertEqual(after.failure?.error, Self.refusedLine)
+        XCTAssertEqual(s.world.calls.count, before)
+    }
+
+    /// Typing into an ordinary field is unaffected: a search box, a note body, a text area titled something else.
+    /// Mutation: matching any `AXTextArea` instead of the pattern's label -> RED.
+    func testOrdinaryInputsStillTakeSetTextAndEnter() async {
+        let s = Setup(extra: { t in [t.add("AXTextField", "Search"), t.add("AXTextArea", "Note body")] })
+        func id(_ label: String) -> String {
+            if case .found(let id)? = s.world.observation?.id(forLabel: label) { return id }
+            return "?"
+        }
+        let search = id("Search"), note = id("Note body")
+        for focus in [FocusSnapshot(elementRole: "AXTextField", elementDescription: "Search"),
+                      FocusSnapshot(elementRole: "AXTextArea", elementDescription: "Note body"),
+                      FocusSnapshot(elementRole: "AXTextArea", elementDescription: nil)] {
+            s.world.focusSnapshot = focus
+            s.world.calls = []
+            let result = await s.world.executor(port: s.port()).run(lines: ["set \(search) : swift", "set \(note) : hi", "text : x", "key enter"])
+            XCTAssertNil(result.failure, "\(focus)")
+            XCTAssertEqual(s.world.calls, ["set \(search) swift", "set \(note) hi", "type x", "post 36"])
+        }
     }
 
     /// A pause cancels the runner's task: the wait ends at once. Mutation: dropping `Task.isCancelled` -> RED.
