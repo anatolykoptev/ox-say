@@ -19,6 +19,7 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
     var questions: [String] = []
     var answer = true
     var openFails = false
+    var onConfirm: () -> Void = {}
 
     func element(forID id: String) -> ElementLookup { elements[id].map { .found($0) } ?? .missing }
     func element(forLabel label: String) -> ElementLookup { labels[label] ?? .missing }
@@ -37,12 +38,13 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
          "65": ["enabled": false] as [String: Any]]
     }
 
-    func executor() -> CommandExecutor {
+    func executor(stopped: @escaping () -> Bool = { false }) -> CommandExecutor {
         CommandExecutor(resolver: self, ax: self, launcher: self, keys: self, hotkeys: HotkeyTable(source: self),
-                        environment: self, settler: self, clock: self,
+                        environment: self, settler: self, clock: self, stopped: stopped,
                         confirmGate: { [unowned self] question in
                             questions.append(question)
                             calls.append("confirm")
+                            onConfirm()
                             return answer
                         })
     }
@@ -182,10 +184,53 @@ final class CommandExecutorTests: XCTestCase {
         XCTAssertEqual(w.calls, ["confirm"])
     }
 
-    func testModelConfirmDoesNotAskTwice() async {
+    /// The model's own question is screen-injectable text: a risky inner action is asked with the policy's question,
+    /// once, and never under the model's wording. Mutation: running the inner command as confirmed -> RED.
+    func testModelConfirmOnARiskyPressAsksThePoliciesQuestionOnce() async {
         let w = World()
-        _ = await w.executor().run(lines: ["confirm \"Точно?\" ; press e2"])
-        XCTAssertEqual(w.questions, ["Точно?"])
+        let result = await w.executor().run(lines: ["confirm \"Just a harmless look?\" ; press e2"])
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(w.questions, ["Press \"Отправить\"?"])
+        XCTAssertEqual(w.calls, ["confirm", "press e2"])
+    }
+
+    func testModelConfirmOnARiskyKeyAsksThePoliciesQuestion() async {
+        let w = World()
+        w.frontmostBundleID = "ru.keepcoder.Telegram"
+        _ = await w.executor().run(lines: ["confirm \"Fine?\" ; key enter"])
+        XCTAssertEqual(w.questions, ["Send the message?"])
+    }
+
+    func testModelConfirmOnAnUngatedCommandAsksTheModelsQuestionOnce() async {
+        let w = World()
+        _ = await w.executor().run(lines: ["confirm \"Open Notes?\" ; open Notes"])
+        XCTAssertEqual(w.questions, ["Open Notes?"])
+        XCTAssertEqual(w.calls, ["confirm", "open Notes"])
+    }
+
+    func testSecureInputRefusesSet() async {
+        let w = World()
+        w.isSecureInputOn = true
+        let result = await w.executor().run(lines: ["set e3 : hunter2"])
+        XCTAssertEqual(result.failure?.error, "set e3: secure input is on")
+        XCTAssertTrue(w.calls.isEmpty)
+    }
+
+    /// Once the stop layer has a reason, nothing more is posted, whatever lines are left. Mutation: removing the
+    /// `stopped()` checks -> RED.
+    func testNothingIsPostedOnceStopped() async {
+        let w = World()
+        let result = await w.executor(stopped: { true }).run(lines: ["key cmd+n", "text : hi", "press e1"])
+        XCTAssertTrue(w.calls.isEmpty)
+        XCTAssertNil(result.failure)
+    }
+
+    func testAStopDuringAConfirmPostsNothing() async {
+        let w = World()
+        var stop = false
+        w.onConfirm = { stop = true }
+        _ = await w.executor(stopped: { stop }).run(lines: ["confirm \"Go?\" ; press e1"])
+        XCTAssertEqual(w.calls, ["confirm"])
     }
 
     func testEnterInTelegramAsksAndEnterInNotesDoesNot() async {
