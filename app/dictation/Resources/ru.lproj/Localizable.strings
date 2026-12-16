@@ -325,6 +325,8 @@
 "permission.mic.why" = "Ваш голос: для диктовки и звонков";
 "permission.accessibility" = "Универсальный доступ";
 "permission.accessibility.why" = "Вставка надиктованного текста в другие приложения";
+"permission.screen_recording" = "Запись экрана";
+"permission.screen_recording.why" = "Чтобы команда «посмотри» видела ваше окно";
 "permission.system_audio" = "Запись системного звука";
 "permission.system_audio.why" = "Чтобы слышать собеседников в звонке";
 "permission.state.allowed" = "Разрешено";

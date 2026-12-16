@@ -331,6 +331,8 @@
 "permission.mic.why" = "Your voice, for dictation and calls";
 "permission.accessibility" = "Accessibility";
 "permission.accessibility.why" = "Pasting dictated text into other apps";
+"permission.screen_recording" = "Screen Recording";
+"permission.screen_recording.why" = "Letting command mode look at your window";
 "permission.system_audio" = "System Audio Recording";
 "permission.system_audio.why" = "Hearing the other side of a call";
 "permission.state.allowed" = "Allowed";

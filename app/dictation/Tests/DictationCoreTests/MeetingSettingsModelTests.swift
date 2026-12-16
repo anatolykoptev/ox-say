@@ -186,23 +186,23 @@ final class DictationSettingsTests: XCTestCase {
 final class PermissionModelTests: XCTestCase {
     private func state(_ items: [PermissionItem], _ id: String) -> PermissionState? { items.first { $0.id == id }?.state }
 
-    func testTheFourPermissionsWithTheirPanes() {
-        let items = PermissionModel.items(microphone: .authorized, accessibility: true, notifications: .authorized)
-        XCTAssertEqual(items.map(\.id), ["mic", "audio", "ax", "notifications"])
-        XCTAssertEqual(items.map(\.pane), [.microphone, .systemAudio, .accessibility, .notifications])
+    func testThePermissionsWithTheirPanes() {
+        let items = PermissionModel.items(microphone: .authorized, accessibility: true, screenRecording: true, notifications: .authorized)
+        XCTAssertEqual(items.map(\.id), ["mic", "audio", "ax", "screen", "notifications"])
+        XCTAssertEqual(items.map(\.pane), [.microphone, .systemAudio, .accessibility, .screenRecording, .notifications])
     }
 
     /// Before the first notification answer the row is absent, not "needs attention".
     /// Mutation: PermissionModel.items, append the notifications row for a nil answer too (`?? .notDetermined`) -> RED.
     func testNoNotificationRowBeforeItsFirstAnswer() {
-        let items = PermissionModel.items(microphone: .authorized, accessibility: true, notifications: nil)
-        XCTAssertEqual(items.map(\.id), ["mic", "audio", "ax"])
+        let items = PermissionModel.items(microphone: .authorized, accessibility: true, screenRecording: true, notifications: nil)
+        XCTAssertEqual(items.map(\.id), ["mic", "audio", "ax", "screen"])
         XCTAssertEqual(state(items, "mic"), .allowed)
     }
 
     func testMicrophoneAndNotificationsFollowTheirStatus() {
         func at(_ mic: PermissionAuth, _ ax: Bool, _ n: PermissionAuth) -> [PermissionItem] {
-            PermissionModel.items(microphone: mic, accessibility: ax, notifications: n)
+            PermissionModel.items(microphone: mic, accessibility: ax, screenRecording: true, notifications: n)
         }
         XCTAssertEqual(state(at(.authorized, true, .authorized), "mic"), .allowed)
         XCTAssertEqual(state(at(.denied, true, .authorized), "mic"), .needsAttention)
@@ -217,14 +217,24 @@ final class PermissionModelTests: XCTestCase {
     /// Mutation: PermissionModel.items, make the audio row `.allowed` -> RED.
     func testSystemAudioIsNeverClaimedAllowed() {
         for mic in [PermissionAuth.authorized, .denied] {
-            XCTAssertEqual(state(PermissionModel.items(microphone: mic, accessibility: true, notifications: .authorized), "audio"), .unknown)
+            XCTAssertEqual(state(PermissionModel.items(microphone: mic, accessibility: true, screenRecording: true, notifications: .authorized), "audio"), .unknown)
         }
+    }
+
+    /// Mutation: PermissionModel.items, map the screen row to `.allowed` always -> RED.
+    func testScreenRecordingFollowsItsPreflight() {
+        func at(_ granted: Bool) -> [PermissionItem] {
+            PermissionModel.items(microphone: .authorized, accessibility: true, screenRecording: granted, notifications: .authorized)
+        }
+        XCTAssertEqual(state(at(true), "screen"), .allowed)
+        XCTAssertEqual(state(at(false), "screen"), .needsAttention)
     }
 
     func testPanesOpenTheirOwnPage() {
         XCTAssertEqual(PermissionPane.systemAudio.settingsURL, SystemAudioGuard.settingsURL)
         XCTAssertTrue(PermissionPane.microphone.settingsURL.hasSuffix("Privacy_Microphone"))
         XCTAssertTrue(PermissionPane.accessibility.settingsURL.hasSuffix("Privacy_Accessibility"))
+        XCTAssertTrue(PermissionPane.screenRecording.settingsURL.hasSuffix("Privacy_ScreenCapture"))
         XCTAssertEqual(PermissionPane.notifications.settingsURL, "x-apple.systempreferences:com.apple.Notifications-Settings.extension")
     }
 }
