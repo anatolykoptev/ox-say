@@ -60,6 +60,10 @@ func TestCommandModel_TurnGoesToTheCommandServer(t *testing.T) {
 	if !strings.Contains(body, `"command-model"`) || strings.Contains(body, "notes-model") {
 		t.Fatalf("request body names the wrong model: %.200s", body)
 	}
+	// Mutation: meetings_hints.go chatExternal, drop the chat.Extra = nil branch -> RED.
+	if strings.Contains(body, "reasoning_effort") || strings.Contains(body, "thinking_budget") || !strings.Contains(body, "enable_thinking") {
+		t.Fatalf("a hosted command model must get the template flag only: %.300s", body)
+	}
 }
 
 // A command model of its own is not held by what protects the local model: dictation in flight, memory pressure,

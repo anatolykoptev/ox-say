@@ -653,6 +653,11 @@ func (p localHintProvider) chatExternal(ctx context.Context, ext *notesExternal,
 		Client:  notesExternalHTTP,
 		Extra:   mlxBackend{}.ThinkingOff(),
 	}
+	if p.command && p.d.commandSeparate() {
+		// A hosted model behind a gateway rejects reasoning_effort:"none" (400 "Reasoning is mandatory") on reasoning
+		// models; the template flag alone is what the eval suite sends and every candidate accepted.
+		chat.Extra = nil
+	}
 	if key != "" {
 		chat.Key = func() (string, error) { return key, nil }
 	}
