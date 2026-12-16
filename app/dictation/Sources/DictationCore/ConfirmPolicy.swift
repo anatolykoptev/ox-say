@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 public enum CommandLanguage: Equatable {
     case en
@@ -30,13 +31,16 @@ public struct FocusSnapshot: Equatable {
     public var elementDescription: String?
     /// The focused window has unsaved changes.
     public var documentEdited: Bool
+    /// The focused element's screen frame (top-left origin, global points); nil when unknown.
+    public var elementFrame: CGRect?
 
     public init(windowTitle: String? = nil, elementRole: String? = nil, elementDescription: String? = nil,
-                documentEdited: Bool = false) {
+                documentEdited: Bool = false, elementFrame: CGRect? = nil) {
         self.windowTitle = windowTitle
         self.elementRole = elementRole
         self.elementDescription = elementDescription
         self.documentEdited = documentEdited
+        self.elementFrame = elementFrame
     }
 }
 

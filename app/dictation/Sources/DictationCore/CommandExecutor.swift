@@ -1,3 +1,5 @@
+import CoreGraphics
+
 /// An element the element map found: the id the model uses and what the policy needs to judge it.
 public struct ResolvedElement: Equatable {
     public let id: String
@@ -43,6 +45,12 @@ public protocol AXActions {
     /// Read right before a press: why the element can no longer be pressed (gone, disabled, now something else), nil
     /// when it still is what the model saw. A press on a re-rendered screen must fail, not land elsewhere.
     func revalidate(_ element: ResolvedElement) -> String?
+    /// The element's screen frame (top-left origin, global points), read live; nil when it has none.
+    func frame(of element: ResolvedElement) -> CGRect?
+}
+
+extension AXActions {
+    public func frame(of element: ResolvedElement) -> CGRect? { nil }
 }
 
 public protocol AppLauncher {
@@ -155,13 +163,15 @@ public final class CommandExecutor {
     private let confirmGate: (String) async -> Bool
     private let stopped: () -> Bool
     private let focus: CommandFocusGate?
+    /// Told where the next action lands, just before it runs: fire and forget, it must not wait.
+    private let highlight: ((CGRect) -> Void)?
     /// The text last typed or set, capped: what a terminal Enter is about to run.
     private var lastTyped: String?
 
     public init(resolver: ElementResolver, ax: AXActions, launcher: AppLauncher, keys: KeyPoster,
                 hotkeys: HotkeyTable, environment: CommandEnvironment, settler: Settler, clock: CommandClock,
                 screen: ScreenTextSource? = nil, stopped: @escaping () -> Bool = { false }, focus: CommandFocusGate? = nil,
-                confirmGate: @escaping (String) async -> Bool) {
+                highlight: ((CGRect) -> Void)? = nil, confirmGate: @escaping (String) async -> Bool) {
         self.resolver = resolver
         self.ax = ax
         self.launcher = launcher
@@ -174,6 +184,7 @@ public final class CommandExecutor {
         self.confirmGate = confirmGate
         self.stopped = stopped
         self.focus = focus
+        self.highlight = highlight
     }
 
     /// What one command did.
@@ -249,6 +260,7 @@ public final class CommandExecutor {
             let apple: ConfirmReason? = ax.menuStartsAtAppleMenu(path) ? .riskyLabel : nil
             if let refusal = await gate(command, label: path.last, modelQuestion: modelQuestion, focus: focus, also: apple) { return refusal }
             if let lost = await focusLost() { return lost }
+            highlightFocused()
             switch ax.pressMenu(path: path) {
             case .pressed: return .ok
             case .noMenuBar: return .error("menu \"\(shown)\": the frontmost app has no menu bar to read")
@@ -264,6 +276,7 @@ public final class CommandExecutor {
             case .success(let combo):
                 if let refusal = await gate(.key(combo), label: nil, modelQuestion: modelQuestion, focus: focus) { return refusal }
                 if let lost = await focusLost() { return lost }
+                highlightFocused()
                 keys.post(combo)
                 return .ok
             }
@@ -278,6 +291,7 @@ public final class CommandExecutor {
             if environment.isSecureInputOn { return .error("set \(id): secure input is on") }
             if let refusal = refusal(for: command, elementRole: element.role, focus: focus) { return .error(refusal.message) }
             if let refusal = await gate(command, label: nil, modelQuestion: modelQuestion, focus: focus) { return refusal }
+            highlight(element)
             guard ax.setValue(element, to: text) else { return .error("set \(id): action failed") }
             lastTyped = nil
             return .ok
@@ -286,6 +300,7 @@ public final class CommandExecutor {
             let command_ = String(((lastTyped ?? "") + text).prefix(Self.typedMemory))
             if let refusal = await gate(command, label: command_, modelQuestion: modelQuestion, focus: focus) { return refusal }
             if let lost = await focusLost() { return lost }
+            highlightFocused()
             if text.count > Self.pasteThreshold { keys.paste(text) } else { keys.type(text) }
             lastTyped = command_
             return .ok
@@ -293,6 +308,7 @@ public final class CommandExecutor {
             if environment.isSecureInputOn { return .error("key: secure input is on") }
             if let refusal = await gate(command, label: lastTyped, modelQuestion: modelQuestion, focus: focus) { return refusal }
             if let lost = await focusLost() { return lost }
+            highlightFocused()
             keys.post(combo)
             lastTyped = nil
             return .ok
@@ -370,6 +386,7 @@ public final class CommandExecutor {
         }
         if let refusal = await gate(.press(ref), label: element.label, modelQuestion: modelQuestion, focus: focus) { return refusal }
         if let stale = ax.revalidate(element) { return .error("press \(shown): \(stale)") }
+        highlight(element)
         return ax.press(element) ? .ok : .error("press \(shown): action failed")
     }
 
@@ -388,10 +405,24 @@ public final class CommandExecutor {
 
     private func withElement(id: String, verb: String, _ action: (ResolvedElement) -> Outcome) -> Outcome {
         switch resolver.element(forID: id) {
-        case .found(let element): return action(element)
+        case .found(let element):
+            highlight(element)
+            return action(element)
         case .ambiguous: return .error("\(verb) \(id): ambiguous element")
         case .missing: return .error("\(verb) \(id): no such element")
         }
+    }
+
+    private func highlight(_ element: ResolvedElement) {
+        guard let highlight, let frame = ax.frame(of: element) else { return }
+        highlight(frame)
+    }
+
+    /// A verb with no element of its own outlines the focused one, when its frame is known.
+    /// Read now, after any confirm: the focus a question was asked about may have moved while the user answered.
+    private func highlightFocused() {
+        guard let highlight, let frame = environment.focus.elementFrame else { return }
+        highlight(frame)
     }
 
     /// Before keys are posted: the run's app must be frontmost. An error outcome when it will not come back.

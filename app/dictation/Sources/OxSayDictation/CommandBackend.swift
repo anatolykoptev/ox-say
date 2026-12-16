@@ -167,6 +167,14 @@ struct CommandAX: AXActions {
 
     /// The live element against what the model saw: still there, still enabled, still labelled the same. Electron and
     /// browsers re-render, and an element id can then point at something else.
+    /// The live frame, read at the moment of the action: the element may have moved since the observation. The read
+    /// keeps the element's own messaging timeout: it is the same AXUIElement the action runs on next, and a lowered
+    /// timeout left behind would fail a slow press that actually landed.
+    func frame(of e: ResolvedElement) -> CGRect? {
+        guard let element = handle(e) else { return nil }
+        return CommandWorld.frame(of: element)
+    }
+
     func revalidate(_ e: ResolvedElement) -> String? {
         guard let element = handle(e) else { return "the element is gone" }
         guard let node = AXUIElementNodeSource().read(AXElementHandle(element)) else { return "the element is gone" }
@@ -232,6 +240,17 @@ struct CommandLauncher: AppLauncher {
 }
 
 struct CommandWorld: CommandEnvironment {
+    static func frame(of element: AXUIElement) -> CGRect? {
+        var position: CFTypeRef?, size: CFTypeRef?
+        var origin = CGPoint.zero, extent = CGSize.zero
+        guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &position) == .success,
+              AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &size) == .success,
+              let position, let size, CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID(),
+              AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+              AXValueGetValue(size as! AXValue, .cgSize, &extent) else { return nil }
+        return CGRect(origin: origin, size: extent)
+    }
+
     var frontmostBundleID: String? { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
     /// Chat and mail apps are covered by the policy's own list; a composer in any other app is not detected yet.
     var focusedIsMessageComposer: Bool { false }
@@ -258,6 +277,7 @@ struct CommandWorld: CommandEnvironment {
             snapshot.elementRole = attribute(focused, kAXRoleAttribute) as? String
             snapshot.elementDescription = (attribute(focused, kAXDescriptionAttribute) as? String)
                 ?? (attribute(focused, kAXTitleAttribute) as? String)
+            snapshot.elementFrame = Self.frame(of: focused)
         }
         return snapshot
     }
@@ -326,14 +346,14 @@ final class CommandRunControl: CommandStopControl {
 
 enum CommandBackendFactory {
     /// The session with every real seam. The stop key (⌃⇧Space) is exempt from "the person took control".
-    static func make(defaults: UserDefaults = .standard) -> CommandSession {
+    static func make(highlight: CommandTargetHighlight, defaults: UserDefaults = .standard) -> CommandSession {
         let screen = CommandScreen()
         let sink: (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
         let release = ReleaseAll(poster: CommandReleasePoster(sink: sink))
         let box = SessionBox()
         let stop = StopController(takeover: TakeoverDetector(exempt: CommandShortcut.chord), release: release,
-                                  onPause: { Task { await box.session?.pause() } },
-                                  onStop: { reason in Task { await box.session?.stop(reason) } })
+                                  onPause: { highlight.hide(); Task { await box.session?.pause() } },
+                                  onStop: { reason in highlight.hide(); Task { await box.session?.stop(reason) } })
         let hotkeys = SystemHotKeys()
         let world = CommandWorld()
         let settlerBox = SettlerBox()
@@ -344,6 +364,7 @@ enum CommandBackendFactory {
             hotkeys: HotkeyTable(source: hotkeys), environment: world, settler: settlerBox, clock: SleepClock(), screen: screen,
             stopped: { stop.halted },
             focus: CommandFocusGate(ensure: { (try? await focus.ensureFocus()) != nil }, remember: { focus.remember() }),
+            highlight: { highlight.show($0, halted: { stop.halted }) },
             confirmGate: { question in await box.session?.confirm(question) ?? false })
         let session = CommandSession(
             client: CommandClient.current(), runner: ExecutorRunner(executor: executor),

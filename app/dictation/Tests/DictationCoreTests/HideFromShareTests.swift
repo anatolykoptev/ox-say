@@ -172,7 +172,17 @@ final class HideFromShareTests: XCTestCase {
             XCTAssertTrue(text[r.upperBound...].prefix(800).contains("PlateWindowSpec.apply(to: self)"),
                           "\(file): a NSPanel subclass is built without PlateWindowSpec.apply")
         }
-        XCTAssertEqual(panels, ["CommandPillPanel.swift", "CueCardPanel.swift"], "the core's overlay panels changed: classify the new one")
+        XCTAssertEqual(panels, ["CommandPillPanel.swift", "CueCardPanel.swift", "TargetOutlinePanel.swift"], "the core's overlay panels changed: classify the new one")
+    }
+
+    /// The frame read for the outline runs on the same AXUIElement the action uses next: it must not lower that
+    /// element's messaging timeout (a slow press would fail though it landed, and the model would retry it).
+    /// Mutation: CommandAX.frame(of:), add `AXUIElementSetMessagingTimeout(element, 0.2)` -> RED.
+    func testTheFrameReadLeavesTheElementsMessagingTimeoutAlone() throws {
+        let backend = try source("OxSayDictation/CommandBackend.swift")
+        let start = try XCTUnwrap(backend.range(of: "func frame(of e: ResolvedElement)"))
+        let body = backend[start.upperBound...].prefix(200)
+        XCTAssertFalse(body.contains("SetMessagingTimeout"))
     }
 
     /// The pill's re-show paths keep asserting the spec (and so the setting): its show and watchdog. The surface's are

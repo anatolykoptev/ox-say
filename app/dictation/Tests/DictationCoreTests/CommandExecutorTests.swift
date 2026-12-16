@@ -43,6 +43,8 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
     func element(forLabel label: String) -> ElementLookup { labels[label] ?? .missing }
     func nearLabels(to label: String, limit: Int) -> [String] { Array(near.prefix(limit)) }
     func revalidate(_ e: ResolvedElement) -> String? { revalidated.append(e.id); return revalidation }
+    var frames: [String: CGRect] = [:]
+    func frame(of e: ResolvedElement) -> CGRect? { frames[e.id] }
     func press(_ e: ResolvedElement) -> Bool { calls.append("press \(e.id)"); return !axFails }
     func focus(_ e: ResolvedElement) -> Bool { calls.append("focus \(e.id)"); return !axFails }
     func setValue(_ e: ResolvedElement, to text: String) -> Bool { calls.append("set \(e.id) \(text)"); return !axFails }
@@ -69,6 +71,7 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
     func executor(stopped: @escaping () -> Bool = { false }, focus: CommandFocusGate? = nil) -> CommandExecutor {
         CommandExecutor(resolver: self, ax: self, launcher: self, keys: self, hotkeys: HotkeyTable(source: self),
                         environment: self, settler: self, clock: self, screen: self, stopped: stopped, focus: focus,
+                        highlight: { [unowned self] in calls.append("highlight \(Int($0.minX)),\(Int($0.minY)),\(Int($0.width)),\(Int($0.height))") },
                         confirmGate: { [unowned self] question in
                             questions.append(question)
                             calls.append("confirm")
@@ -79,6 +82,85 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
 }
 
 final class CommandExecutorTests: XCTestCase {
+    private let e1 = "highlight 10,20,30,40"
+
+    /// Mutation: executor `press`, delete `highlight(element)` -> RED; moving it after `ax.press` -> RED (order).
+    func testAPressOutlinesTheElementBeforeItActs() async {
+        let w = World()
+        w.frames["e1"] = CGRect(x: 10, y: 20, width: 30, height: 40)
+        _ = await w.executor().run(lines: ["press e1"])
+        XCTAssertEqual(w.calls, [e1, "press e1"])
+    }
+
+    /// Mutation: executor `withElement`, delete `highlight(element)` -> RED.
+    func testFocusAndScrollOutlineTheElementBeforeTheyAct() async {
+        let w = World()
+        w.frames["e1"] = CGRect(x: 10, y: 20, width: 30, height: 40)
+        _ = await w.executor().run(lines: ["focus e1", "scroll e1 3"])
+        XCTAssertEqual(w.calls, [e1, "focus e1", e1, "scroll e1 3"])
+    }
+
+    /// Mutation: executor `.set`, delete `highlight(element)` -> RED.
+    func testSetOutlinesTheElementBeforeItActs() async {
+        let w = World()
+        w.frames["e3"] = CGRect(x: 1, y: 2, width: 3, height: 4)
+        _ = await w.executor().run(lines: ["set e3 : hi"])
+        XCTAssertEqual(w.calls, ["highlight 1,2,3,4", "set e3 hi"])
+    }
+
+    /// A press that is refused or fails its checks does not outline anything: nothing is about to happen.
+    /// Mutation: moving the press's `highlight(element)` above `revalidate` or the gate -> RED.
+    func testNothingIsOutlinedWhenTheActionIsRefused() async {
+        let w = World()
+        w.frames["e1"] = CGRect(x: 10, y: 20, width: 30, height: 40)
+        w.revalidation = "the element is disabled"
+        _ = await w.executor().run(lines: ["press e1"])
+        XCTAssertEqual(w.calls, [])
+        let declined = World()
+        declined.answer = false
+        _ = await declined.executor().run(lines: ["press \"Отправить\""])
+        XCTAssertEqual(declined.calls, ["confirm"])
+    }
+
+    /// An element with no known frame is acted on without an outline.
+    func testAnElementWithoutAFrameIsNotOutlined() async {
+        let w = World()
+        _ = await w.executor().run(lines: ["press e1"])
+        XCTAssertEqual(w.calls, ["press e1"])
+    }
+
+    /// Frameless verbs outline the focused element when its frame is known, and nothing otherwise.
+    /// Mutation: executor `.key` / `.text` / `.hotkey` / `.menu`, delete `highlightFocused(focus)` -> RED.
+    func testFramelessVerbsOutlineTheFocusedElementWhenItsFrameIsKnown() async {
+        let w = World()
+        w.focus = FocusSnapshot(elementFrame: CGRect(x: 5, y: 6, width: 7, height: 8))
+        _ = await w.executor().run(lines: ["text : hi", "key enter", "menu File > Open"])
+        XCTAssertEqual(w.calls, ["highlight 5,6,7,8", "type hi", "highlight 5,6,7,8", "post 36/0", "highlight 5,6,7,8", "menu File>Open"])
+        let none = World()
+        _ = await none.executor().run(lines: ["text : hi", "key enter", "menu File > Open"])
+        XCTAssertEqual(none.calls, ["type hi", "post 36/0", "menu File>Open"])
+    }
+
+    /// The outline follows the focus as it is after the confirm, not as it was before the question.
+    /// Mutation: highlightFocused, use a snapshot read before the gate -> RED.
+    func testFramelessVerbsOutlineTheFocusReadAfterTheConfirm() async {
+        let w = World()
+        w.focus = FocusSnapshot(elementFrame: CGRect(x: 1, y: 1, width: 5, height: 5))
+        w.answer = true
+        w.onConfirm = { w.focus = FocusSnapshot(elementFrame: CGRect(x: 9, y: 9, width: 5, height: 5)) }
+        _ = await w.executor().run(lines: ["confirm \"sure?\" ; key enter"])
+        XCTAssertEqual(w.calls, ["confirm", "highlight 9,9,5,5", "post 36/0"])
+    }
+
+    /// A stopped run outlines nothing.
+    func testAStoppedRunOutlinesNothing() async {
+        let w = World()
+        w.frames["e1"] = CGRect(x: 10, y: 20, width: 30, height: 40)
+        let result = await w.executor(stopped: { true }).run(lines: ["press e1"])
+        XCTAssertEqual(w.calls, [])
+        XCTAssertNil(result.failure)
+    }
+
     /// Mutation: dropping the hint from the missing-label error -> RED.
     func testAMissingLabelNamesTheClosestLabelsOnTheScreen() async {
         let w = World()
