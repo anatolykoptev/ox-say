@@ -6,7 +6,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -294,12 +293,7 @@ func TestNotesReachablePinnedRedirectNotFollowed(t *testing.T) {
 // The pinned port has no listener: not reachable, "unreachable" — a transport error, not an HTTP answer.
 // Mutation: map a transport error to "" or to "http_0" -> this test goes RED.
 func TestNotesReachablePinnedClosedPort(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dead := "http://" + ln.Addr().String()
-	_ = ln.Close() // nothing listens now
+	dead := refusedURL(t)
 	d := newTestDaemonSTT(t, t.TempDir(), func(c *config.Config) {
 		c.NotesURL = dead
 		c.NotesModelID = "pinned-model"
