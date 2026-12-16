@@ -903,17 +903,12 @@ func TestNotesExternalServerErrorMapping(t *testing.T) {
 	})
 	t.Run("a pinned server that is not answering", func(t *testing.T) {
 		dir := t.TempDir()
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		dead := "http://" + ln.Addr().String()
-		_ = ln.Close() // nothing listens now: the call is refused, and the refusal is retryable
+		dead := refusedURL(t) // nothing listens: the call is refused, and the refusal is retryable
 		d := newTestDaemonSTT(t, dir, func(c *config.Config) {
 			c.NotesURL = dead
 			c.NotesModelID = "qwen-x"
 		}, nil, nil)
-		_, err = (llmChat{d: d}).Complete(context.Background(), meeting.Request{System: "s", User: "u"})
+		_, err := (llmChat{d: d}).Complete(context.Background(), meeting.Request{System: "s", User: "u"})
 		var down *meeting.EngineDownError
 		if !errors.As(err, &down) || !down.Retryable || down.Reason != meeting.FailNotesEngineStart {
 			t.Fatalf("err = %+v, want a retryable notes_engine_start", err)
@@ -1250,4 +1245,19 @@ func TestNotesDiscoverTriesEveryOpenFileBase(t *testing.T) {
 			}
 		})
 	}
+}
+
+// refusedURL is the base URL of a port nothing can listen on, so a dial to it is always refused. A port freed by
+// Listen+Close is not: a parallel test's server can bind it again, accept the dial and never answer, and a call
+// made with context.Background() then hangs until the package timeout. Port 1 needs a privileged bind (the CI
+// runners and dev machines run unprivileged); the guard turns a host where that is not true into a loud failure
+// instead of a hang.
+func refusedURL(t *testing.T) string {
+	t.Helper()
+	const addr = "127.0.0.1:1"
+	if c, err := net.DialTimeout("tcp", addr, 2*time.Second); err == nil {
+		_ = c.Close()
+		t.Fatalf("something listens on %s: the dead-server tests need a refused port", addr)
+	}
+	return "http://" + addr
 }

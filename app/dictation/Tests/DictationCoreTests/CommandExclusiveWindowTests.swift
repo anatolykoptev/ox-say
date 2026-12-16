@@ -51,9 +51,9 @@ final class CommandExclusiveWindowTests: XCTestCase {
 
     func testTheStartHookRunsOnceAtTheFirstTurnOfTheWindow() async {
         let (window, hooks, _, _) = make()
-        await window.turn()
-        await window.turn()
-        await window.turn()
+        await window.turn().value
+        await window.turn().value
+        await window.turn().value
         XCTAssertEqual(hooks.ran, ["PAUSE-IT"])
         XCTAssertEqual(hooks.timeouts, [10])
     }
@@ -62,7 +62,7 @@ final class CommandExclusiveWindowTests: XCTestCase {
     /// extension test red.
     func testTheEndHookRunsTenMinutesAfterTheLastTurn() async {
         let (window, hooks, scheduler, _) = make()
-        await window.turn()
+        await window.turn().value
         await scheduler.advance(by: 599)
         XCTAssertEqual(hooks.ran, ["PAUSE-IT"], "not yet")
         await scheduler.advance(by: 1)
@@ -71,9 +71,9 @@ final class CommandExclusiveWindowTests: XCTestCase {
 
     func testANewTurnExtendsTheWindowAndNeverRestartsIt() async {
         let (window, hooks, scheduler, _) = make()
-        await window.turn()
+        await window.turn().value
         await scheduler.advance(by: 400)
-        await window.turn()
+        await window.turn().value
         await scheduler.advance(by: 400) // 800 s from the first turn, 400 from the last
         XCTAssertEqual(hooks.ran, ["PAUSE-IT"])
         await scheduler.advance(by: 200)
@@ -84,24 +84,36 @@ final class CommandExclusiveWindowTests: XCTestCase {
 
     func testATurnAfterTheEndOpensAFreshWindow() async {
         let (window, hooks, scheduler, _) = make()
-        await window.turn()
+        await window.turn().value
         await scheduler.advance(by: 600)
-        await window.turn()
+        await window.turn().value
         XCTAssertEqual(hooks.ran, ["PAUSE-IT", "RESUME-IT", "PAUSE-IT"])
     }
 
     func testATimedOutHookDoesNotStopTheWindowAndOnlyTheStatusIsLogged() async {
         let (window, hooks, scheduler, log) = make(start: "SECRET-START-CMD", end: "SECRET-END-CMD")
         hooks.result = .timedOut
-        await window.turn()
+        await window.turn().value
         await scheduler.advance(by: 600)
         XCTAssertEqual(hooks.ran, ["SECRET-START-CMD", "SECRET-END-CMD"])
         XCTAssertEqual(log.lines, ["command hook start: timed out", "command hook end: timed out"])
     }
 
+    /// Quitting inside the window runs the end hook once; without `closeNow` it would never run.
+    func testCloseNowRunsTheEndHookOnceAndNothingWhenClosed() async {
+        let (window, hooks, scheduler, _) = make()
+        await window.closeNow()
+        XCTAssertTrue(hooks.ran.isEmpty, "a closed window has no end hook to run")
+        await window.turn().value
+        await window.closeNow()
+        XCTAssertEqual(hooks.ran, ["PAUSE-IT", "RESUME-IT"])
+        await scheduler.advance(by: 5_000)
+        XCTAssertEqual(hooks.ran, ["PAUSE-IT", "RESUME-IT"], "the expiry does not run it a second time")
+    }
+
     func testNoHooksNothingRuns() async {
         let (window, hooks, scheduler, log) = make(start: "", end: "")
-        await window.turn()
+        await window.turn().value
         await scheduler.advance(by: 600)
         XCTAssertTrue(hooks.ran.isEmpty)
         XCTAssertTrue(log.lines.isEmpty)
@@ -117,6 +129,14 @@ final class CommandExclusiveWindowTests: XCTestCase {
         let hung = await runner.run("sleep 30", timeout: 0.3)
         XCTAssertEqual(hung, .timedOut)
         XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+    }
+
+    /// A hook's children die with it. Mutation: killing only the shell (kill(pid)) leaves the sleeper -> RED.
+    func testATimedOutHooksChildrenAreKilledToo() async throws {
+        let marker = NSTemporaryDirectory() + "hook-child-\(UUID().uuidString)"
+        _ = await ShellHookRunner().run("(sleep 2; touch \(marker)) & wait", timeout: 0.3)
+        try await Task.sleep(nanoseconds: 2_600_000_000)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker), "the background child outlived the hook")
     }
 
     func testTheSettingsAreEmptyByDefaultAndRoundTrip() {

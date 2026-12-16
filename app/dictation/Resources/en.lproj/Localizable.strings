@@ -1066,3 +1066,5 @@
 "command.repeated" = "The same step keeps failing. What should I do?";
 "command.model.low_memory" = "the model is not loaded: low memory";
 "command.model.not_installed" = "the model is not installed";
+"command.state.needs_accessibility" = "Allow OxSay in System Settings, Privacy & Security, Accessibility, so it can see and control the screen";
+"command.state.unreachable" = "The OxSay service does not answer";

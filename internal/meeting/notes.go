@@ -481,6 +481,20 @@ type Request struct {
 	Assistant, Then string
 	// History is the earlier turns of a longer exchange, placed between System and User in order. Empty is none.
 	History []Message
+	// Image is attached to the final user message as an image_url content part (a data URI). Nil is a text-only turn.
+	Image *Image
+	// Thinking asks the model to reason before it answers: enable_thinking true, and the engine's thinking-off extras
+	// are not sent. False is the default and keeps every request exactly as before.
+	Thinking bool
+	// Temperature overrides the default sampling temperature (0.3) when non-nil; 0 is a valid value.
+	Temperature *float64
+}
+
+// Image is one picture for the model: Mime is image/jpeg or image/png, Data its standard base64 text. The request body
+// is built around Data without copying it more than once.
+type Image struct {
+	Mime string
+	Data []byte
 }
 
 // Message is one earlier turn of a chat exchange: Role is "user" or "assistant".

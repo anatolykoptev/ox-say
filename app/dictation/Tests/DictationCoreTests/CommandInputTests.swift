@@ -39,6 +39,15 @@ final class CommandInputTests: XCTestCase {
         XCTAssertTrue(sink.events.allSatisfy(CommandEventMarker.isOurs))
     }
 
+    /// Mutation: removing the per-chunk `stopped()` check -> all six events post -> RED.
+    func testATypedTextStopsAtTheChunkWhereTheStopLanded() {
+        let sink = Sink()
+        var stop = false
+        let input = CommandInput(release: ReleaseAll(poster: Poster()), stopped: { stop }, sink: { sink.take($0); stop = sink.events.count >= 2 })
+        input.type(String(repeating: "x", count: 45))
+        XCTAssertEqual(sink.events.count, 2, "one chunk posted, then the stop ended the text")
+    }
+
     func testAKeyIsHeldInReleaseAllWhileItIsBeingPostedAndNotAfter() {
         let poster = Poster()
         let release = ReleaseAll(poster: poster)
