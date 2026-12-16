@@ -160,3 +160,22 @@ func TestCommandModel_FallsBackToTheNextModelOn429(t *testing.T) {
 		t.Fatalf("the fallback waited %s, want no busy wait", time.Since(start))
 	}
 }
+
+// A memory-pressure refusal is about the local model's RAM: a command model of its own (a cloud model behind the
+// loopback gateway) still runs the turn, while the same refusal holds a turn that shares the notes model.
+// Mutation: meetings_hints.go hold, drop the commandSeparate early return -> RED (held "memory").
+func TestCommandModel_MemoryGateDoesNotHoldACloudCommandModel(t *testing.T) {
+	rig, cmd := newSplitRig(t, nil)
+	memoryPressureLevel = func() int { return 9 }
+	got := readEvents(t, rig.post(t, context.Background(), cmdBody))
+	wantEvents(t, got, cmdEvent{"line", "open Notes"}, cmdEvent{"done", `{"lines":1}`})
+	if cmd.requests() != 1 {
+		t.Fatalf("command server got %d requests, want 1", cmd.requests())
+	}
+	shared, _ := newSplitRig(t, func(c *config.Config, notesURL string) { c.CommandURL = notesURL })
+	memoryPressureLevel = func() int { return 9 }
+	var held meeting.ErrHintHeld
+	if err := (localHintProvider{d: shared.d, command: true}).hold(); !asHeld(err, &held) || held.Reason != "memory" {
+		t.Fatalf("a turn on the shared notes model under memory pressure = %v, want held memory", err)
+	}
+}
