@@ -374,6 +374,36 @@ final class CommandSessionTests: XCTestCase {
         _ = await run.value
     }
 
+    // MARK: no-progress say turns
+
+    /// Mutation: removing the idle check in the turn loop -> RED (the run never ends by itself).
+    func testTheSameSayRepeatedOnAnUnchangedScreenEndsAsDoneWithIt() async {
+        let r = rig([lines("say : sunny"), lines("say :  sunny "), lines("say : sunny"), lines("done")],
+                    [.finished([.say("sunny")]), .finished([.say(" sunny ")]), .finished([.say("sunny")]), .finished([.done(nil)])],
+                    hash: { _ in 7 })
+        let final = await r.session.run(request: "weather")
+        XCTAssertEqual(final, .done(" sunny "))
+        XCTAssertEqual(r.client.all.count, 2)
+    }
+
+    func testASayWithAnActionKeepsTheRunGoing() async {
+        let r = rig([lines("say : sunny"), lines("say : sunny", "press e1"), lines("say : sunny"), lines("done")],
+                    [.finished([.say("sunny")]), .finished([.say("sunny")]), .finished([.say("sunny")]), .finished([.done(nil)])],
+                    hash: { _ in 7 })
+        let final = await r.session.run(request: "weather")
+        XCTAssertEqual(final, .done(nil))
+        XCTAssertEqual(r.client.all.count, 4)
+    }
+
+    func testTwoDifferentSaysOnAnUnchangedScreenStillEndTheRun() async {
+        let r = rig([lines("say : one"), lines("say : two"), lines("say : three"), lines("done")],
+                    [.finished([.say("one")]), .finished([.say("two")]), .finished([.say("three")]), .finished([.done(nil)])],
+                    hash: { _ in 7 })
+        let final = await r.session.run(request: "x")
+        XCTAssertEqual(final, .done("two"))
+        XCTAssertEqual(r.client.all.count, 2)
+    }
+
     func testAChangeOrAQuietTurnDoesNotCountAsStuck() async {
         // Two unchanged turns, then a changed screen, then turns that ran nothing: never three in a row.
         let r = rig([lines("press e1"), lines("press e2"), lines("press e3"), .events([.done(lines: 0)]), .events([.done(lines: 0)]),

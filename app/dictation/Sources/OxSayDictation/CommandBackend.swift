@@ -20,7 +20,7 @@ final class CommandScreen: @unchecked Sendable, ScreenTextSource {
         guard let app = NSWorkspace.shared.frontmostApplication else { return CommandObserved(text: "frontmost: none", hash: 0) }
         if ConfirmPolicy.isWithheld(bundleID: app.bundleIdentifier, windowTitle: nil) {
             lock.lock(); current = nil; lock.unlock()
-            return CommandObserved(text: ConfirmPolicy.withheldLine, hash: 0)
+            return CommandObserved(text: ConfirmPolicy.withheldText(bundleID: app.bundleIdentifier), hash: 0)
         }
         guard let observation = build() else { return CommandObserved(text: "frontmost: none", hash: 0) }
         lock.lock(); current = observation; lock.unlock()
@@ -134,7 +134,33 @@ struct CommandAX: AXActions {
             var enabled: CFTypeRef?
             if AXUIElementCopyAttributeValue(item, kAXEnabledAttribute as CFString, &enabled) == .success,
                (enabled as? Bool) == false { return .disabled }
+            // A parent item only opens its submenu: pressing it leaves the menu open and no action done.
+            let submenu = Self.children(item).first { Self.string($0, kAXRoleAttribute) == "AXMenu" }
+            let titles = submenu.map { Self.children($0).map { Self.string($0, kAXTitleAttribute) ?? "" } } ?? []
+            if titles.contains(where: { !$0.isEmpty }) { return .submenu(titles: titles) }
             return AXUIElementPerformAction(item, kAXPressAction as CFString) == .success ? .pressed : .failed
+        }
+    }
+
+    /// The selected menu bar item is the one whose menu is open.
+    private func openBarItem() -> AXUIElement? {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.5)
+        guard let bar = Self.element(root, kAXMenuBarAttribute) else { return nil }
+        return Self.children(bar).first { item in
+            var selected: CFTypeRef?
+            return AXUIElementCopyAttributeValue(item, kAXSelectedAttribute as CFString, &selected) == .success
+                && (selected as? Bool) == true
+        }
+    }
+
+    func menuIsOpen() -> Bool { openBarItem() != nil }
+
+    func closeMenu() {
+        guard let item = openBarItem() else { return }
+        if let menu = Self.children(item).first(where: { Self.string($0, kAXRoleAttribute) == "AXMenu" }) {
+            AXUIElementPerformAction(menu, kAXCancelAction as CFString)
         }
     }
 
@@ -210,24 +236,28 @@ struct CommandLauncher: AppLauncher {
                 .first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
-    func open(_ nameOrBundleID: String) async -> Bool {
-        guard let url = appURL(nameOrBundleID) else { return false }
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = true
-        return (try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration)) != nil
+    private func identity(_ running: NSRunningApplication?) -> FocusApp? {
+        running.map { FocusApp(pid: $0.processIdentifier, bundleID: $0.bundleIdentifier, name: $0.localizedName ?? "") }
     }
 
-    func openTarget(_ target: String, app: String?) async -> Bool {
+    func open(_ nameOrBundleID: String) async -> FocusApp? {
+        guard let url = appURL(nameOrBundleID) else { return nil }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        return identity(try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration))
+    }
+
+    func openTarget(_ target: String, app: String?) async -> FocusApp? {
         guard let url = OpenTarget.url(for: target), !url.isFileURL || FileManager.default.fileExists(atPath: url.path) else {
-            return false
+            return nil
         }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         if let app {
-            guard let appURL = appURL(app) else { return false }
-            return (try? await NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: configuration)) != nil
+            guard let appURL = appURL(app) else { return nil }
+            return identity(try? await NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: configuration))
         }
-        return (try? await NSWorkspace.shared.open(url, configuration: configuration)) != nil
+        return identity(try? await NSWorkspace.shared.open(url, configuration: configuration))
     }
 }
 
@@ -288,7 +318,10 @@ struct WorkspaceFocus: FocusSystem {
         }
     }
     func activate(_ app: FocusApp) {
-        NSRunningApplication(processIdentifier: app.pid)?.activate()
+        guard let target = NSRunningApplication(processIdentifier: app.pid) else { return }
+        // macOS 14 cooperative activation: the caller yields first, or the request may be ignored.
+        NSApplication.shared.yieldActivation(to: target)
+        target.activate(from: NSRunningApplication.current)
     }
 }
 
@@ -345,7 +378,8 @@ enum CommandBackendFactory {
             launcher: CommandLauncher(), keys: CommandInput(release: release, stopped: { stop.halted }, sink: sink),
             hotkeys: HotkeyTable(source: hotkeys), environment: world, settler: settlerBox, clock: SleepClock(), screen: screen,
             stopped: { stop.halted },
-            focus: CommandFocusGate(ensure: { (try? await focus.ensureFocus()) != nil }, remember: { focus.remember() }),
+            focus: CommandFocusGate(ensure: { (try? await focus.ensureFocus()) != nil }, remember: { focus.remember() },
+                                    follow: { await focus.follow($0) }),
             confirmGate: { question in await box.session?.confirm(question) ?? false })
         let session = CommandSession(
             client: client, runner: wrapRunner(ExecutorRunner(executor: executor)),

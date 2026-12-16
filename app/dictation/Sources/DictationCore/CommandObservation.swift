@@ -246,7 +246,7 @@ public struct CommandObservation<Element: Equatable> {
         limits: CommandObservationLimits = .standard, now: () -> TimeInterval
     ) -> CommandObservation where Source.Element == Element {
         // A secrets app is not read at all; a private window is read only for its title.
-        if ConfirmPolicy.isWithheld(bundleID: bundleID, windowTitle: nil) { return withheld() }
+        if ConfirmPolicy.isWithheld(bundleID: bundleID, windowTitle: nil) { return withheld(bundleID: bundleID) }
         let rootElement = focusedWindow ?? windows.first
         // The walked window is read once: the header and the walk share it.
         let rootRead = rootElement.flatMap { source.read($0) }
@@ -357,8 +357,8 @@ public struct CommandObservation<Element: Equatable> {
     }
 
     /// The whole observation of a window that must not be read: one line, no elements.
-    private static func withheld() -> CommandObservation {
-        CommandObservation(text: ConfirmPolicy.withheldLine, keptCount: 0, seenCount: 0, cut: nil, agent: AgentChatScan(), skeleton: nil,
+    private static func withheld(bundleID: String? = nil) -> CommandObservation {
+        CommandObservation(text: ConfirmPolicy.withheldText(bundleID: bundleID), keptCount: 0, seenCount: 0, cut: nil, agent: AgentChatScan(), skeleton: nil,
                            elements: [], labels: [], roles: [], byLabel: [:])
     }
 

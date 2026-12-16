@@ -540,6 +540,19 @@ final class CommandObservationTests: XCTestCase {
         XCTAssertNil(o.role(forID: "e1"))
     }
 
+    /// Mutation: building the withheld observation with `withheldLine` instead of `withheldText(bundleID:)` -> RED.
+    func testSystemConsentAlertIsNotReadAndSaysToAskThePerson() {
+        let tree = FakeTree()
+        let allow = tree.add("AXButton", "Allow")
+        let win = tree.window("", children: [allow])
+        let o = CommandObservation.build(source: tree, appName: "UserNotificationCenter", windows: [win], focusedWindow: win,
+                                         focusedElement: nil, selectedText: nil,
+                                         bundleID: "com.apple.UserNotificationCenter", now: { 0 })
+        XCTAssertEqual(o.text, ConfirmPolicy.systemPromptLine)
+        XCTAssertEqual(tree.reads, 0)
+        XCTAssertNil(o.element(forID: "e1"))
+    }
+
     func testPrivateBrowsingWindowReturnsOnlyTheWithheldLine() {
         let tree = FakeTree()
         let button = tree.add("AXButton", "Pay")
