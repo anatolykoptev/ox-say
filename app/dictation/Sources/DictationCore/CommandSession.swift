@@ -102,6 +102,13 @@ public actor CommandSession {
     private let look: (@Sendable () async -> CommandLookResult)?
 
     private var running = false
+    /// The run generation inputs must carry (see `admits`); `Self.closed` between runs and after a stop.
+    private var generation = CommandSession.closed
+    /// The highest generation a run has been given, for the unstamped `run(request:)`.
+    private var issued = 0
+    /// Inputs and streamed lines dropped for a stale generation. A count only, never their content.
+    public private(set) var staleDropped = 0
+    static let closed = -1
     private var stopReason: StopReason?
     private var correction: String?
     private var prepWaiter: CheckedContinuation<Void, Never>?
@@ -155,6 +162,25 @@ public actor CommandSession {
     public nonisolated var settler: Settler { SessionSettler(session: self) }
 
     // MARK: the UI's and the stop layer's entry points
+
+    /// Whether an input issued for run `generation` still belongs to the run that goes. A stale one is counted, not applied.
+    private func admits(_ stamp: Int) -> Bool {
+        if stamp == generation { return true }
+        if generation != Self.closed { staleDropped += 1 } // another run is live; between runs there is simply nothing to drop
+        return false
+    }
+
+    /// The stamped entry points: what the driver sends, each tagged with the generation it was issued for.
+    @discardableResult
+    public func answer(_ text: String, generation stamp: Int) -> Bool { admits(stamp) && answer(text) }
+    public func answerConfirm(_ yes: Bool, generation stamp: Int) { if admits(stamp) { answerConfirm(yes) } }
+    @discardableResult
+    public func correct(_ text: String, replacing: Bool, generation stamp: Int) -> Bool {
+        admits(stamp) && correct(text, replacing: replacing)
+    }
+    @discardableResult
+    public func correct(_ text: String, generation stamp: Int) -> Bool { correct(text, replacing: false, generation: stamp) }
+    public func resume(generation stamp: Int) { if admits(stamp) { resume() } }
 
     /// The user answers a question the model asked (`asking`). False when none is waiting.
     @discardableResult
@@ -213,6 +239,13 @@ public actor CommandSession {
     public func stop(_ reason: StopReason) {
         guard running, stopReason == nil else { return }
         stopReason = reason
+        retire()
+    }
+
+    /// The one retire path (a stop, and the end of every run): closes the generation so nothing issued for this run
+    /// lands anywhere else, cancels what is in flight and resolves every pending continuation.
+    private func retire() {
+        generation = Self.closed
         turnTask?.cancel()
         runnerTask?.cancel()
         lookTask?.cancel()
@@ -367,8 +400,11 @@ public actor CommandSession {
         case end(SessionState)
     }
 
-    /// Runs `request` to its end and returns the final state.
-    public func run(request: String) async -> SessionState {
+    /// Runs `request` to its end under the next generation.
+    public func run(request: String) async -> SessionState { await run(request: request, generation: issued + 1) }
+
+    /// Runs `request` to its end and returns the final state. Only inputs stamped `generation` reach this run.
+    public func run(request: String, generation stamp: Int) async -> SessionState {
         guard !running else { return .failed("busy") }
         guard trusted() else {
             emit.yield(.failed("accessibility_off"))
@@ -376,6 +412,8 @@ public actor CommandSession {
         }
         running = true
         stopReason = nil
+        generation = stamp
+        issued = max(issued, stamp)
         var requestText = request
         var stateLines: [String] = []
         var history: [CommandMessage] = []
@@ -530,6 +568,7 @@ public actor CommandSession {
         }
 
         await window?.turn()
+        retire()
         clearPause()
         stopControl?.finish()
         emit.yield(final)
@@ -652,11 +691,14 @@ public actor CommandSession {
         let (lineStream, lineSink) = AsyncStream.makeStream(of: String.self)
         var sent: [String] = []
         var closing: CommandTurnEvent?
+        let issuedFor = generation
         do {
             for try await event in client.turn(body) {
                 switch event {
                 case .line(let line):
                     if paused { continue } // the pause dropped the queue: late lines are not run
+                    // A cancelled turn or a retired run still streaming: its lines belong to nobody.
+                    guard issuedFor == generation, !Task.isCancelled else { staleDropped += 1; continue }
                     if runnerTask == nil {
                         let runner = self.runner
                         runnerTask = Task { await runner.run(lines: lineStream) }
