@@ -210,24 +210,28 @@ struct CommandLauncher: AppLauncher {
                 .first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
-    func open(_ nameOrBundleID: String) async -> Bool {
-        guard let url = appURL(nameOrBundleID) else { return false }
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = true
-        return (try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration)) != nil
+    private func identity(_ running: NSRunningApplication?) -> FocusApp? {
+        running.map { FocusApp(pid: $0.processIdentifier, bundleID: $0.bundleIdentifier, name: $0.localizedName ?? "") }
     }
 
-    func openTarget(_ target: String, app: String?) async -> Bool {
+    func open(_ nameOrBundleID: String) async -> FocusApp? {
+        guard let url = appURL(nameOrBundleID) else { return nil }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        return identity(try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration))
+    }
+
+    func openTarget(_ target: String, app: String?) async -> FocusApp? {
         guard let url = OpenTarget.url(for: target), !url.isFileURL || FileManager.default.fileExists(atPath: url.path) else {
-            return false
+            return nil
         }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         if let app {
-            guard let appURL = appURL(app) else { return false }
-            return (try? await NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: configuration)) != nil
+            guard let appURL = appURL(app) else { return nil }
+            return identity(try? await NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: configuration))
         }
-        return (try? await NSWorkspace.shared.open(url, configuration: configuration)) != nil
+        return identity(try? await NSWorkspace.shared.open(url, configuration: configuration))
     }
 }
 
@@ -288,7 +292,10 @@ struct WorkspaceFocus: FocusSystem {
         }
     }
     func activate(_ app: FocusApp) {
-        NSRunningApplication(processIdentifier: app.pid)?.activate()
+        guard let target = NSRunningApplication(processIdentifier: app.pid) else { return }
+        // macOS 14 cooperative activation: the caller yields first, or the request may be ignored.
+        NSApplication.shared.yieldActivation(to: target)
+        target.activate(from: NSRunningApplication.current)
     }
 }
 
@@ -343,7 +350,8 @@ enum CommandBackendFactory {
             launcher: CommandLauncher(), keys: CommandInput(release: release, stopped: { stop.halted }, sink: sink),
             hotkeys: HotkeyTable(source: hotkeys), environment: world, settler: settlerBox, clock: SleepClock(), screen: screen,
             stopped: { stop.halted },
-            focus: CommandFocusGate(ensure: { (try? await focus.ensureFocus()) != nil }, remember: { focus.remember() }),
+            focus: CommandFocusGate(ensure: { (try? await focus.ensureFocus()) != nil }, remember: { focus.remember() },
+                                    follow: { await focus.follow($0) }),
             confirmGate: { question in await box.session?.confirm(question) ?? false })
         let session = CommandSession(
             client: CommandClient.current(), runner: ExecutorRunner(executor: executor),
