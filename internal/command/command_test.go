@@ -57,7 +57,7 @@ func TestPrompt_GrammarVerbs(t *testing.T) {
 			got = append(got, verb)
 		}
 	}
-	want := []string{"open", "hotkey", "press", "focus", "set", "text", "key", "scroll", "wait", "confirm", "say", "ask", "done"}
+	want := []string{"open", "hotkey", "press", "focus", "set", "text", "key", "scroll", "menu", "wait", "confirm", "say", "ask", "done"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("grammar verbs = %v, want %v", got, want)
 	}

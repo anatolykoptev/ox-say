@@ -88,6 +88,8 @@ public enum ConfirmPolicy {
         switch command {
         case .press:
             if let elementLabel, isRiskyLabel(elementLabel) { return .riskyLabel }
+        case .menu(let path):
+            if let last = path.last, isRiskyLabel(last) { return .riskyLabel }
         case .key(let combo):
             let chat = frontmostBundleID.map(chatBundleIDs.contains) ?? false
             if (chat || focusedIsComposer), isSendKey(combo) { return .sendKey }

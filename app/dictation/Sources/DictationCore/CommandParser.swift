@@ -30,6 +30,9 @@ public struct KeyCombo: Equatable {
             "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26, "8": 28, "0": 29,
             "enter": 36, "return": 36, "tab": 48, "space": 49, "delete": 51, "backspace": 51, "esc": 53,
             "escape": 53, "forwarddelete": 117, "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
+            "comma": 43, ",": 43, "period": 47, ".": 47, "slash": 44, "/": 44, "semicolon": 41, ";": 41,
+            "quote": 39, "'": 39, "leftbracket": 33, "[": 33, "rightbracket": 30, "]": 30, "minus": 27, "-": 27,
+            "equal": 24, "=": 24, "backslash": 42, "\\": 42, "grave": 50, "`": 50,
             "left": 123, "right": 124, "down": 125, "up": 126,
         ]
         let fKeys: [UInt16] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]
@@ -64,11 +67,20 @@ public enum ElementRef: Equatable {
 public enum WaitSpec: Equatable {
     case milliseconds(Int)
     case settle
+    /// Poll the screen until `text` is on it (or, with `gone`, no longer is). `seconds` is already capped.
+    case until(text: String, gone: Bool, seconds: Int)
+
+    public static let untilDefaultSeconds = 30
+    public static let untilMaxSeconds = 120
 }
 
 /// One parsed line of the command grammar.
 public indirect enum Command: Equatable {
     case open(String)
+    /// A URL (http, https, mailto) or a file path, optionally in a named app.
+    case openTarget(String, app: String?)
+    /// A menu bar item by its title path, `["File", "New Window"]`.
+    case menu([String])
     case hotkey(String)
     case press(ElementRef)
     case focus(String)
@@ -93,8 +105,8 @@ public struct CommandParseError: Error, Equatable {
 /// is an error naming what is wrong.
 public enum CommandParser {
     /// Verbs the daemon's prompt teaches; the daemon pins the same list in its own test.
-    public static let verbs = ["open", "hotkey", "press", "focus", "set", "text", "key", "scroll", "wait",
-                               "confirm", "say", "ask", "done"]
+    public static let verbs = ["open", "hotkey", "press", "focus", "set", "text", "key", "scroll", "menu",
+                               "wait", "confirm", "say", "ask", "done"]
 
     public static func parse(_ raw: String) -> Result<Command, CommandParseError> {
         do { return .success(try parseLine(raw)) } catch let error as CommandParseError { return .failure(error) } catch {
@@ -114,6 +126,7 @@ public enum CommandParser {
 
         switch verb {
         case "open":
+            if let target = try openTarget(rest) { return target }
             var name = rest
             if name.hasPrefix("-a ") { name = String(name.dropFirst(3)).trimmingCharacters(in: .whitespaces) }
             name = unquote(name)
@@ -152,7 +165,19 @@ public enum CommandParser {
                 throw fail("scroll needs: scroll eN <dy>")
             }
             return .scroll(id: parts[0], dy: dy)
+        case "menu":
+            let usage = "menu needs: menu \"File > New Window\""
+            var body = rest
+            if let quoted = try quotedPrefix(rest) {
+                guard quoted.after.isEmpty else { throw fail(usage) }
+                body = quoted.text
+            }
+            let path = body.split(separator: ">", omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            guard !path.isEmpty, !path.contains(where: \.isEmpty) else { throw fail(usage) }
+            return .menu(path)
         case "wait":
+            if rest.lowercased() == "until" || rest.lowercased().hasPrefix("until ") { return try waitUntil(rest) }
             if rest.lowercased() == "settle" { return .wait(.settle) }
             guard let ms = Int(rest), ms >= 0 else { throw fail("wait needs milliseconds or settle") }
             return .wait(.milliseconds(ms))
@@ -163,6 +188,54 @@ public enum CommandParser {
             guard !inner.isEmpty else { throw fail("confirm needs a command after the question") }
             return .confirm(question: quoted.text, then: try parseLine(inner))
         }
+    }
+
+    /// `open "<url or path>" [in "<app>"]`. nil when the line opens an app by name (the plain form).
+    private static func openTarget(_ rest: String) throws -> Command? {
+        var target = rest
+        var after = ""
+        if let quoted = try quotedPrefix(rest) {
+            target = quoted.text
+            after = quoted.after
+        } else if let split = rest.range(of: " in ") {
+            target = String(rest[..<split.lowerBound])
+            after = "in " + rest[split.upperBound...].trimmingCharacters(in: .whitespaces)
+        }
+        guard OpenTarget.isTarget(target) else {
+            if after.isEmpty { return nil }
+            throw fail("open ... in <app> needs a URL or a path before `in`")
+        }
+        if after.isEmpty { return .openTarget(target, app: nil) }
+        guard after == "in" || after.hasPrefix("in ") else { throw fail("open takes a URL or path, then optionally: in <app>") }
+        let app = unquote(String(after.dropFirst(2)).trimmingCharacters(in: .whitespaces))
+        guard !app.isEmpty else { throw fail("open ... in <app> needs an app name after `in`") }
+        return .openTarget(target, app: app)
+    }
+
+    /// `wait until "<text>" [gone] [<= N s]`.
+    private static func waitUntil(_ rest: String) throws -> Command {
+        let usage = "wait until needs: wait until \"text\" [gone] [<= N s]"
+        guard let quoted = try quotedPrefix(String(rest.dropFirst(5)).trimmingCharacters(in: .whitespaces)),
+              !quoted.text.isEmpty else { throw fail(usage) }
+        var gone = false
+        var seconds = WaitSpec.untilDefaultSeconds
+        var tokens = quoted.after.lowercased().replacingOccurrences(of: "<=", with: " <= ")
+            .split(separator: " ").map(String.init)[...]
+        while let token = tokens.popFirst() {
+            switch token {
+            case "gone": gone = true
+            case "<=":
+                // `45 s`, `45s`: the number, then an optional separate `s`.
+                guard var number = tokens.popFirst() else { throw fail(usage) }
+                if number.hasSuffix("s") { number.removeLast() } else if tokens.first == "s" { tokens.removeFirst() } else {
+                    throw fail(usage)
+                }
+                guard let value = Int(number), value >= 1 else { throw fail(usage) }
+                seconds = min(value, WaitSpec.untilMaxSeconds)
+            default: throw fail(usage)
+            }
+        }
+        return .wait(.until(text: quoted.text, gone: gone, seconds: seconds))
     }
 
     /// `- x`, `* x`, `1. x`, `2) x` -> `x`.

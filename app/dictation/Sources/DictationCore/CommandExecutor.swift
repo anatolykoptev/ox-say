@@ -27,11 +27,39 @@ public protocol AXActions {
     func focus(_ element: ResolvedElement) -> Bool
     func setValue(_ element: ResolvedElement, to text: String) -> Bool
     func scroll(_ element: ResolvedElement, dy: Int) -> Bool
+    /// Presses the menu bar item at the title path of the frontmost app (`MenuPath` rules for matching).
+    func pressMenu(path: [String]) -> MenuOutcome
 }
 
 public protocol AppLauncher {
     /// Opens the app by name or bundle id and brings it to the front. False: no such app.
     func open(_ nameOrBundleID: String) async -> Bool
+    /// Opens a URL or file path (`OpenTarget`), in `app` when given, else in the default handler. False: could not.
+    func openTarget(_ target: String, app: String?) async -> Bool
+}
+
+public extension AppLauncher {
+    func openTarget(_ target: String, app: String?) async -> Bool { false }
+}
+
+/// How a menu bar press ended.
+public enum MenuOutcome: Equatable {
+    case pressed
+    case noMenuBar
+    /// No item at `level` (0 is the menu bar) has the wanted title; `available` are that level's titles.
+    case missing(level: Int, available: [String])
+    case failed
+}
+
+public extension AXActions {
+    func pressMenu(path: [String]) -> MenuOutcome { .noMenuBar }
+}
+
+/// The screen as text, read the cheap way: `probe` moves when the screen does (no tree walk); `text` is one full read
+/// that leaves the element map of the running turn untouched.
+public protocol ScreenTextSource {
+    func probe() -> Int
+    func text() -> String
 }
 
 /// Posts input events. `post` uses physical key codes. `type` posts Unicode key events;
@@ -87,6 +115,8 @@ public final class CommandExecutor {
     public static let maxWaitMilliseconds = 5_000
     /// Longer text goes through the paste path instead of key events.
     public static let pasteThreshold = 200
+    /// `wait until` looks at the screen this often.
+    public static let waitPollMilliseconds = 500
 
     private let resolver: ElementResolver
     private let ax: AXActions
@@ -96,12 +126,13 @@ public final class CommandExecutor {
     private let environment: CommandEnvironment
     private let settler: Settler
     private let clock: CommandClock
+    private let screen: ScreenTextSource?
     private let confirmGate: (String) async -> Bool
     private let stopped: () -> Bool
 
     public init(resolver: ElementResolver, ax: AXActions, launcher: AppLauncher, keys: KeyPoster,
                 hotkeys: HotkeyTable, environment: CommandEnvironment, settler: Settler, clock: CommandClock,
-                stopped: @escaping () -> Bool = { false }, confirmGate: @escaping (String) async -> Bool) {
+                screen: ScreenTextSource? = nil, stopped: @escaping () -> Bool = { false }, confirmGate: @escaping (String) async -> Bool) {
         self.resolver = resolver
         self.ax = ax
         self.launcher = launcher
@@ -110,6 +141,7 @@ public final class CommandExecutor {
         self.environment = environment
         self.settler = settler
         self.clock = clock
+        self.screen = screen
         self.confirmGate = confirmGate
         self.stopped = stopped
     }
@@ -160,6 +192,20 @@ public final class CommandExecutor {
         switch command {
         case .open(let name):
             return await launcher.open(name) ? .ok : .error("open \(name): no such app")
+        case .openTarget(let target, let app):
+            if let refusal = await gate(command, label: nil, modelQuestion: modelQuestion) { return refusal }
+            return await launcher.openTarget(target, app: app) ? .ok : .error("open \(target): could not open it")
+        case .menu(let path):
+            let shown = path.joined(separator: " > ")
+            if let refusal = await gate(command, label: path.last, modelQuestion: modelQuestion) { return refusal }
+            switch ax.pressMenu(path: path) {
+            case .pressed: return .ok
+            case .noMenuBar: return .error("menu \"\(shown)\": the frontmost app has no menu bar to read")
+            case .failed: return .error("menu \"\(shown)\": action failed")
+            case .missing(let level, let available):
+                let place = level == 0 ? "the menu bar" : "\"\(path[level - 1])\""
+                return .error("menu \"\(shown)\": no \"\(path[level])\" in \(place); available: \(available.joined(separator: ", "))")
+            }
         case .hotkey(let name):
             switch hotkeys.resolve(name) {
             case .failure(let error): return .error(error.message)
@@ -194,9 +240,11 @@ public final class CommandExecutor {
         case .wait(.milliseconds(let ms)):
             await clock.sleep(milliseconds: min(ms, Self.maxWaitMilliseconds))
             return .ok
+        case .wait(.until(let text, let gone, let seconds)):
+            return await waitUntil(text, gone: gone, seconds: seconds)
         case .confirm(let question, let inner):
             switch inner {
-            case .press, .set, .text, .key:
+            case .press, .set, .text, .key, .openTarget, .menu:
                 return await execute(inner, modelQuestion: question)
             default:
                 guard await confirmGate(question) else { return .error("confirm declined by the user") }
@@ -207,6 +255,28 @@ public final class CommandExecutor {
         case .ask(let text): return .event(.ask(text), ends: true)
         case .done(let text): return .event(.done(text), ends: true)
         }
+    }
+
+    /// Polls the screen every `waitPollMilliseconds` with no model turn between: the full read happens at the start and
+    /// whenever the cheap probe moved. The limit counts the clock's sleeps, so a slow read can stretch it a little.
+    private func waitUntil(_ text: String, gone: Bool, seconds: Int) async -> Outcome {
+        guard let screen else { return .error("wait until: this screen cannot be read") }
+        let wanted = MenuPath.fold(text)
+        let shown = gone ? "wait until \"\(text)\" gone" : "wait until \"\(text)\""
+        var probe = screen.probe()
+        var present = MenuPath.fold(screen.text()).contains(wanted)
+        for _ in 0..<(seconds * 1000 / Self.waitPollMilliseconds) {
+            if present != gone { return .ok }
+            if stopped() || Task.isCancelled { return .error("stopped by the user") }
+            await clock.sleep(milliseconds: Self.waitPollMilliseconds)
+            let moved = screen.probe()
+            if moved != probe {
+                probe = moved
+                present = MenuPath.fold(screen.text()).contains(wanted)
+            }
+        }
+        if present != gone { return .ok }
+        return .error("\(shown): \(gone ? "still on screen" : "not on screen") after \(seconds) s")
     }
 
     private func press(_ ref: ElementRef, modelQuestion: String?) async -> Outcome {
