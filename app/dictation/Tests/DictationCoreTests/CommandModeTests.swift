@@ -283,6 +283,22 @@ final class CommandModeControllerTests: XCTestCase {
         XCTAssertEqual([stop(.done(nil)), stop(.stopped(.focusLost)), stop(.failed("memory"))], [false, false, false])
     }
 
+    /// The pill holds the key only while a field is up; any other content, and the takedown, give it back so the run's keys
+    /// reach the target app. Mutation: keyAction, `.giveUpKey` -> `.none` -> RED.
+    func testThePillGivesTheKeyBackWhenItStopsBeingAField() {
+        func content(_ state: SessionState, entry: Bool = false) -> CommandPillContent? {
+            CommandPillContent.of(state: state, say: nil, entryOpen: entry, dismissed: false, text: words)
+        }
+        typealias C = CommandPillContent
+        XCTAssertEqual(C.keyAction(for: content(.idle, entry: true), panelIsKey: false), .takeKey)
+        XCTAssertEqual(C.keyAction(for: content(.asking("Which?")), panelIsKey: true), .takeKey)
+        XCTAssertEqual(C.keyAction(for: content(.running(0)), panelIsKey: true), .giveUpKey, "the field closed, the run goes on")
+        XCTAssertEqual(C.keyAction(for: content(.confirming("Send?")), panelIsKey: true), .giveUpKey)
+        XCTAssertEqual(C.keyAction(for: nil, panelIsKey: true), .giveUpKey, "taken down before the first command")
+        XCTAssertEqual(C.keyAction(for: content(.running(0)), panelIsKey: false), .none)
+        XCTAssertEqual(C.keyAction(for: nil, panelIsKey: false), .none)
+    }
+
     func testAQuestionWinsOverTheEntryAndAnEmptySayIsNotShown() {
         let content = CommandPillContent.of(state: .confirming("Pay now?"), say: "", entryOpen: true, dismissed: false, text: words)
         XCTAssertEqual(content?.kind, .confirm)
