@@ -34,7 +34,7 @@ final class CommandScreen: @unchecked Sendable {
         let observation = CommandObservation.build(
             source: AXUIElementNodeSource(), appName: app.localizedName ?? "", windows: anchors.windows,
             focusedWindow: anchors.focusedWindow, focusedElement: anchors.focusedElement,
-            selectedText: selected as? String, now: clock)
+            selectedText: selected as? String, menuBar: AXUIElementNodeSource.menuBar(pid: pid), now: clock)
         lock.lock(); current = observation; lock.unlock()
         return CommandObserved(text: observation.text, hash: observation.text.hashValue, cut: observation.cut != nil)
     }
