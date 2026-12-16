@@ -1026,6 +1026,36 @@
 "clean.err.unreadable_audio" = "Не удалось прочитать звук этого файла. Возможно, файл повреждён: попробуйте другой.";
 "clean.err.busy_after_cancel" = "Предыдущая очистка ещё завершается. Повторите через несколько секунд.";
 "clean.installing" = "Скачивается модель очистки, около 131 МБ. Это один раз; кнопка появится, когда модель будет готова.";
+
+/* Command mode */
+"command.entry.placeholder" = "Что сделать?";
+"command.entry.correction" = "Поправить задачу…";
+"command.reply.placeholder" = "Ваш ответ…";
+"command.yes" = "Да";
+"command.no" = "Нет";
+"command.stop" = "Стоп";
+"command.state.thinking" = "Думаю…";
+"command.state.acting" = "Выполняю…";
+"command.state.waiting" = "Жду…";
+"command.state.done" = "Готово";
+"command.state.stopped" = "Остановлено";
+"command.state.stopped_took_control" = "Остановлено: вы взяли управление";
+"command.state.stopped_focus" = "Остановлено: окно потеряло фокус";
+"command.state.stopped_off" = "Командный режим выключен";
+"command.state.held_busy" = "Модель занята, попробуйте через минуту";
+"command.state.held_memory" = "Сейчас не хватает памяти для модели";
+"command.state.held_dictation" = "Идёт диктовка, повторите после неё";
+"command.state.held_not_installed" = "Модель ещё не установлена";
+"command.state.held_other" = "Модель сейчас недоступна";
+"notice.command_key_unavailable" = "Клавиша командного режима ⌃⇧Space занята другим приложением.";
+"settings.command.section" = "Командный режим";
+"settings.command" = "Командный режим";
+"settings.command.footer" = "Напишите задачу, и OxSay выполнит её на экране с помощью локальной модели. Любая ваша клавиша или движение мыши останавливает её.";
+"settings.command.hotkey" = "Сочетание клавиш";
+"settings.command.start_hook" = "Команда при начале командной сессии";
+"settings.command.end_hook" = "Команда при завершении командной сессии";
+"settings.command.hooks_footer" = "Команда завершения запускается через 10 минут после последнего хода. Пустое поле — ничего не запускать.";
+
 "command.stuck" = "Похоже, ничего не меняется. Что сделать?";
 "command.model.low_memory" = "модель не загружена: мало памяти";
 "command.model.not_installed" = "модель не установлена";

@@ -189,6 +189,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         try await self.studioClient.liveCaptions(id: id, after: after, hintsAfter: hintsAfter)
     })
     private var cueCardKey: HotKey?
+    /// Command mode, alive only while the daemon's flag is on: the controller (it registers ⌃⇧Space and lets it go with
+    /// it) and the pill panel are made when it turns on and released when it turns off.
+    private var commandMode: CommandModeController?
+    private var commandPill: CommandPillPresenter?
     /// The status menu's «Шпаргалка» row: shows and hides the card.
     private let cueCardItem = NSMenuItem(title: L10nKey.menuCueCard.text,
                                         action: #selector(toggleCueCard), keyEquivalent: "")
@@ -387,6 +391,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         registerShortcut(shortcutPlan())
         registerSpeakShortcut(speakShortcutPlan())
         registerCueCardKey()
+        // The app's copy of the flag brings the key up at once; the daemon's answer (one read, only when the copy is on) wins.
+        if CommandSettings.enabledCopy(.standard) {
+            applyCommandMode(true)
+            Task { @MainActor in
+                if let flag = try? await studioClient.meetingDaemonSettings().commandModeEnabled, !flag { applyCommandMode(false) }
+            }
+        }
         show(.idle)
         refreshServiceStatus()
         // A wake is the other moment the app and the daemon can split, e.g.
@@ -505,6 +516,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         cueCardKey = taken ? nil : HotKey(keyCode: CueCardShortcut.keyCode, modifiers: CueCardShortcut.modifiers)
         cueCardKey?.onDown = { [weak self] in self?.toggleCueCard() }
         if cueCardKey == nil { notice(L10nKey.cueCardKeyUnavailable.text) }
+    }
+
+    /// The command key is one fixed combination, like the cue card's: a macOS shortcut on it or another app's
+    /// exclusive registration leaves it off, said once; command mode still works from nothing but the window.
+    private func registerCommandKey(_ press: @escaping () -> Void) -> AnyObject? {
+        let taken = ShortcutConflict.taken(keyCode: Int(CommandShortcut.keyCode), modifiers: Int(CommandShortcut.carbonModifiers),
+                                           by: Shortcut.systemShortcuts())
+        let key = taken ? nil : HotKey(keyCode: CommandShortcut.keyCode, modifiers: CommandShortcut.carbonModifiers)
+        key?.onDown = press
+        if key == nil { notice(L10nKey.noticeCommandKeyUnavailable.text) }
+        return key
+    }
+
+    /// The command session joins the app here. nil until the executor's concrete pieces (accessibility actions, key
+    /// poster, app launcher, event monitor) are wired to a `CommandSession` (T5a): command mode then has nothing to
+    /// drive, so its key stays unregistered.
+    private func makeCommandBackend() -> CommandSessionBackend? { nil }
+
+    /// The daemon's command-mode flag, as read or saved: the session, its key and the pill follow it, and the app keeps
+    /// a copy so the key works at the next launch before the daemon answers.
+    private func applyCommandMode(_ on: Bool) {
+        CommandSettings.setEnabledCopy(on, .standard)
+        if on, commandMode == nil {
+            guard let backend = makeCommandBackend() else { return }
+            let controller = CommandModeController(driver: CommandSessionDriver(backend: backend),
+                                                   registerKey: { [unowned self] press in self.registerCommandKey(press) })
+            commandPill = CommandPillPresenter(controller: controller)
+            commandMode = controller
+        } else if !on, let controller = commandMode {
+            controller.close()
+            commandPill?.close()
+            commandPill = nil
+            commandMode = nil
+        }
     }
 
     private func applySpeakShortcutItems(_ rows: [ShortcutMenu.Item]) {
@@ -975,7 +1020,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             },
             chooseCleanOutput: { [unowned self] request, done in
                 CleanOutputPanel.present(request, in: self.mainWindow.window, completion: done)
-            })
+            },
+            commandModeChanged: { [unowned self] on in self.applyCommandMode(on) })
     }
 
     private func submenuItem(_ title: String, _ submenu: NSMenu) -> NSMenuItem {
