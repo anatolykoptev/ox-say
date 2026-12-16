@@ -326,6 +326,6 @@ final class CommandFlagClientTests: XCTestCase {
         CommandSettings.setEnabledCopy(true, d)
         XCTAssertEqual([CommandSettings.hook(.start, d), CommandSettings.hook(.end, d)], ["say hi", "say bye"])
         XCTAssertTrue(CommandSettings.enabledCopy(d))
-        XCTAssertEqual(d.string(forKey: "commandStartHook"), "say hi")
+        XCTAssertEqual(d.string(forKey: "commandModeStartHook"), "say hi")
     }
 }

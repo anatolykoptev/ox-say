@@ -1,0 +1,94 @@
+import Foundation
+
+/// How one turn's lines ended.
+public enum RunOutcome: Equatable {
+    /// Every line ran (or an `ask`/`done` ended the run); the events are the say/ask/done lines in order.
+    case finished([CommandRunEvent])
+    /// A line held the run. `notRun` are the lines after it.
+    case failed(line: String, error: String, notRun: [String])
+    /// A line is not a command at all.
+    case invalid(line: String, error: String, notRun: [String])
+    /// The stop layer ended the run.
+    case stopped(StopReason)
+}
+
+/// The seam between the session and whatever runs command lines. Lines arrive as the model writes them. The
+/// session cancels the task on a stop; an implementation must return promptly when it is cancelled.
+public protocol CommandRunner {
+    func run(lines: AsyncStream<String>) async -> RunOutcome
+}
+
+/// What the session needs of the stop layer. `StopController` is the real one.
+public protocol CommandStopControl {
+    func start()
+    func finish()
+}
+
+extension StopController: CommandStopControl {}
+
+/// Runs the streamed lines through a `CommandExecutor`, one line at a time as each arrives. Blank lines and code-fence
+/// lines never reach the parser (a model that wraps its reply in a fence would otherwise hold the run). After a failure,
+/// an `ask` or a `done`, the rest of the stream is read and dropped, and counted as not run.
+public struct ExecutorRunner: CommandRunner {
+    public let executor: CommandExecutor
+
+    public init(executor: CommandExecutor) { self.executor = executor }
+
+    static func isNoise(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || trimmed.hasPrefix("```")
+    }
+
+    public func run(lines: AsyncStream<String>) async -> RunOutcome {
+        var events: [CommandRunEvent] = []
+        var held: (line: String, error: String, invalid: Bool)?
+        var notRun: [String] = []
+        var ended = false
+        for await raw in lines {
+            if Task.isCancelled { break }
+            guard !Self.isNoise(raw) else { continue }
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if held != nil || ended { notRun.append(line); continue }
+            if case .failure(let error) = CommandParser.parse(line) {
+                held = (line, error.message, true)
+                continue
+            }
+            let result = await executor.run(lines: [line])
+            events += result.events
+            if let failure = result.failure {
+                held = (failure.line, failure.error, false)
+            } else if result.events.contains(where: { if case .say = $0 { return false } else { return true } }) {
+                ended = true
+            }
+        }
+        if let held {
+            return held.invalid ? .invalid(line: held.line, error: held.error, notRun: notRun)
+                                : .failed(line: held.line, error: held.error, notRun: notRun)
+        }
+        return .finished(events)
+    }
+}
+
+/// The executor's element lookups over the current observation. The observation changes every turn, so it is read
+/// through a closure. The label is filled from the observation, which is what lets the policy see a risky `Send`.
+public struct ObservationResolver<Element: Equatable>: ElementResolver {
+    private let current: () -> CommandObservation<Element>?
+
+    public init(current: @escaping () -> CommandObservation<Element>?) { self.current = current }
+
+    public func element(forID id: String) -> ElementLookup {
+        guard let observation = current(), observation.element(forID: id) != nil else { return .missing }
+        return .found(ResolvedElement(id: id, label: observation.label(forID: id)))
+    }
+
+    public func element(forLabel label: String) -> ElementLookup {
+        guard let observation = current() else { return .missing }
+        switch observation.element(forLabel: label) {
+        case .missing: return .missing
+        case .ambiguous(let count): return .ambiguous(count)
+        case .found(let element):
+            guard let id = observation.id(of: element) else { return .missing }
+            return .found(ResolvedElement(id: id, label: observation.label(forID: id)))
+        }
+    }
+}

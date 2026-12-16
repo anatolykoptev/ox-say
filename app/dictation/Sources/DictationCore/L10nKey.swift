@@ -1073,4 +1073,9 @@ public enum L10nKey: String, CaseIterable {
     case settingsCommandStartHook = "settings.command.start_hook"
     case settingsCommandEndHook = "settings.command.end_hook"
     case settingsCommandHooksFooter = "settings.command.hooks_footer"
+
+    // Command mode: the session's own words.
+    case commandStuck = "command.stuck"
+    case commandModelLowMemory = "command.model.low_memory"
+    case commandModelNotInstalled = "command.model.not_installed"
 }

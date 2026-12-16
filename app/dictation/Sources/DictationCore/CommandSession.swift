@@ -1,0 +1,345 @@
+import Foundation
+
+/// What the screen looked like when it was read: the text the model sees and a hash of the accessibility tree, which
+/// the session compares to tell whether anything changed.
+public struct CommandObserved: Equatable {
+    public var text: String
+    public var hash: Int
+    public init(text: String, hash: Int) {
+        self.text = text
+        self.hash = hash
+    }
+}
+
+/// Where a command session is, for the UI. `failed` carries a reason code, not a sentence: `model_busy`, `dictation`,
+/// `notes`, `command`, `superseded`, `timeout`, `truncated`, `model_error`, `interrupted`, `unreachable`,
+/// `accessibility_off`.
+public enum SessionState: Equatable {
+    case idle
+    case observing
+    case thinking
+    /// The model's line number (from 0) that has just arrived and is going to the runner.
+    case running(Int)
+    /// The model is held by another client; the turn is retried.
+    case busy
+    /// A `say` line, shown once its turn has run.
+    case said(String)
+    /// The model asked; `answer(_:)` continues the run.
+    case asking(String)
+    /// A confirm is waiting; `answerConfirm(_:)` settles it.
+    case confirming(String)
+    case done(String?)
+    case stopped(StopReason)
+    case failed(String)
+    /// The model cannot be used; the text is the localized reason.
+    case modelUnavailable(String)
+    case disabled
+    case limit
+}
+
+/// One command run: the turn loop (look, ask the model, run its lines, look again), its history and state lines, the
+/// settle wait, the stuck check, the held reasons and the stop. All time goes through `clock` and `sleep`. Requests,
+/// observations, lines, questions and answers are never logged here.
+public actor CommandSession {
+    public static let maxTurns = 25
+    public static let settlePoll: TimeInterval = 0.15
+    public static let settleQuiet: TimeInterval = 0.7
+    public static let settleMax: TimeInterval = 5
+    public static let stuckTurns = 3
+    static let busyRetries = 3, busyWait: TimeInterval = 2
+    static let waitRetries = 10, waitWait: TimeInterval = 1
+
+    /// Every state the session passes through, for the UI. One consumer.
+    public nonisolated let states: AsyncStream<SessionState>
+    private let emit: AsyncStream<SessionState>.Continuation
+
+    private let client: CommandTurning
+    private let runner: CommandRunner
+    private let observe: () async -> CommandObserved
+    private let trusted: () -> Bool
+    private let stopControl: CommandStopControl?
+    private let window: CommandExclusiveWindow?
+    private let clock: () -> TimeInterval
+    private let sleep: (TimeInterval) async -> Void
+
+    private var running = false
+    private var stopReason: StopReason?
+    private var carriedState: [String] = []
+    private var turnTask: Task<Attempt, Never>?
+    private var runnerTask: Task<RunOutcome, Never>?
+    private var answerWaiter: CheckedContinuation<String?, Never>?
+    private var confirmWaiter: CheckedContinuation<Bool, Never>?
+
+    public init(client: CommandTurning, runner: CommandRunner, observe: @escaping () async -> CommandObserved,
+                trusted: @escaping () -> Bool = { true }, stop: CommandStopControl? = nil,
+                window: CommandExclusiveWindow? = nil,
+                clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1e9)) }) {
+        (states, emit) = AsyncStream.makeStream(of: SessionState.self)
+        self.client = client
+        self.runner = runner
+        self.observe = observe
+        self.trusted = trusted
+        self.stopControl = stop
+        self.window = window
+        self.clock = clock
+        self.sleep = sleep
+        emit.yield(.idle)
+    }
+
+    /// The executor's `Settler`: `wait settle` in a line settles through the session.
+    public nonisolated var settler: Settler { SessionSettler(session: self) }
+
+    // MARK: the UI's and the stop layer's entry points
+
+    /// The user answers a question the model asked (`asking`). False when none is waiting.
+    @discardableResult
+    public func answer(_ text: String) -> Bool {
+        guard let waiter = answerWaiter else { return false }
+        answerWaiter = nil
+        waiter.resume(returning: text)
+        return true
+    }
+
+    /// The executor's confirm gate: shows `confirming(question)` and waits for `answerConfirm`. A stop answers no.
+    public func confirm(_ question: String) async -> Bool {
+        guard stopReason == nil else { return false }
+        emit.yield(.confirming(question))
+        return await withCheckedContinuation { confirmWaiter = $0 }
+    }
+
+    public func answerConfirm(_ yes: Bool) {
+        guard let waiter = confirmWaiter else { return }
+        confirmWaiter = nil
+        waiter.resume(returning: yes)
+    }
+
+    /// Ends the run with `reason` (wire it to the stop layer's `onStop`). Ignored when nothing runs.
+    public func stop(_ reason: StopReason) {
+        guard running, stopReason == nil else { return }
+        stopReason = reason
+        turnTask?.cancel()
+        runnerTask?.cancel()
+        answerWaiter?.resume(returning: nil)
+        answerWaiter = nil
+        confirmWaiter?.resume(returning: false)
+        confirmWaiter = nil
+    }
+
+    /// Re-reads the screen every 150 ms until it has not changed for 700 ms, at most 5 s. Returns the last reading.
+    public func settle() async -> CommandObserved {
+        var seen = await observe()
+        let start = clock()
+        var changed = start
+        while stopReason == nil {
+            let now = clock()
+            if now - changed >= Self.settleQuiet - 1e-9 || now - start >= Self.settleMax - 1e-9 { break }
+            await sleep(min(Self.settlePoll, Self.settleMax - (now - start)))
+            let next = await observe()
+            if next.hash != seen.hash { changed = clock() }
+            seen = next
+        }
+        return seen
+    }
+
+    // MARK: the run
+
+    private enum Attempt {
+        case ran(lines: [String], outcome: RunOutcome)
+        case held(String)
+        case error(String)
+        case disabled
+        case unreachable
+        case cancelled
+    }
+
+    private enum TurnEnd {
+        case ran(lines: [String], outcome: RunOutcome)
+        case end(SessionState)
+    }
+
+    /// Runs `request` to its end and returns the final state.
+    public func run(request: String) async -> SessionState {
+        guard !running else { return .failed("busy") }
+        guard trusted() else {
+            emit.yield(.failed("accessibility_off"))
+            return .failed("accessibility_off")
+        }
+        running = true
+        stopReason = nil
+        var requestText = request
+        var stateLines = carriedState
+        carriedState = []
+        var history: [CommandMessage] = []
+        var pending: CommandObserved?
+        var unchanged = 0
+        var final = SessionState.limit
+        stopControl?.start()
+
+        turns: for _ in 0..<Self.maxTurns {
+            if let reason = stopReason { final = .stopped(reason); break }
+            await window?.turn()
+            emit.yield(.observing)
+            let before: CommandObserved
+            if let pending { before = pending } else { before = await observe() }
+            pending = nil
+            if let reason = stopReason { final = .stopped(reason); break }
+
+            let body = CommandTurnRequest(request: requestText, observation: before.text, history: history, state: stateLines)
+            let end = await turn(body)
+            let lines: [String], outcome: RunOutcome
+            switch end {
+            case .end(let state): final = state; break turns
+            case .ran(let l, let o): (lines, outcome) = (l, o)
+            }
+            if let reason = stopReason { final = .stopped(reason); break }
+
+            history.append(CommandMessage(role: "user", content: (stateLines + [requestText]).joined(separator: "\n")))
+            history.append(CommandMessage(role: "assistant", content: lines.joined(separator: "\n")))
+            stateLines = []
+
+            var acted = lines.count
+            switch outcome {
+            case .stopped(let reason):
+                final = .stopped(reason)
+                break turns
+            case .failed(let line, let error, let notRun):
+                stateLines = ["failed: \(line): \(error)", "not run: \(notRun.count) lines"]
+                acted = max(0, lines.count - notRun.count - 1)
+            case .invalid(let line, let error, let notRun):
+                stateLines = ["invalid: \(line): \(error)", "not run: \(notRun.count) lines"]
+                acted = 0
+            case .finished(let events):
+                acted = max(0, lines.count - events.count)
+                var asked: String?
+                for event in events {
+                    switch event {
+                    case .say(let text): emit.yield(.said(text))
+                    case .done(let result):
+                        final = .done(result)
+                        break turns
+                    case .ask(let question):
+                        asked = question
+                    }
+                    if asked != nil { break }
+                }
+                if let asked {
+                    guard let answer = await ask(asked) else { final = .stopped(stopReason ?? .focusLost); break turns }
+                    requestText = answer
+                    unchanged = 0
+                    continue turns
+                }
+            }
+
+            let after = await settle()
+            if let reason = stopReason { final = .stopped(reason); break }
+            pending = after
+            unchanged = (acted >= 1 && after.hash == before.hash) ? unchanged + 1 : 0
+            if unchanged >= Self.stuckTurns {
+                guard let answer = await ask(L10nKey.commandStuck.text) else { final = .stopped(stopReason ?? .focusLost); break }
+                requestText = answer
+                stateLines = []
+                pending = nil
+                unchanged = 0
+            }
+        }
+
+        await window?.turn()
+        if case .stopped(.userTookControl) = final { carriedState = [StopController.modelMessage] }
+        stopControl?.finish()
+        emit.yield(final)
+        running = false
+        return final
+    }
+
+    private func ask(_ question: String) async -> String? {
+        guard stopReason == nil else { return nil }
+        emit.yield(.asking(question))
+        return await withCheckedContinuation { answerWaiter = $0 }
+    }
+
+    /// One turn: the model call, with its held reasons retried or ended as the user-facing states say.
+    private func turn(_ body: CommandTurnRequest) async -> TurnEnd {
+        var busy = 0, waited = 0
+        while true {
+            emit.yield(.thinking)
+            switch await attempt(body) {
+            case .ran(let lines, let outcome): return .ran(lines: lines, outcome: outcome)
+            case .disabled: return .end(.disabled)
+            case .unreachable: return .end(.failed("unreachable"))
+            case .error(let code): return .end(.failed(code))
+            case .cancelled: return .end(.stopped(stopReason ?? .focusLost))
+            case .held(let reason):
+                switch reason {
+                case "model_busy":
+                    busy += 1
+                    if busy > Self.busyRetries { return .end(.failed(reason)) }
+                    emit.yield(.busy)
+                    await sleep(Self.busyWait)
+                case "memory": return .end(.modelUnavailable(L10nKey.commandModelLowMemory.text))
+                case "not_installed": return .end(.modelUnavailable(L10nKey.commandModelNotInstalled.text))
+                case "dictation", "notes", "command":
+                    waited += 1
+                    if waited > Self.waitRetries { return .end(.failed(reason)) }
+                    await sleep(Self.waitWait)
+                default: return .end(.failed(reason))
+                }
+                if let stopReason { return .end(.stopped(stopReason)) }
+            }
+        }
+    }
+
+    /// One call to the model; its lines go to the runner as they arrive.
+    private func attempt(_ body: CommandTurnRequest) async -> Attempt {
+        let task = Task { await self.stream(body) }
+        turnTask = task
+        let result = await task.value
+        turnTask = nil
+        runnerTask = nil
+        return result
+    }
+
+    private func stream(_ body: CommandTurnRequest) async -> Attempt {
+        let (lineStream, lineSink) = AsyncStream.makeStream(of: String.self)
+        var sent: [String] = []
+        var closing: CommandTurnEvent?
+        do {
+            for try await event in client.turn(body) {
+                switch event {
+                case .line(let line):
+                    if runnerTask == nil {
+                        let runner = self.runner
+                        runnerTask = Task { await runner.run(lines: lineStream) }
+                    }
+                    emit.yield(.running(sent.count))
+                    sent.append(line)
+                    lineSink.yield(line)
+                default:
+                    closing = event
+                }
+            }
+        } catch let error as CommandClientError {
+            lineSink.finish()
+            _ = await runnerTask?.value
+            return error == .disabled ? .disabled : .unreachable
+        } catch {
+            lineSink.finish()
+            _ = await runnerTask?.value
+            return Task.isCancelled ? .cancelled : .unreachable
+        }
+        lineSink.finish()
+        let outcome = await runnerTask?.value
+        if Task.isCancelled || stopReason != nil { return .cancelled }
+        switch closing {
+        case .held(let reason) where sent.isEmpty: return .held(reason)
+        case .error(let code): return .error(code)
+        default: return .ran(lines: sent, outcome: outcome ?? .finished([]))
+        }
+    }
+}
+
+/// `Settler` over a session.
+public struct SessionSettler: Settler {
+    let session: CommandSession
+    public func settle() async { _ = await session.settle() }
+}

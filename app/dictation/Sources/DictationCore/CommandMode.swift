@@ -15,7 +15,7 @@ public enum CommandShortcut {
     public static let title = "⌃⇧Space"
 }
 
-/// The command and the shell hooks the Settings section keeps (UserDefaults; the session reads them).
+/// Which of the session's two shell hooks a Settings field edits (`CommandModeSettings` keeps them).
 public enum CommandHook: Equatable {
     /// Runs when a command session starts.
     case start
@@ -24,17 +24,15 @@ public enum CommandHook: Equatable {
 }
 
 public enum CommandSettings {
-    public static let startHookKey = "commandStartHook"
-    public static let endHookKey = "commandEndHook"
     /// The app's last copy of the daemon's `command_mode_enabled`, so the key works at launch before the daemon answers.
     public static let enabledCopyKey = "commandModeEnabledCopy"
 
     public static func hook(_ hook: CommandHook, _ d: UserDefaults) -> String {
-        d.string(forKey: hook == .start ? startHookKey : endHookKey) ?? ""
+        hook == .start ? CommandModeSettings.startHook(d) : CommandModeSettings.endHook(d)
     }
 
     public static func setHook(_ hook: CommandHook, _ text: String, _ d: UserDefaults) {
-        d.set(text, forKey: hook == .start ? startHookKey : endHookKey)
+        if hook == .start { CommandModeSettings.setStartHook(text, d) } else { CommandModeSettings.setEndHook(text, d) }
     }
 
     public static func enabledCopy(_ d: UserDefaults) -> Bool { d.bool(forKey: enabledCopyKey) }
