@@ -10,17 +10,34 @@ public struct CommandMessage: Equatable {
     }
 }
 
+/// A screenshot for one turn: encoded bytes (`image/jpeg` or `image/png`, at most the daemon's 4 MiB). Held in memory
+/// for the request only.
+public struct CommandImage: Equatable {
+    public var mime: String
+    public var data: Data
+    public init(mime: String, data: Data) {
+        self.mime = mime
+        self.data = data
+    }
+}
+
 /// The body of `POST /v1/command/turn`.
 public struct CommandTurnRequest: Equatable {
+    /// Leads the history entry of a turn that carried an image (the daemon puts the same line in that turn's message).
+    public static let screenshotMarker = "[screenshot]"
+
     public var request: String
     public var observation: String
     public var history: [CommandMessage]
     public var state: [String]
-    public init(request: String, observation: String, history: [CommandMessage] = [], state: [String] = []) {
+    public var image: CommandImage?
+    public init(request: String, observation: String, history: [CommandMessage] = [], state: [String] = [],
+                image: CommandImage? = nil) {
         self.request = request
         self.observation = observation
         self.history = history
         self.state = state
+        self.image = image
     }
 
     var body: Data {
@@ -28,7 +45,17 @@ public struct CommandTurnRequest: Equatable {
             "request": request, "observation": observation, "state": state,
             "history": history.map { ["role": $0.role, "content": $0.content] },
         ]
-        return (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
+        var data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
+        // The image's base64 goes straight into the body: no String and no second JSON pass over it.
+        guard let image, data.last == UInt8(ascii: "}") else { return data }
+        let head = Data(#","image":{"mime":"\#(image.mime)","data":""#.utf8)
+        let base64 = image.data.base64EncodedData()
+        data.removeLast()
+        data.reserveCapacity(data.count + head.count + base64.count + 3)
+        data.append(head)
+        data.append(base64)
+        data.append(Data(#""}}"#.utf8))
+        return data
     }
 }
 
