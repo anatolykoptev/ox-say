@@ -72,13 +72,19 @@ final class CommandSessionTests: XCTestCase {
         let probes = Locked(0)
         let hash: (Int) -> Int
         let cut: Bool
-        init(hash: @escaping (Int) -> Int = { $0 }, cut: Bool = false) { self.hash = hash; self.cut = cut }
+        let skeleton: ((Int) -> Int)?
+        /// Runs at the start of each cheap read.
+        var onProbe: (() async -> Void)?
+        init(hash: @escaping (Int) -> Int = { $0 }, cut: Bool = false, skeleton: ((Int) -> Int)? = nil) {
+            self.hash = hash; self.cut = cut; self.skeleton = skeleton
+        }
         func observe() async -> CommandObserved {
             let n = calls.with { $0 += 1; return $0 }
             let tick = n + probes.with { $0 }
-            return CommandObserved(text: "OBS\(n)", hash: hash(tick), cut: cut)
+            return CommandObserved(text: "OBS\(n)", hash: hash(tick), cut: cut, skeleton: skeleton?(tick))
         }
         func probe() async -> Int {
+            await onProbe?()
             let p = probes.with { $0 += 1; return $0 }
             return hash(p + calls.with { $0 })
         }
@@ -87,16 +93,38 @@ final class CommandSessionTests: XCTestCase {
     }
 
     private final class Clock {
-        let state = Locked((now: 0.0, sleeps: [TimeInterval]()))
+        let state = Locked((now: 0.0, sleeps: [TimeInterval](), block: false, sleeping: 0))
+        /// Runs after each sleep (with its 1-based number): where a test makes the person act "during" the wait.
+        var onSleep: ((Int) -> Void)?
         var now: TimeInterval { state.with { $0.now } }
         var sleeps: [TimeInterval] { state.with { $0.sleeps } }
-        func sleep(_ d: TimeInterval) async { state.with { $0.now += d; $0.sleeps.append(d) } }
+        var sleeping: Int { state.with { $0.sleeping } }
+        /// While blocked a sleep never ends by itself (only a cancel ends it) and time does not move.
+        func block() { state.with { $0.block = true } }
+        func sleep(_ d: TimeInterval) async {
+            if state.with({ $0.block }) {
+                state.with { $0.sleeping += 1 }
+                while !Task.isCancelled { try? await Task.sleep(nanoseconds: 2_000_000) }
+                state.with { $0.sleeping -= 1 }
+                return
+            }
+            let n = state.with { $0.now += d; $0.sleeps.append(d); return $0.sleeps.count }
+            // A runaway timer (a limit that never fires) must not spin the test for ever: after 3000 sleeps time stops.
+            if n >= 3000 { block() }
+            onSleep?(n)
+        }
     }
 
     private final class Stop: CommandStopControl {
-        let counts = Locked((start: 0, finish: 0))
+        let counts = Locked((start: 0, finish: 0, resume: 0, adopt: 0))
+        let waits = Locked<[Bool]>([])
+        let input = Locked(-TimeInterval.infinity)
         func start() { counts.with { $0.start += 1 } }
         func finish() { counts.with { $0.finish += 1 } }
+        func resume() { counts.with { $0.resume += 1 } }
+        func adoptFrontmost() { counts.with { $0.adopt += 1 } }
+        func waiting(_ on: Bool) { waits.with { $0.append(on) } }
+        var lastInput: TimeInterval { input.with { $0 } }
     }
 
     private final class States {
@@ -118,15 +146,30 @@ final class CommandSessionTests: XCTestCase {
     }
 
     private func rig(_ scripts: [Script], _ outcomes: [RunOutcome] = [], hang: Bool = false,
-                     hash: @escaping (Int) -> Int = { $0 }, cut: Bool = false, trusted: Bool = true,
-                     window: CommandExclusiveWindow? = nil, onTurn: @escaping () -> Void = {}) -> Rig {
+                     hash: @escaping (Int) -> Int = { $0 }, cut: Bool = false, skeleton: ((Int) -> Int)? = nil, trusted: Bool = true,
+                     window: CommandExclusiveWindow? = nil, frontApp: @escaping () -> String? = { nil },
+                     onTurn: @escaping () -> Void = {}) -> Rig {
         let client = Client(scripts, onTurn: onTurn), runner = Runner(outcomes, hang: hang)
-        let observer = Observer(hash: hash, cut: cut), clock = Clock(), stop = Stop()
+        let observer = Observer(hash: hash, cut: cut, skeleton: skeleton), clock = Clock(), stop = Stop()
         let session = CommandSession(client: client, runner: runner, observe: { await observer.observe() }, probe: { await observer.probe() },
-                                     trusted: { trusted }, stop: stop, window: window,
+                                     trusted: { trusted }, stop: stop, window: window, frontApp: frontApp,
                                      clock: { clock.now }, sleep: { await clock.sleep($0) })
         return Rig(client: client, runner: runner, observer: observer, clock: clock, stop: stop,
                    session: session, states: States(session))
+    }
+
+    /// The end of a run, waited for at most 3 s: a run that never ends fails the test by assertion (and is stopped, which
+    /// also ends its runner and timer) instead of hanging the suite.
+    private func end(_ r: Rig, _ run: Task<SessionState, Never>, file: StaticString = #filePath, line: UInt = #line) async -> SessionState? {
+        let box = Locked<SessionState?>(nil)
+        Task { let v = await run.value; box.with { $0 = v } }
+        for _ in 0..<600 where box.with({ $0 }) == nil { try? await Task.sleep(nanoseconds: 5_000_000) }
+        let done = box.with { $0 }
+        if done == nil {
+            await r.session.stop(.userStopped)
+            XCTFail("the run did not end", file: file, line: line)
+        }
+        return done
     }
 
     private func lines(_ l: String..., then end: CommandTurnEvent? = nil) -> Script {
@@ -139,15 +182,15 @@ final class CommandSessionTests: XCTestCase {
     // MARK: the loop
 
     func testAHappyRunStartsStopLayerAndEndsDone() async {
-        let r = rig([lines("press e1", "done : ok")], [.finished([.done("ok")])])
+        let r = rig([lines("done : ok")], [.finished([.done("ok")])])
         let final = await r.session.run(request: "do it")
         XCTAssertEqual(final, .done("ok"))
         XCTAssertEqual(r.client.all, [CommandTurnRequest(request: "do it", observation: "OBS1", history: [], state: [])])
-        XCTAssertEqual(r.runner.received.with { $0 }, [["press e1", "done : ok"]])
+        XCTAssertEqual(r.runner.received.with { $0 }, [["done : ok"]])
         XCTAssertEqual(r.stop.counts.with { $0.start }, 1)
         XCTAssertEqual(r.stop.counts.with { $0.finish }, 1)
         await r.states.until { $0.last == .done("ok") }
-        XCTAssertEqual(r.states.all, [.idle, .observing, .thinking, .running(0), .running(1), .done("ok")])
+        XCTAssertEqual(r.states.all, [.idle, .observing, .thinking, .running(0), .done("ok")])
     }
 
     func testSayLinesAreShownAndTheRunGoesOn() async {
@@ -291,6 +334,120 @@ final class CommandSessionTests: XCTestCase {
         XCTAssertFalse(r.states.all.contains { if case .asking = $0 { return true } else { return false } })
     }
 
+    // MARK: verification and recovery enforced in code
+
+    /// Mutation: ending the run on the first `.done` whatever ran before it (the old behaviour) -> RED.
+    func testADoneAfterStateChangingLinesIsDroppedAndTheModelIsToldToVerify() async {
+        let r = rig([lines("press e1", "done : ok"), lines("done : ok")],
+                    [.finished([.done("ok")]), .finished([.done("ok")])])
+        let final = await r.session.run(request: "go")
+        XCTAssertEqual(final, .done("ok"))
+        XCTAssertEqual(r.client.all.count, 2, "the first done did not end the run")
+        XCTAssertEqual(r.client.all[1].state, ["done ignored: verify after acting"])
+        XCTAssertEqual(r.client.all[1].observation, "OBS2", "the next turn reads the screen again")
+    }
+
+    func testADoneAfterOnlySayLinesOrAloneEndsTheRun() async {
+        let r = rig([lines("say : checking", "done : ok")], [.finished([.say("checking"), .done("ok")])])
+        let final = await r.session.run(request: "go")
+        XCTAssertEqual(final, .done("ok"))
+        XCTAssertEqual(r.client.all.count, 1)
+    }
+
+    /// A `done` written first, with state-changing lines after it that never ran, still stands alone.
+    func testADoneBeforeTheLinesThatNeverRanEndsTheRun() async {
+        let r = rig([lines("done : ok", "press e1")], [.finished([.done("ok")])])
+        let final = await r.session.run(request: "go")
+        XCTAssertEqual(final, .done("ok"))
+        XCTAssertEqual(r.client.all.count, 1)
+    }
+
+    private func asking(_ r: Rig) -> Bool {
+        r.states.all.contains { if case .asking = $0 { return true } else { return false } }
+    }
+
+    private let failGo = RunOutcome.failed(line: "press \"Go\"", error: "press \"Go\": no such element", notRun: [])
+
+    /// Mutation: dropping the repeat counter -> the second state line and the question vanish -> RED.
+    func testTheSameFailureTwiceEscalatesAndThriceAsksTheUser() async {
+        let r = rig([lines("press \"Go\""), lines("press \"Go\""), lines("press \"Go\""), lines("done")],
+                    [failGo, failGo, failGo, .finished([.done(nil)])])
+        let session = r.session
+        let run = Task { await session.run(request: "go") }
+        let question = L10nKey.commandRepeated.text
+        await r.states.until { $0.contains(.asking(question)) }
+        XCTAssertTrue(r.states.all.contains(.asking(question)))
+        XCTAssertEqual(r.client.all.count, 3, "no fourth turn is burned before the person answers")
+        XCTAssertEqual(r.client.all[1].state.count, 2, "the first failure has only its own lines")
+        XCTAssertEqual(r.client.all[2].state.last, "repeated: this failed twice; use a different approach or ask")
+        await session.answer("press the other one")
+        _ = await run.value
+        XCTAssertEqual(r.client.all[3].request, "press the other one")
+        XCTAssertEqual(r.client.all[3].state, [])
+    }
+
+    /// Mutation: removing `lastFailure = nil` in the `.finished` case -> the second failure is flagged -> RED.
+    func testASuccessBetweenTwoIdenticalFailuresRestartsTheCount() async {
+        let r = rig([lines("a"), lines("b"), lines("c"), lines("done")],
+                    [failGo, .finished([]), failGo, .finished([.done(nil)])])
+        _ = await r.session.run(request: "go")
+        XCTAssertFalse(r.client.all[3].state.contains { $0.hasPrefix("repeated") })
+    }
+
+    func testRepeatsAreMatchedOnNormalizedLinesAndBrokenByADifferentFailure() async {
+        let other = RunOutcome.failed(line: "press e2", error: "press e2: action failed", notRun: [])
+        let spaced = RunOutcome.failed(line: "PRESS  \"Go\"", error: "press \"Go\": no such element", notRun: [])
+        let r = rig([lines("a"), lines("b"), lines("c"), lines("d"), lines("e"), lines("done")],
+                    [failGo, spaced, other, failGo, failGo, .finished([.done(nil)])])
+        _ = await r.session.run(request: "go")
+        XCTAssertEqual(r.client.all[1].state.count, 2)
+        XCTAssertEqual(r.client.all[2].state.last, "repeated: this failed twice; use a different approach or ask",
+                       "case and spacing do not hide a repeat")
+        XCTAssertFalse(r.client.all[3].state.contains { $0.hasPrefix("repeated") }, "a different failure restarts the count")
+        XCTAssertFalse(r.client.all[4].state.contains { $0.hasPrefix("repeated") })
+        XCTAssertTrue(r.client.all[5].state.contains { $0.hasPrefix("repeated") })
+        XCTAssertFalse(asking(r))
+    }
+
+    /// A failed first line used to give acted = 0 and so never counted toward stuck.
+    /// Mutation: restoring `acted = max(0, ...)` for a failed line -> RED.
+    func testFailedFirstLinesOnAnUnchangedScreenCountAsStuckTurns() async {
+        func fail(_ n: Int) -> RunOutcome { .failed(line: "press e\(n)", error: "press e\(n): action failed", notRun: []) }
+        let r = rig([lines("press e1"), lines("press e2"), lines("press e3"), lines("done")],
+                    [fail(1), fail(2), fail(3), .finished([.done(nil)])], hash: { _ in 7 })
+        let session = r.session
+        let run = Task { await session.run(request: "go") }
+        let stuck = L10nKey.commandStuck.text
+        await r.states.until { $0.contains(.asking(stuck)) }
+        XCTAssertTrue(r.states.all.contains(.asking(stuck)))
+        XCTAssertEqual(r.client.all.count, 3)
+        await session.answer("again")
+        _ = await run.value
+    }
+
+    /// Mutation: ignoring `skeleton` (cut disables the check again) -> RED.
+    func testACutWalkFallsBackToTheSkeletonForTheStuckCheck() async {
+        let r = rig([lines("press e1"), lines("press e1"), lines("press e1"), lines("done")],
+                    [.finished([]), .finished([]), .finished([]), .finished([.done(nil)])],
+                    hash: { $0 }, cut: true, skeleton: { _ in 5 })
+        let session = r.session
+        let run = Task { await session.run(request: "go") }
+        let stuck = L10nKey.commandStuck.text
+        await r.states.until { $0.contains(.asking(stuck)) }
+        XCTAssertTrue(r.states.all.contains(.asking(stuck)))
+        await session.answer("x")
+        _ = await run.value
+    }
+
+    func testACutWalkWithAChangingSkeletonIsNotStuck() async {
+        let r = rig([lines("press e1"), lines("press e1"), lines("press e1"), lines("press e1"), lines("done")],
+                    [.finished([]), .finished([]), .finished([]), .finished([]), .finished([.done(nil)])],
+                    hash: { _ in 7 }, cut: true, skeleton: { $0 })
+        let final = await r.session.run(request: "go")
+        XCTAssertEqual(final, .done(nil))
+        XCTAssertFalse(asking(r))
+    }
+
     // MARK: held reasons
 
     func testModelBusyIsRetriedAfterTwoSecondsUpToThreeTimes() async {
@@ -380,26 +537,14 @@ final class CommandSessionTests: XCTestCase {
         XCTAssertEqual(r.client.all[1], CommandTurnRequest(request: "second", observation: "OBS2", history: [], state: []))
     }
 
-    func testTakingControlCarriesTheModelMessageIntoTheNextSessionOnly() async {
-        let r = rig([lines("press e1"), lines("done"), lines("done")],
-                    [.stopped(.userTookControl), .finished([.done(nil)]), .finished([.done(nil)])])
-        let first = await r.session.run(request: "first")
-        XCTAssertEqual(first, .stopped(.userTookControl))
-        _ = await r.session.run(request: "second")
-        XCTAssertEqual(r.client.all[1].state, [StopController.modelMessage])
-        XCTAssertEqual(r.client.all[1].history, [])
-        _ = await r.session.run(request: "third")
-        XCTAssertEqual(r.client.all[2].state, [])
-    }
-
     func testAStopWhileAskingEndsTheSession() async {
         let r = rig([lines("ask : q")], [.finished([.ask("q")])])
         let session = r.session
         let run = Task { await session.run(request: "x") }
         await r.states.until { $0.contains(.asking("q")) }
-        await session.stop(.userTookControl)
+        await session.stop(.userStopped)
         let final = await run.value
-        XCTAssertEqual(final, .stopped(.userTookControl))
+        XCTAssertEqual(final, .stopped(.userStopped))
     }
 
     func testAConfirmWaitsForTheUsersAnswerAndAStopAnswersNo() async {
@@ -418,6 +563,222 @@ final class CommandSessionTests: XCTestCase {
         let refused = await no.value
         XCTAssertFalse(refused)
         _ = await run.value
+    }
+
+    // MARK: pause
+
+    /// The person acts mid-turn: the queue is dropped, the run waits for a quiet moment, then looks afresh and the model
+    /// is told. Mutation: session.pause(), drop the `turnTask?.cancel()`/`runnerTask?.cancel()` -> the first run never
+    /// ends -> RED; drop the state line -> RED.
+    func testAPauseDropsTheQueueWaitsForQuietThenObservesAndTellsTheModel() async {
+        let r = rig([.hang(["press e1"]), lines("done")], [.finished([.done(nil)])], hang: true, frontApp: { "Notes" })
+        r.stop.input.with { $0 = 0 }
+        let session = r.session
+        let run = Task { await session.run(request: "x") }
+        await r.states.until { $0.contains(.running(0)) }
+        await session.pause()
+        let final = await end(r, run)
+        XCTAssertEqual(final, .done(nil))
+        XCTAssertTrue(r.states.all.contains(.paused))
+        XCTAssertFalse(r.states.all.contains { if case .asking = $0 { return true } else { return false } }, "same app: no question")
+        XCTAssertEqual(r.clock.sleeps.first, CommandSession.pauseQuiet, "one quiet period of 1.5 s")
+        XCTAssertEqual(r.stop.counts.with { $0.resume }, 1, "the stop layer lets the run go only after the quiet")
+        XCTAssertEqual(r.observer.count, 2, "a fresh look after the pause")
+        XCTAssertEqual(r.client.all[1], CommandTurnRequest(request: "x", observation: "OBS2",
+                                                           history: [user("x"), assistant("press e1")],
+                                                           state: [CommandSession.pausedStateLine, CommandSession.droppedStateLine]))
+    }
+
+    /// Mutation: watchQuiet, compare against `pausedAt` instead of the last input -> the timer is not restarted -> RED.
+    func testInputDuringTheQuietRestartsIt() async {
+        let r = rig([.hang(["press e1"]), lines("done")], [.finished([.done(nil)])], hang: true)
+        r.stop.input.with { $0 = 0 }
+        let stop = r.stop, clock = r.clock
+        clock.onSleep = { n in if n == 1 { stop.input.with { $0 = 1.0 } } }
+        let session = r.session
+        let run = Task { await session.run(request: "x") }
+        await r.states.until { $0.contains(.running(0)) }
+        await session.pause()
+        _ = await end(r, run)
+        XCTAssertEqual(Array(clock.sleeps.prefix(2)), [1.5, 1.0], "input at 1.0 s: the rest of the quiet is 1.0 s, not a resume at 1.5")
+        XCTAssertEqual(stop.counts.with { $0.resume }, 1)
+    }
+
+    /// Mutation: the 120 s limit, delete the `pauseLimit` branch -> the run waits for ever -> RED.
+    func testAPauseOfTwoMinutesStopsWithPauseTimeout() async {
+        let r = rig([.hang(["press e1"])], hang: true)
+        let stop = r.stop, clock = r.clock
+        clock.onSleep = { _ in stop.input.with { $0 = clock.now } }
+        stop.input.with { $0 = 0 }
+        let session = r.session
+        let run = Task { await session.run(request: "x") }
+        await r.states.until { $0.contains(.running(0)) }
+        await session.pause()
+        let final = await end(r, run)
+        XCTAssertEqual(final, .stopped(.pauseTimeout))
+        XCTAssertEqual(clock.now, CommandSession.pauseLimit, accuracy: 1e-6, "the last sleep is cut to the limit")
+        XCTAssertEqual(r.stop.counts.with { $0.resume }, 0)
+        XCTAssertEqual(r.stop.counts.with { $0.finish }, 1)
+    }
+
+    /// Esc and the Stop button reach the session as `stop(.userStopped)`: it ends the pause, and no timer is left.
+    /// Mutation: stop(), drop the `endPause` -> the run hangs in the pause -> RED.
+    func testAStopDuringAPauseEndsItAndLeavesNoTimer() async {
+        let r = rig([.hang(["press e1"])], hang: true)
+        r.clock.block()
+        let session = r.session
+        let run = Task { await session.run(request: "x") }
+        await r.states.until { $0.contains(.running(0)) }
+        await session.pause()
+        await r.states.until { $0.contains(.paused) }
+        for _ in 0..<600 where r.clock.sleeping == 0 { try? await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(r.clock.sleeping, 1, "one timer while paused")
+        await session.stop(.userStopped)
+        let final = await end(r, run)
+        XCTAssertEqual(final, .stopped(.userStopped))
+        for _ in 0..<600 where r.clock.sleeping != 0 { try? await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(r.clock.sleeping, 0, "the quiet timer is cancelled on the stop path")
+    }
+
+    func testContinueNowResumesWithoutWaiting() async {
+        let r = rig([.hang(["press e1"]), lines("done")], [.finished([.done(nil)])], hang: true)
+        r.clock.block()
+        let session = r.session
+        let run = Task { await session.run(request: "x") }
+        await r.states.until { $0.contains(.running(0)) }
+        await session.pause()
+        await r.states.until { $0.contains(.paused) }
+        await session.resume()
+        let final = await end(r, run)
+        XCTAssertEqual(final, .done(nil))
+        XCTAssertEqual(r.client.all[1].state, [CommandSession.pausedStateLine, CommandSession.droppedStateLine])
+        XCTAssertEqual(r.stop.counts.with { $0.resume }, 1)
+        for _ in 0..<600 where r.clock.sleeping != 0 { try? await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(r.clock.sleeping, 0)
+    }
+
+    /// A pause that ends in another app is not continued silently: Yes/No buttons decide. Mutation: resume path, skip the
+    /// comparison -> RED; treat No as yes -> RED.
+    func testAnotherFrontAppAfterThePauseAsksAndOnlyTheYesButtonContinues() async {
+        for (yes, expected) in [(true, SessionState.done(nil)), (false, .stopped(.userStopped))] {
+            let apps = Locked(["Notes", "Mail"])
+            let r = rig([.hang(["press e1"]), lines("done")], [.finished([.done(nil)])], hang: true,
+                        frontApp: { apps.with { $0.count > 1 ? $0.removeFirst() : $0[0] } })
+            r.stop.input.with { $0 = 0 }
+            let session = r.session
+            let run = Task { await session.run(request: "x") }
+            await r.states.until { $0.contains(.running(0)) }
+            await session.pause()
+            let question = SessionState.confirming(L10nKey.commandPauseAskApp.text("Mail"))
+            await r.states.until { $0.contains(question) }
+            XCTAssertTrue(r.states.all.contains(question), "yes: \(yes)")
+            XCTAssertEqual(r.client.all.count, 1, "nothing goes on before the answer")
+            await session.answerConfirm(yes)
+            let final = await end(r, run)
+            XCTAssertEqual(final, expected, "yes: \(yes)")
+            XCTAssertEqual(r.client.all.count, yes ? 2 : 1)
+            XCTAssertEqual(r.stop.counts.with { $0.adopt }, yes ? 1 : 0, "yes: the keys go to the app the person chose (focus.remember)")
+        }
+    }
+
+    /// A Stop while the question waits ends the run (the confirm answers no). The question is not an `ask`: free text
+    /// is not an answer.
+    func testAStopWhileTheAppQuestionWaitsEndsTheRun() async {
+        let apps = Locked(["Notes", "Mail"])
+        let r = rig([.hang(["press e1"])], hang: true, frontApp: { apps.with { $0.count > 1 ? $0.removeFirst() : $0[0] } })
+        r.stop.input.with { $0 = 0 }
+        let session = r.session
+        let run = Task { await session.run(request: "x") }
+        await r.states.until { $0.contains(.running(0)) }
+        await session.pause()
+        let question = SessionState.confirming(L10nKey.commandPauseAskApp.text("Mail"))
+        await r.states.until { $0.contains(question) }
+        let accepted = await session.answer("да, продолжай")
+        XCTAssertFalse(accepted, "free text is not an answer to a Yes/No question")
+        await session.stop(.userStopped)
+        let final = await end(r, run)
+        XCTAssertEqual(final, .stopped(.userStopped))
+    }
+
+    /// Reaching for the Yes button while a question waits is not a pause. Mutation: ask(), drop `waiting(true)` -> RED.
+    func testTheStopLayerIsToldWhileAnAnswerIsAwaited() async {
+        let r = rig([lines("ask : q"), lines("done")], [.finished([.ask("q")]), .finished([.done(nil)])])
+        let session = r.session
+        let run = Task { await session.run(request: "x") }
+        await r.states.until { $0.contains(.asking("q")) }
+        XCTAssertEqual(r.stop.waits.with { $0 }, [true])
+        await session.pause()
+        XCTAssertFalse(r.states.all.contains(.paused), "a question is not interrupted")
+        XCTAssertEqual(r.stop.counts.with { $0.resume }, 1, "a rejected pause lets the stop layer go: its halted flag must not stick")
+        await session.answer("ok")
+        _ = await end(r, run)
+        XCTAssertEqual(r.stop.waits.with { $0 }, [true, false])
+    }
+
+    /// A pause that lands during the settle wait throws that read away. Mutation: settle(), drop the `paused` guard so
+    /// it observes anyway -> three reads -> RED.
+    func testAPauseDuringTheSettleWaitObservesOnlyAfterTheQuiet() async {
+        let r = rig([lines("press e1"), lines("done")], [.finished([]), .finished([.done(nil)])])
+        r.stop.input.with { $0 = 0 }
+        let session = r.session
+        let fired = Locked(false)
+        r.observer.onProbe = { if !fired.with({ let was = $0; $0 = true; return was }) { await session.pause() } }
+        let final = await session.run(request: "x")
+        XCTAssertEqual(final, .done(nil))
+        XCTAssertEqual(r.observer.count, 2, "the first look and the fresh one after the pause; the settle read is not taken")
+        XCTAssertFalse(r.clock.sleeps.contains(0.15), "the calm wait does not poll on once paused")
+        XCTAssertEqual(r.client.all[1], CommandTurnRequest(request: "x", observation: "OBS2",
+                                                           history: [user("x"), assistant("press e1")],
+                                                           state: [CommandSession.pausedStateLine]))
+    }
+
+    /// The exclusive window's start hook can take seconds; a pause that lands in it ends the wait for the hook: after the
+    /// quiet the pause is resolved while the hook is still running (the model call itself waits for the hook again). Mutation: pause(), drop `finishPrep()`
+    /// -> the run keeps waiting for the hook -> RED.
+    func testAPauseDuringTheStartHookEndsTheWaitForIt() async {
+        final class Gate: HookRunner {
+            let open: Locked<Bool>, started = Locked(false)
+            init(_ open: Locked<Bool>) { self.open = open }
+            func run(_ command: String, timeout: TimeInterval) async -> HookResult {
+                started.with { $0 = true }
+                while !open.with({ $0 }) { try? await Task.sleep(nanoseconds: 2_000_000) }
+                return .exited(0)
+            }
+        }
+        let open = Locked(false), gate = Gate(open)
+        let window = CommandExclusiveWindow(hooks: { ("start", "") }, runner: gate, sleep: { _ in }, log: { _ in })
+        let r = rig([lines("done")], [.finished([.done(nil)])], window: window)
+        r.stop.input.with { $0 = 0 }
+        let session = r.session
+        let run = Task { await session.run(request: "x") }
+        for _ in 0..<600 where !gate.started.with({ $0 }) { try? await Task.sleep(nanoseconds: 5_000_000) }
+        await session.pause()
+        for _ in 0..<600 where r.stop.counts.with({ $0.resume }) == 0 { try? await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(r.stop.counts.with { $0.resume }, 1, "the pause was resolved while the hook is still closed")
+        XCTAssertFalse(open.with { $0 })
+        open.with { $0 = true }
+        let final = await end(r, run)
+        XCTAssertEqual(final, .done(nil))
+    }
+
+    /// A paused run is still ours: the exclusive-model window is pushed back when the pause begins.
+    /// Mutation: pause(), drop `window?.turn()` -> RED.
+    func testAPausePushesTheExclusiveWindowBack() async {
+        let slept = Locked(0)
+        let window = CommandExclusiveWindow(hooks: { ("", "") }, runner: ShellHookRunner(),
+                                            sleep: { _ in slept.with { $0 += 1 } }, log: { _ in })
+        let r = rig([.hang(["press e1"])], hang: true, window: window)
+        r.clock.block()
+        let session = r.session
+        let run = Task { await session.run(request: "x") }
+        await r.states.until { $0.contains(.running(0)) }
+        for _ in 0..<600 where slept.with({ $0 }) < 1 { try? await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(slept.with { $0 }, 1, "the turn's own push")
+        await session.pause()
+        for _ in 0..<600 where slept.with({ $0 }) < 2 { try? await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(slept.with { $0 }, 2, "the pause pushes it back once more")
+        await session.stop(.userStopped)
+        _ = await end(r, run)
     }
 
     // MARK: correction

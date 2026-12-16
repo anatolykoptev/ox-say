@@ -48,7 +48,7 @@ public enum PreviewData {
                 apps: CallPolicy.defaultApps(),
                 folderPath: "~/Documents/ox-say Meetings", retention: .month,
                 yourName: "", yourNameFallback: ru ? "Алексей Морозов" : "Alex Morgan", notesWriter: .ready),
-            permissions: PermissionModel.items(microphone: .authorized, accessibility: true, notifications: .denied),
+            permissions: PermissionModel.items(microphone: .authorized, accessibility: true, screenRecording: false, notifications: .denied),
             dictation: DictationValues(
                 keyTitle: "⌃Space", mode: .hold, sound: .lowerAllSound, pillShown: true,
                 recent: ru

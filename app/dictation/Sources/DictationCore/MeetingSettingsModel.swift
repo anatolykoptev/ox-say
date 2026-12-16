@@ -5,6 +5,7 @@ public enum PermissionPane: String, CaseIterable, Equatable {
     case microphone
     case accessibility
     case systemAudio
+    case screenRecording
     case notifications
 
     public var settingsURL: String {
@@ -13,6 +14,7 @@ public enum PermissionPane: String, CaseIterable, Equatable {
         case .microphone: return base + "Privacy_Microphone"
         case .accessibility: return base + "Privacy_Accessibility"
         case .systemAudio: return SystemAudioGuard.settingsURL
+        case .screenRecording: return base + "Privacy_ScreenCapture"
         case .notifications: return "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
         }
     }
@@ -53,7 +55,7 @@ public struct PermissionItem: Equatable, Identifiable {
 
 /// The Permissions rows from what the app read of macOS.
 public enum PermissionModel {
-    public static func items(microphone: PermissionAuth, accessibility: Bool, notifications: PermissionAuth?) -> [PermissionItem] {
+    public static func items(microphone: PermissionAuth, accessibility: Bool, screenRecording: Bool, notifications: PermissionAuth?) -> [PermissionItem] {
         // nil: the notification answer has not landed yet. No row, rather than a false "needs attention".
         func state(_ auth: PermissionAuth) -> PermissionState { auth == .authorized ? .allowed : .needsAttention }
         var rows = [
@@ -64,6 +66,9 @@ public enum PermissionModel {
                            pane: .systemAudio, state: .unknown),
             PermissionItem(id: "ax", titleKey: .permAccessibility, whyKey: .permAccessibilityWhy, symbol: "accessibility",
                            pane: .accessibility, state: accessibility ? .allowed : .needsAttention),
+            // Only command mode's "look" (a screenshot of the window) needs this one.
+            PermissionItem(id: "screen", titleKey: .permScreenRecording, whyKey: .permScreenRecordingWhy, symbol: "rectangle.dashed.badge.record",
+                           pane: .screenRecording, state: screenRecording ? .allowed : .needsAttention),
         ]
         if let notifications {
             rows.append(PermissionItem(id: "notifications", titleKey: .permNotifications, whyKey: .permNotificationsWhy,

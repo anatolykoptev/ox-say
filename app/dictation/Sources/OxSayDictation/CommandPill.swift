@@ -14,7 +14,7 @@ private struct CommandPillView: View {
                 case .entry:
                     field(content.title) { model.submit($0) }
                 case .status:
-                    row(content.title, stop: content.showsStop, confirm: false)
+                    row(content.title, stop: content.showsStop, confirm: false, resume: content.showsResume)
                 case .confirm:
                     row(content.title, stop: true, confirm: true)
                 case .ask:
@@ -27,10 +27,16 @@ private struct CommandPillView: View {
             }
             .padding(.horizontal, 16).padding(.vertical, 10)
             .frame(width: 420, alignment: .leading)
+            // The entry text must not leak into the reply field (or back).
+            .onChange(of: content.kind) { typed = "" }
+            // A field takes focus once its panel is key; before that the request is lost.
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+                if note.object is CommandPillPanel, content.takesTyping { focused = true }
+            }
         }
     }
 
-    private func row(_ title: String, stop: Bool, confirm: Bool) -> some View {
+    private func row(_ title: String, stop: Bool, confirm: Bool, resume: Bool = false) -> some View {
         HStack(spacing: 8) {
             Text(title).font(.system(size: 13, weight: .medium)).lineLimit(3)
             Spacer(minLength: 8)
@@ -38,6 +44,7 @@ private struct CommandPillView: View {
                 Button(L10nKey.commandYes.text) { model.answer(.confirm(true)) }
                 Button(L10nKey.commandNo.text) { model.answer(.confirm(false)) }
             }
+            if resume { Button(L10nKey.commandResume.text) { model.resume() } }
             if stop { Button(L10nKey.commandStop.text) { model.stop() } }
         }
     }
@@ -49,14 +56,7 @@ private struct CommandPillView: View {
             .focused($focused)
             .onSubmit { let text = typed; typed = ""; send(text) }
             .onExitCommand { typed = ""; model.closeEntry() }
-            .onAppear { focused = true }
     }
-}
-
-/// A panel that can take typing without making OxSay the frontmost app: the run observes whatever app is in front.
-private final class CommandPillPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
 }
 
 /// The command pill: one small panel above the dictation pill, carrying the typed-entry field, the run's state, the
@@ -73,14 +73,7 @@ final class CommandPillPresenter {
 
     init(controller: CommandModeController) {
         host = NSHostingView(rootView: CommandPillView(model: controller))
-        panel = CommandPillPanel(contentRect: NSRect(x: 0, y: 0, width: 420, height: 48),
-                                 styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-        PlateWindowSpec.apply(to: panel, extra: .ignoresCycle)
-        panel.isReleasedWhenClosed = false
-        panel.backgroundColor = .clear
-        panel.isOpaque = false
-        panel.hasShadow = true
-        panel.appearance = NSAppearance(named: .vibrantDark)
+        panel = CommandPillPanel(size: NSSize(width: 420, height: 48))
         let material = NSVisualEffectView()
         material.material = .hudWindow
         material.blendingMode = .behindWindow
@@ -103,7 +96,11 @@ final class CommandPillPresenter {
     private func show(_ controller: CommandModeController?) {
         finishTimer?.invalidate()
         finishTimer = nil
-        guard let content = controller?.content else {
+        let content = controller?.content
+        // A pill that is no longer a field gives the key back first, so the app behind is key again before the run posts.
+        let gaveUpKey = CommandPillContent.keyAction(for: content, panelIsKey: panel.isKeyWindow) == .giveUpKey
+        if gaveUpKey { panel.resignKey() }
+        guard let content else {
             panel.orderOut(nil)
             return
         }
@@ -119,9 +116,11 @@ final class CommandPillPresenter {
             let fit = self.host.fittingSize
             let screen = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? .zero
             self.panel.setFrame(NSRect(x: screen.midX - 210, y: screen.minY + 72, width: 420, height: max(fit.height, 40)), display: true)
-            if content.kind == .entry || content.kind == .ask {
+            if content.takesTyping {
                 self.panel.makeKeyAndOrderFront(nil)
             } else {
+                // A panel that was key is ordered out and back: the app behind must be key again, not the pill.
+                if gaveUpKey { self.panel.orderOut(nil) }
                 self.panel.orderFrontRegardless()
             }
         }

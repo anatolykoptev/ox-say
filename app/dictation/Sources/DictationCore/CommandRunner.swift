@@ -22,6 +22,21 @@ public protocol CommandRunner {
 public protocol CommandStopControl {
     func start()
     func finish()
+    /// The quiet is over: the run may post again.
+    func resume()
+    /// A question waits for the person's answer (true) or no longer does (false): input then is not a pause.
+    func waiting(_ on: Bool)
+    /// The person said to go on in the app that is in front now: keys go there, not to the app the run began in.
+    func adoptFrontmost()
+    /// When the person last acted, on the session's clock; `-infinity` when never.
+    var lastInput: TimeInterval { get }
+}
+
+extension CommandStopControl {
+    public func resume() {}
+    public func waiting(_ on: Bool) {}
+    public func adoptFrontmost() {}
+    public var lastInput: TimeInterval { -.infinity }
 }
 
 extension StopController: CommandStopControl {}
@@ -78,7 +93,11 @@ public struct ObservationResolver<Element: Equatable>: ElementResolver {
 
     public func element(forID id: String) -> ElementLookup {
         guard let observation = current(), observation.element(forID: id) != nil else { return .missing }
-        return .found(ResolvedElement(id: id, label: observation.label(forID: id)))
+        return .found(ResolvedElement(id: id, label: observation.label(forID: id), role: observation.role(forID: id)))
+    }
+
+    public func nearLabels(to label: String, limit: Int) -> [String] {
+        current()?.nearLabels(to: label, limit: limit) ?? []
     }
 
     public func element(forLabel label: String) -> ElementLookup {
@@ -87,7 +106,7 @@ public struct ObservationResolver<Element: Equatable>: ElementResolver {
         case .missing: return .missing
         case .ambiguous(let count): return .ambiguous(count)
         case .found(let id):
-            return .found(ResolvedElement(id: id, label: observation.label(forID: id)))
+            return .found(ResolvedElement(id: id, label: observation.label(forID: id), role: observation.role(forID: id)))
         }
     }
 }

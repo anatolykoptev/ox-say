@@ -49,7 +49,7 @@ final class CommandVoiceTests: XCTestCase {
         await startRun()
         controller.voiceFinal("Стоп.")
         await settle()
-        XCTAssertEqual(calls("stop:"), ["stop:userTookControl"])
+        XCTAssertEqual(calls("stop:"), ["stop:userStopped"])
         XCTAssertTrue(calls("correct:").isEmpty, "a stop word is not a correction")
     }
 

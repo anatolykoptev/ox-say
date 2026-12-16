@@ -325,6 +325,8 @@
 "permission.mic.why" = "Ваш голос: для диктовки и звонков";
 "permission.accessibility" = "Универсальный доступ";
 "permission.accessibility.why" = "Вставка надиктованного текста в другие приложения";
+"permission.screen_recording" = "Запись экрана";
+"permission.screen_recording.why" = "Чтобы команда «посмотри» видела ваше окно";
 "permission.system_audio" = "Запись системного звука";
 "permission.system_audio.why" = "Чтобы слышать собеседников в звонке";
 "permission.state.allowed" = "Разрешено";
@@ -1040,7 +1042,10 @@
 "command.state.waiting" = "Жду…";
 "command.state.done" = "Готово";
 "command.state.stopped" = "Остановлено";
-"command.state.stopped_took_control" = "Остановлено: вы взяли управление";
+"command.state.stopped_pause_timeout" = "Остановлено: пауза затянулась";
+"command.state.paused" = "Пауза — продолжу, когда отпустите";
+"command.resume" = "Продолжить сейчас";
+"command.pause.ask_app" = "Продолжить в «%@»?";
 "command.state.stopped_focus" = "Остановлено: окно потеряло фокус";
 "command.state.stopped_off" = "Командный режим выключен";
 "command.state.held_busy" = "Модель занята, попробуйте через минуту";
@@ -1058,5 +1063,8 @@
 "settings.command.hooks_footer" = "Команда завершения запускается через 10 минут после последнего хода. Пустое поле — ничего не запускать.";
 
 "command.stuck" = "Похоже, ничего не меняется. Что сделать?";
+"command.repeated" = "Один и тот же шаг не удаётся. Что сделать?";
 "command.model.low_memory" = "модель не загружена: мало памяти";
 "command.model.not_installed" = "модель не установлена";
+"command.state.needs_accessibility" = "Разрешите OxSay в Системных настройках: Конфиденциальность и безопасность, Универсальный доступ, чтобы он видел экран и управлял им";
+"command.state.unreachable" = "Служба OxSay не отвечает";

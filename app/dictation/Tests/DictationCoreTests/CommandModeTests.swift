@@ -24,11 +24,17 @@ final class FakeBackend: CommandSessionBackend {
     }
     func answer(_ text: String) async -> Bool { note("answer:\(text)"); return true }
     func answerConfirm(_ yes: Bool) async { note("confirm:\(yes)") }
+    func resume() async { note("resume") }
     func correct(_ text: String, replacing: Bool) async -> Bool { note("correct:\(replacing ? "replace" : "add"):\(text)"); return true }
     func stop(_ reason: StopReason) async {
         note("stop:\(reason.rawValue)")
         emit.yield(.stopped(reason))
         finish()
+    }
+    var correctWorks = true
+    func correct(_ text: String) async -> Bool {
+        note("correct:\(text)")
+        return correctWorks
     }
     func finish() { lock.lock(); let c = release; release = nil; lock.unlock(); c?.resume() }
 }
@@ -98,7 +104,7 @@ final class CommandModeControllerTests: XCTestCase {
         await rig.until("run") { rig.backend.calls == ["run:open Calculator"] }
         await rig.send(.running(0))
         rig.close()
-        await rig.until("stop") { rig.backend.calls.contains("stop:userTookControl") }
+        await rig.until("stop") { rig.backend.calls.contains("stop:userStopped") }
     }
 
     // MARK: the entry field
@@ -137,8 +143,9 @@ final class CommandModeControllerTests: XCTestCase {
         XCTAssertEqual(rig.controller?.entryOpen, true, "the field stays for a real task")
     }
 
-    /// The press during a run opens the field for a correction; it does not stop the run.
-    func testThePressDuringARunOpensTheFieldForACorrection() async {
+    /// The press during a run opens the field; the typed line goes to the session as a correction, and no second run
+    /// starts. Mutation: driver.submit, stop and start a new run instead of `correct` -> RED.
+    func testThePressDuringARunOpensTheFieldForACorrectionTheSessionTakes() async {
         let rig = Rig()
         rig.open()
         rig.press?()
@@ -150,8 +157,23 @@ final class CommandModeControllerTests: XCTestCase {
         XCTAssertEqual(rig.controller?.content?.title, "command.entry.correction")
         XCTAssertEqual(rig.backend.calls, ["run:open Calculator"], "the press alone stops nothing")
         rig.controller?.submit("and add 2 and 3")
-        await rig.until("restart") { rig.backend.calls.count == 3 }
-        XCTAssertEqual(rig.backend.calls, ["run:open Calculator", "stop:userTookControl", "run:open Calculator\nand add 2 and 3"])
+        await rig.until("correction") { rig.backend.calls.count == 2 }
+        XCTAssertEqual(rig.backend.calls, ["run:open Calculator", "correct:and add 2 and 3"])
+        rig.backend.finish()
+    }
+
+    /// The run ended between the press and Enter: the line is a task. Mutation: driver.submit, drop the `!correct` fallback -> RED.
+    func testACorrectionTheSessionRefusesStartsARun() async {
+        let rig = Rig()
+        rig.open()
+        rig.press?()
+        rig.controller?.submit("first")
+        await rig.until("run") { rig.backend.calls == ["run:first"] }
+        rig.backend.correctWorks = false
+        rig.press?()
+        rig.controller?.submit("second")
+        await rig.until("fallback") { rig.backend.calls.count == 3 }
+        XCTAssertEqual(rig.backend.calls, ["run:first", "correct:second", "run:second"])
         rig.backend.finish()
     }
 
@@ -193,9 +215,9 @@ final class CommandModeControllerTests: XCTestCase {
         await rig.send(.thinking)
         XCTAssertEqual(rig.controller?.content?.showsStop, true)
         rig.controller?.stop()
-        await rig.until("stopped") { rig.controller?.content?.title == "command.state.stopped_took_control" }
+        await rig.until("stopped") { rig.controller?.content?.title == "command.state.stopped" }
         try? await Task.sleep(nanoseconds: 100_000_000)
-        XCTAssertEqual(rig.backend.calls, ["run:task", "stop:userTookControl"], "no new run follows a stop")
+        XCTAssertEqual(rig.backend.calls, ["run:task", "stop:userStopped"], "the button's own reason; no new run follows")
     }
 
     // MARK: what the pill shows
@@ -236,8 +258,10 @@ final class CommandModeControllerTests: XCTestCase {
         XCTAssertEqual(title(.running(2)), "command.state.acting")
         XCTAssertEqual(title(.busy), "command.state.waiting")
         XCTAssertEqual(title(.done("x")), "command.state.done")
-        XCTAssertEqual(title(.stopped(.userTookControl)), "command.state.stopped_took_control")
         XCTAssertEqual(title(.stopped(.focusLost)), "command.state.stopped_focus")
+        XCTAssertEqual(title(.paused), "command.state.paused")
+        XCTAssertEqual(title(.stopped(.pauseTimeout)), "command.state.stopped_pause_timeout")
+        XCTAssertEqual(title(.stopped(.userStopped)), "command.state.stopped", "plain Stopped for the person's own stop")
         XCTAssertEqual(title(.disabled), "command.state.stopped_off")
         XCTAssertEqual(title(.limit), "command.state.stopped")
     }
@@ -246,6 +270,8 @@ final class CommandModeControllerTests: XCTestCase {
         XCTAssertEqual(title(.failed("model_busy")), "command.state.held_busy")
         XCTAssertEqual(title(.failed("notes")), "command.state.held_busy")
         XCTAssertEqual(title(.failed("dictation")), "command.state.held_dictation")
+        XCTAssertEqual(title(.failed("accessibility_off")), "command.state.needs_accessibility")
+        XCTAssertEqual(title(.failed("unreachable")), "command.state.unreachable")
         XCTAssertEqual(title(.failed("truncated")), "command.state.stopped")
         XCTAssertEqual(title(.modelUnavailable(words(.commandModelLowMemory))), "command.state.held_memory")
         XCTAssertEqual(title(.modelUnavailable(words(.commandModelNotInstalled))), "command.state.held_not_installed")
@@ -258,6 +284,63 @@ final class CommandModeControllerTests: XCTestCase {
         }
         XCTAssertEqual([stop(.thinking), stop(.running(0)), stop(.busy)], [true, true, true])
         XCTAssertEqual([stop(.done(nil)), stop(.stopped(.focusLost)), stop(.failed("memory"))], [false, false, false])
+    }
+
+    /// A paused run offers "Continue now" next to Stop, and only a paused one does.
+    /// Mutation: CommandPillContent.of, `showsResume` always false -> RED.
+    func testAPausedPillOffersContinueNowAndStop() {
+        func content(_ state: SessionState) -> CommandPillContent? {
+            CommandPillContent.of(state: state, say: nil, entryOpen: false, dismissed: false, text: words)
+        }
+        XCTAssertEqual(content(.paused)?.showsResume, true)
+        XCTAssertEqual(content(.paused)?.showsStop, true)
+        XCTAssertEqual([content(.thinking)?.showsResume, content(.running(0))?.showsResume, content(.busy)?.showsResume,
+                        content(.stopped(.userStopped))?.showsResume], [false, false, false, false])
+        let entry = CommandPillContent.of(state: .paused, say: nil, entryOpen: true, dismissed: false, text: words)
+        XCTAssertEqual(entry?.title, "command.entry.correction", "typing during a pause is a correction")
+    }
+
+    func testTheContinueButtonReachesTheSession() async {
+        let rig = Rig()
+        rig.open()
+        await rig.send(.paused)
+        rig.controller?.resume()
+        for _ in 0..<400 where !rig.backend.calls.contains("resume") { try? await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertTrue(rig.backend.calls.contains("resume"))
+    }
+
+    /// The paused line, the buttons and the question carry the owner's words, in both languages.
+    func testThePauseWordsAreInBothLanguages() throws {
+        let res = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Resources")
+        let expected: [String: [String: String]] = [
+            "ru": ["command.state.paused": "Пауза — продолжу, когда отпустите", "command.resume": "Продолжить сейчас",
+                   "command.pause.ask_app": "Продолжить в «%@»?"],
+            "en": ["command.state.paused": "Paused — I'll continue when you let go", "command.resume": "Continue now",
+                   "command.pause.ask_app": "Continue in “%@”?"],
+        ]
+        for (lang, pairs) in expected {
+            let text = try String(contentsOf: res.appendingPathComponent("\(lang).lproj/Localizable.strings"), encoding: .utf8)
+            for (key, value) in pairs {
+                XCTAssertTrue(text.contains("\"\(key)\" = \"\(value)\";"), "\(lang): \(key)")
+            }
+        }
+    }
+
+    /// The pill holds the key only while a field is up; any other content, and the takedown, give it back so the run's keys
+    /// reach the target app. Mutation: keyAction, `.giveUpKey` -> `.none` -> RED.
+    func testThePillGivesTheKeyBackWhenItStopsBeingAField() {
+        func content(_ state: SessionState, entry: Bool = false) -> CommandPillContent? {
+            CommandPillContent.of(state: state, say: nil, entryOpen: entry, dismissed: false, text: words)
+        }
+        typealias C = CommandPillContent
+        XCTAssertEqual(C.keyAction(for: content(.idle, entry: true), panelIsKey: false), .takeKey)
+        XCTAssertEqual(C.keyAction(for: content(.asking("Which?")), panelIsKey: true), .takeKey)
+        XCTAssertEqual(C.keyAction(for: content(.running(0)), panelIsKey: true), .giveUpKey, "the field closed, the run goes on")
+        XCTAssertEqual(C.keyAction(for: content(.confirming("Send?")), panelIsKey: true), .giveUpKey)
+        XCTAssertEqual(C.keyAction(for: nil, panelIsKey: true), .giveUpKey, "taken down before the first command")
+        XCTAssertEqual(C.keyAction(for: content(.running(0)), panelIsKey: false), .none)
+        XCTAssertEqual(C.keyAction(for: nil, panelIsKey: false), .none)
     }
 
     func testAQuestionWinsOverTheEntryAndAnEmptySayIsNotShown() {
@@ -273,13 +356,32 @@ final class CommandShortcutTests: XCTestCase {
     /// The Carbon and CGEvent spellings of ⌃⇧Space are different numbers; the stop layer's exemption must match the
     /// key that is registered. Mutation: CommandShortcut.chord, `maskControl` -> `maskCommand` -> RED.
     func testTheRegisteredChordIsExemptFromTakeoverButPlainSpaceIsNot() {
-        var d = TakeoverDetector(exempt: CommandShortcut.chord)
+        let d = TakeoverDetector(exempt: CommandShortcut.chord)
         let chord = CommandEvent(kind: .keyDown, keyCode: 49, flags: 0x40000 | 0x20000, isOurs: false, time: 0)
-        XCTAssertFalse(d.feed(chord))
-        XCTAssertTrue(d.feed(CommandEvent(kind: .keyDown, keyCode: 49, flags: 0, isOurs: false, time: 1)))
-        XCTAssertTrue(d.feed(CommandEvent(kind: .keyDown, keyCode: 49, flags: 0x20000, isOurs: false, time: 2)), "⇧Space alone")
+        XCTAssertEqual(d.feed(chord), .none)
+        XCTAssertEqual(d.feed(CommandEvent(kind: .keyDown, keyCode: 49, flags: 0, isOurs: false, time: 1)), .pause)
+        XCTAssertEqual(d.feed(CommandEvent(kind: .keyDown, keyCode: 49, flags: 0x20000, isOurs: false, time: 2)), .pause, "⇧Space alone")
         XCTAssertEqual(CommandShortcut.carbonModifiers, 0x1000 | 0x0200)
         XCTAssertEqual(CommandShortcut.title, "⌃⇧Space")
+    }
+}
+
+final class CommandPauseWiringTests: XCTestCase {
+    /// The app glue is not linkable from here, so its three seams are pinned by text: the executor's stop check covers a
+    /// pause, the stop layer's pause reaches the session, and the monitor's stop layer is the session's.
+    /// Mutation: CommandBackend.swift, `stopped: { stop.halted }` -> `stop.reason != nil` -> RED (a paused run goes on posting).
+    func testTheExecutorStopsOnAPauseAndThePauseReachesTheSession() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/OxSayDictation/CommandBackend.swift")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(text.contains("stopped: { stop.halted }"))
+        XCTAssertTrue(text.contains("CommandInput(release: release, stopped: { stop.halted }, sink: sink)"),
+                      "a pause interrupts a long type, not only a stop")
+        XCTAssertTrue(text.contains("func adoptFrontmost() { focus.remember() }"))
+        XCTAssertTrue(text.contains("onPause: { Task { await box.session?.pause() } }"))
+        XCTAssertTrue(text.contains("func resume() { stop.resume() }"))
+        XCTAssertTrue(text.contains("func waiting(_ on: Bool) { stop.waiting(on) }"))
+        XCTAssertTrue(text.contains("var lastInput: TimeInterval { stop.lastInput }"))
     }
 }
 

@@ -14,42 +14,35 @@ public struct CommandChord: Equatable {
     }
 }
 
-/// Decides that the person has taken the mouse or keyboard from a command run.
-/// A bumped trackpad must not stop the run; deliberate movement must. So mouse
-/// activity counts only as a streak: it has to last `streak` seconds, and a pause
-/// longer than `gap` starts the count again. A key press is never accidental
-/// in the same way, so it stops the run at once. Events the run posted itself
-/// (marked) never count.
+/// What one input event means for a command run.
+public enum TakeoverVerdict: Equatable {
+    /// Not the person's (our own post, or the session's own chord).
+    case none
+    /// The person acts: the run waits and takes over again when they let go.
+    case pause
+    /// Esc: the person ends the run.
+    case stop
+}
+
+/// Decides what the person's input means for a command run: any key or mouse action pauses it at once (a pause is
+/// cheap, the run resumes by itself), Esc stops it. Events the run posted itself (marked) never count.
 public struct TakeoverDetector {
-    public var streak: TimeInterval
-    public var gap: TimeInterval
-    /// A chord the session's own hotkey handler owns: it never counts as takeover.
+    /// kVK_Escape.
+    static let escapeKeyCode: Int64 = 53
+
+    /// A chord the session's own hotkey handler owns: it counts as nothing.
     public var exempt: CommandChord?
-    private var streakStart: TimeInterval?
-    private var lastMouse: TimeInterval?
 
-    public init(streak: TimeInterval = 1.0, gap: TimeInterval = 0.25, exempt: CommandChord? = nil) {
-        self.streak = streak
-        self.gap = gap
-        self.exempt = exempt
-    }
+    public init(exempt: CommandChord? = nil) { self.exempt = exempt }
 
-    /// Forget mouse history so a reused detector starts clean.
-    public mutating func reset() {
-        streakStart = nil
-        lastMouse = nil
-    }
-
-    /// True when this event means the person took control.
-    public mutating func feed(_ event: CommandEvent) -> Bool {
-        guard !event.isOurs else { return false }
+    public func feed(_ event: CommandEvent) -> TakeoverVerdict {
+        guard !event.isOurs else { return .none }
         switch event.kind {
         case .keyDown:
-            return !(exempt?.matches(event) ?? false)
+            if exempt?.matches(event) ?? false { return .none }
+            return event.keyCode == Self.escapeKeyCode ? .stop : .pause
         case .mouse:
-            if lastMouse == nil || event.time - lastMouse! > gap { streakStart = event.time }
-            lastMouse = event.time
-            return event.time - streakStart! >= streak
+            return .pause
         }
     }
 }

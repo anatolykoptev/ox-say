@@ -323,6 +323,8 @@ public enum L10nKey: String, CaseIterable {
     case permMicWhy = "permission.mic.why"
     case permAccessibility = "permission.accessibility"
     case permAccessibilityWhy = "permission.accessibility.why"
+    case permScreenRecording = "permission.screen_recording"
+    case permScreenRecordingWhy = "permission.screen_recording.why"
     case permSystemAudio = "permission.system_audio"
     case permSystemAudioWhy = "permission.system_audio.why"
     case permAllowed = "permission.state.allowed"
@@ -1058,7 +1060,11 @@ public enum L10nKey: String, CaseIterable {
     case commandWaiting = "command.state.waiting"
     case commandDone = "command.state.done"
     case commandStopped = "command.state.stopped"
-    case commandStoppedTookControl = "command.state.stopped_took_control"
+    case commandStoppedPauseTimeout = "command.state.stopped_pause_timeout"
+    // Pause: the person has the mouse or keyboard; the run continues when they let go.
+    case commandPaused = "command.state.paused"
+    case commandResume = "command.resume"
+    case commandPauseAskApp = "command.pause.ask_app"
     case commandStoppedFocusLost = "command.state.stopped_focus"
     case commandStoppedOff = "command.state.stopped_off"
     case commandHeldBusy = "command.state.held_busy"
@@ -1076,7 +1082,10 @@ public enum L10nKey: String, CaseIterable {
     case settingsCommandHooksFooter = "settings.command.hooks_footer"
 
     // Command mode: the session's own words.
+    case commandNeedsAccessibility = "command.state.needs_accessibility"
+    case commandUnreachable = "command.state.unreachable"
     case commandStuck = "command.stuck"
+    case commandRepeated = "command.repeated"
     case commandModelLowMemory = "command.model.low_memory"
     case commandModelNotInstalled = "command.model.not_installed"
 }

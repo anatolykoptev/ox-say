@@ -9,13 +9,16 @@ public protocol CommandSessionBackend: AnyObject {
     func answerConfirm(_ yes: Bool) async
     func correct(_ text: String, replacing: Bool) async -> Bool
     func stop(_ reason: StopReason) async
+    /// "Continue now" on a paused run.
+    func resume() async
+    /// A typed line during a run; false when no run is going.
+    func correct(_ text: String) async -> Bool
 }
 
 extension CommandSession: CommandSessionBackend {}
 
 /// What the pill says of the session, read straight from its states: the last state that is not a `say`, and the last
-/// `say` line. A task starts a run; a typed line during a run is a correction: the run is stopped and a new one starts
-/// at once with the task and the correction together (the session has no call for a correction yet).
+/// `say` line. A task starts a run; a typed line during a run is a correction the session takes as it is (no restart).
 @MainActor
 public final class CommandSessionDriver {
     /// The last state other than `said`.
@@ -27,11 +30,8 @@ public final class CommandSessionDriver {
 
     private let backend: CommandSessionBackend
     private var running = false
-    private var task = ""
-    /// A correction waits here for the stopped run to end.
-    private var nextRequest: String?
-    /// Stops made only to make room for a correction, still to arrive on the state stream (not shown).
-    private var hiddenStops = 0
+    /// Which run `running` belongs to: a run that ended late must not clear a newer one's flag.
+    private var runID = 0
     private var listener: Task<Void, Never>?
     /// Every ordered call to the session (answer, confirm, correction) goes through here, in the order made, one at a time.
     /// Stop is not here: it never waits behind a slow call.
@@ -67,15 +67,11 @@ public final class CommandSessionDriver {
 
     public var isRunning: Bool { state.isRunning }
 
+    /// A task, or a correction when a run is going. A run that ended just before the correction arrived makes it a task.
     public func submit(_ text: String) {
-        if running {
-            task += "\n" + text
-            nextRequest = task
-            hiddenStops += 1
-            stopNow()
-        } else {
-            task = text
-            start(text)
+        guard running else { return start(text) }
+        Task { [weak self, backend] in
+            if await !backend.correct(text) { self?.start(text, replacing: true) }
         }
     }
 
@@ -91,41 +87,31 @@ public final class CommandSessionDriver {
         calls.yield(.correct(text, replacing: replacing))
     }
 
-    public func stop() {
-        nextRequest = nil
-        stopNow()
-    }
+    public func stop() { stopNow() }
 
     /// The safety path: straight to the session at once, never queued behind a correction or an answer.
     private func stopNow() {
-        Task { [backend] in await backend.stop(.userTookControl) }
+        Task { [backend] in await backend.stop(.userStopped) }
     }
 
-    private func start(_ request: String) {
+    public func resume() {
+        Task { [backend] in await backend.resume() }
+    }
+
+    /// `replacing`: the session said no run is going, so the flag of one that is still winding down is stale.
+    private func start(_ request: String, replacing: Bool = false) {
+        guard !running || replacing else { return }
         running = true
+        runID += 1
+        let id = runID
         Task { [weak self, backend] in
             _ = await backend.run(request: request)
-            self?.runEnded()
-        }
-    }
-
-    private func runEnded() {
-        running = false
-        if let next = nextRequest {
-            nextRequest = nil
-            start(next)
+            if self?.runID == id { self?.running = false }
         }
     }
 
     private func received(_ new: SessionState) {
-        if case .stopped = new, hiddenStops > 0 {
-            hiddenStops -= 1
-            return
-        }
-        if case .observing = new {
-            hiddenStops = 0
-            if state.isFinished { say = nil }
-        }
+        if case .observing = new, state.isFinished { say = nil }
         if case .said(let text) = new {
             say = text
         } else {
@@ -145,7 +131,7 @@ extension SessionState {
     /// A turn is going: the pill offers Stop.
     var isRunning: Bool {
         switch self {
-        case .observing, .thinking, .running, .busy, .said, .asking, .confirming: return true
+        case .observing, .thinking, .running, .busy, .said, .asking, .confirming, .paused: return true
         default: return false
         }
     }
@@ -172,8 +158,27 @@ public struct CommandPillContent: Equatable {
     /// The last `say` line.
     public var detail: String?
     public var showsStop: Bool
+    /// "Continue now": only on a paused run.
+    public var showsResume = false
     /// The run is over: the pill goes away by itself.
     public var finished: Bool
+
+    /// The pill holds the keyboard (a field is up). Only then is it the key window: the run's posted keys must reach the
+    /// target app, so any other content gives the key back.
+    public var takesTyping: Bool { kind == .entry || kind == .ask }
+
+    public enum KeyAction: Equatable {
+        /// Make the panel key so the field takes typing.
+        case takeKey
+        /// The panel is key but nothing takes typing: resign before it is shown or taken down, so the app behind is key again.
+        case giveUpKey
+        case none
+    }
+
+    public static func keyAction(for content: CommandPillContent?, panelIsKey: Bool) -> KeyAction {
+        if content?.takesTyping == true { return .takeKey }
+        return panelIsKey ? .giveUpKey : .none
+    }
 
     static func of(state: SessionState, say: String?, entryOpen: Bool, dismissed: Bool, hint: String? = nil,
                    text: (L10nKey) -> String) -> CommandPillContent? {
@@ -191,21 +196,31 @@ public struct CommandPillContent: Equatable {
         }
         if state.isFinished, dismissed { return nil }
         guard let title = title(state, text: text) else { return nil }
-        return CommandPillContent(kind: .status, title: title, detail: say, showsStop: state.isRunning, finished: state.isFinished)
+        var content = CommandPillContent(kind: .status, title: title, detail: say, showsStop: state.isRunning, finished: state.isFinished)
+        content.showsResume = state == .paused
+        return content
     }
 
     private static func title(_ state: SessionState, text: (L10nKey) -> String) -> String? {
         switch state {
         case .idle: return nil
+        case .paused: return text(.commandPaused)
         case .observing, .thinking, .said: return text(.commandThinking)
         case .running: return text(.commandActing)
         case .busy, .asking, .confirming: return text(.commandWaiting)
         case .done: return text(.commandDone)
-        case .stopped(let reason): return text(reason == .focusLost ? .commandStoppedFocusLost : .commandStoppedTookControl)
+        case .stopped(let reason):
+            switch reason {
+            case .focusLost: return text(.commandStoppedFocusLost)
+            case .pauseTimeout: return text(.commandStoppedPauseTimeout)
+            case .userStopped: return text(.commandStopped)
+            }
         case .failed(let code):
             switch code {
             case "model_busy", "notes", "command": return text(.commandHeldBusy)
             case "dictation": return text(.commandHeldDictation)
+            case "accessibility_off": return text(.commandNeedsAccessibility)
+            case "unreachable": return text(.commandUnreachable)
             default: return text(.commandStopped)
             }
         case .modelUnavailable(let reason):
@@ -303,6 +318,8 @@ public final class CommandModeController: ObservableObject {
     }
 
     public func stop() { driver.stop() }
+
+    public func resume() { driver.resume() }
 
     // MARK: Voice (a dictation held on the command key)
 
