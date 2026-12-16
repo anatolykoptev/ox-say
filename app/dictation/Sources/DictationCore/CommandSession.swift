@@ -33,6 +33,8 @@ public enum SessionState: Equatable {
     case confirming(String)
     case done(String?)
     case stopped(StopReason)
+    /// The person has the mouse or keyboard; the run continues after a quiet moment (or `resume()`).
+    case paused
     case failed(String)
     /// The model cannot be used; the text is the localized reason.
     case modelUnavailable(String)
@@ -55,6 +57,13 @@ public actor CommandSession {
     }
     static let busyRetries = 3, busyWait: TimeInterval = 2
     static let waitRetries = 10, waitWait: TimeInterval = 1
+    /// How long the person must leave the mouse and keyboard alone before the run takes over again.
+    public static let pauseQuiet: TimeInterval = 1.5
+    /// A pause longer than this ends the run (`StopReason.pauseTimeout`).
+    public static let pauseLimit: TimeInterval = 120
+    /// The state line the model gets with the first turn after a pause.
+    public static let pausedStateLine =
+        "paused: the user acted; earlier actions may have changed the screen — verify before repeating anything"
 
     /// Every state the session passes through, for the UI. One consumer.
     public nonisolated let states: AsyncStream<SessionState>
@@ -67,26 +76,37 @@ public actor CommandSession {
     private let trusted: () -> Bool
     private let stopControl: CommandStopControl?
     private let window: CommandExclusiveWindow?
+    private let frontApp: () -> String?
     private let clock: () -> TimeInterval
     private let sleep: (TimeInterval) async -> Void
 
     private var running = false
     private var stopReason: StopReason?
-    private var carriedState: [String] = []
     private var correction: String?
     private var turnTask: Task<Attempt, Never>?
     private var runnerTask: Task<RunOutcome, Never>?
     private var answerWaiter: CheckedContinuation<String?, Never>?
     private var confirmWaiter: CheckedContinuation<Bool, Never>?
 
+    /// How a pause ended.
+    private enum PauseEnd { case resumed, timedOut, stopped }
+    private var paused = false
+    private var pausedAt: TimeInterval = 0
+    private var pausedApp: String?
+    private var pauseEnd: PauseEnd?
+    private var pauseWaiter: CheckedContinuation<PauseEnd, Never>?
+    /// The one quiet-period timer; it lives only while paused.
+    private var quietTask: Task<Void, Never>?
+
     /// - Parameters:
     ///   - observe: one full read of the screen. Must not be main-actor bound: it can take a second, and the pill and
     ///     the stop button live on the main thread.
+    ///   - frontApp: the frontmost app's name; a pause that ends in a different app asks before going on.
     ///   - probe: a cheap read (no tree walk) whose value changes when the screen does; only the settle wait polls it.
     public init(client: CommandTurning, runner: CommandRunner, observe: @escaping @Sendable () async -> CommandObserved,
                 probe: @escaping @Sendable () async -> Int,
                 trusted: @escaping () -> Bool = { true }, stop: CommandStopControl? = nil,
-                window: CommandExclusiveWindow? = nil,
+                window: CommandExclusiveWindow? = nil, frontApp: @escaping () -> String? = { nil },
                 clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
                 sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1e9)) }) {
         (states, emit) = AsyncStream.makeStream(of: SessionState.self, bufferingPolicy: .bufferingNewest(16))
@@ -97,6 +117,7 @@ public actor CommandSession {
         self.trusted = trusted
         self.stopControl = stop
         self.window = window
+        self.frontApp = frontApp
         self.clock = clock
         self.sleep = sleep
         emit.yield(.idle)
@@ -118,7 +139,9 @@ public actor CommandSession {
 
     /// The executor's confirm gate: shows `confirming(question)` and waits for `answerConfirm`. A stop answers no.
     public func confirm(_ question: String) async -> Bool {
-        guard stopReason == nil else { return false }
+        guard stopReason == nil, !paused else { return false }
+        stopControl?.waiting(true)
+        defer { stopControl?.waiting(false) }
         emit.yield(.confirming(question))
         return await withCheckedContinuation { confirmWaiter = $0 }
     }
@@ -154,6 +177,99 @@ public actor CommandSession {
         answerWaiter = nil
         confirmWaiter?.resume(returning: false)
         confirmWaiter = nil
+        endPause(.stopped)
+    }
+
+    /// The person took the mouse or keyboard (wire it to the stop layer's `onPause`): nothing more is posted, the lines
+    /// still queued are dropped, the model call of the turn is cancelled, and the run waits for the person to let go.
+    /// Ignored while a question waits for its answer (reaching for its button is not a pause) and when nothing runs.
+    public func pause() async {
+        guard running, stopReason == nil, !paused, answerWaiter == nil, confirmWaiter == nil else { return }
+        paused = true
+        pauseEnd = nil
+        pausedAt = clock()
+        pausedApp = frontApp()
+        turnTask?.cancel()
+        runnerTask?.cancel()
+        quietTask = Task { await self.watchQuiet() }
+        emit.yield(.paused)
+        await window?.turn()
+    }
+
+    /// "Continue now": ends a pause without waiting for the quiet.
+    public func resume() {
+        endPause(.resumed)
+    }
+
+    /// The single timer of a pause: sleeps until the person has been quiet for `pauseQuiet` (judged from the stop
+    /// layer's last input, so input restarts it without a new task) or the pause has lasted `pauseLimit`.
+    private func watchQuiet() async {
+        while !Task.isCancelled {
+            let now = clock()
+            let left = Self.pauseLimit - (now - pausedAt)
+            if left <= 1e-9 { endPause(.timedOut); return }
+            let quiet = Self.pauseQuiet - (now - max(pausedAt, stopControl?.lastInput ?? -.infinity))
+            if quiet <= 1e-9 { endPause(.resumed); return }
+            await sleep(min(quiet, left))
+        }
+    }
+
+    private func endPause(_ end: PauseEnd) {
+        guard paused, pauseEnd == nil else { return }
+        pauseEnd = end
+        quietTask?.cancel()
+        quietTask = nil
+        pauseWaiter?.resume(returning: end)
+        pauseWaiter = nil
+    }
+
+    private func clearPause() {
+        paused = false
+        pauseEnd = nil
+        pausedApp = nil
+        quietTask?.cancel()
+        quietTask = nil
+    }
+
+    private enum PauseResult {
+        case none, resumed
+        case ended(SessionState)
+    }
+
+    /// Waits out a pause, if one is on. `resumed`: the stop layer is let go and the run goes on (the caller observes
+    /// afresh and tells the model). A different frontmost app than at the pause asks first and goes on only on yes.
+    private func resolvePause() async -> PauseResult {
+        guard paused else { return .none }
+        let end: PauseEnd
+        if let done = pauseEnd { end = done } else { end = await withCheckedContinuation { pauseWaiter = $0 } }
+        switch end {
+        case .stopped:
+            clearPause()
+            return .ended(.stopped(stopReason ?? .userStopped))
+        case .timedOut:
+            clearPause()
+            return .ended(.stopped(.pauseTimeout))
+        case .resumed:
+            if let was = pausedApp, let now = frontApp(), now != was {
+                guard let reply = await ask(L10nKey.commandPauseAskApp.text(now)) else {
+                    clearPause()
+                    return .ended(.stopped(stopReason ?? .userStopped))
+                }
+                guard Self.isYes(reply) else {
+                    clearPause()
+                    return .ended(.stopped(.userStopped))
+                }
+            }
+            clearPause()
+            stopControl?.resume()
+            await window?.turn()
+            return .resumed
+        }
+    }
+
+    private static func isYes(_ reply: String) -> Bool {
+        let word = reply.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
+        return ["да", "yes", "y", "ok", "ок", "okay", "continue", "продолжить", "продолжай"].contains(word)
     }
 
     /// Polls the cheap probe every 150 ms until it has not changed for 700 ms, at most 5 s. No tree walk, and the
@@ -162,7 +278,7 @@ public actor CommandSession {
         var seen = await probe()
         let start = clock()
         var changed = start
-        while stopReason == nil {
+        while stopReason == nil, !paused {
             let now = clock()
             if now - changed >= Self.settleQuiet - 1e-9 || now - start >= Self.settleMax - 1e-9 { break }
             await sleep(min(Self.settlePoll, Self.settleMax - (now - start)))
@@ -173,9 +289,10 @@ public actor CommandSession {
     }
 
     /// After a turn: wait for calm, then ONE full read. Its result is the next turn's observation, never the map of a
-    /// turn that is still running.
+    /// turn that is still running. A pause during the wait skips the read (the run observes after the quiet).
     public func settle() async -> CommandObserved {
         await waitCalm()
+        if paused { return CommandObserved(text: "", hash: 0, cut: true) }
         return await observe()
     }
 
@@ -205,22 +322,28 @@ public actor CommandSession {
         running = true
         stopReason = nil
         var requestText = request
-        var stateLines = carriedState
-        carriedState = []
+        var stateLines: [String] = []
         var history: [CommandMessage] = []
         var pending: CommandObserved?
         var unchanged = 0
         var final = SessionState.limit
+        clearPause()
         stopControl?.start()
 
         turns: for _ in 0..<Self.maxTurns {
             if let reason = stopReason { final = .stopped(reason); break }
+            switch await resolvePause() {
+            case .ended(let state): final = state; break turns
+            case .resumed: stateLines.append(Self.pausedStateLine); pending = nil; unchanged = 0
+            case .none: break
+            }
             await window?.turn()
             emit.yield(.observing)
             let before: CommandObserved
             if let pending { before = pending } else { before = await observe() }
             pending = nil
             if let reason = stopReason { final = .stopped(reason); break }
+            if paused { continue turns } // the look is stale: the pause is resolved, and the next turn looks again
 
             // A correction that came between turns (during the settle) joins this turn's request.
             if let text = correction { correction = nil; requestText += "\ncorrection: " + text }
@@ -233,13 +356,25 @@ public actor CommandSession {
             }
             if let reason = stopReason { final = .stopped(reason); break }
 
-            if let text = correction {
-                // The unrun lines are gone; the model hears the person next turn, with what already ran in its history.
-                correction = nil
+            let wasPaused: Bool
+            switch await resolvePause() {
+            case .ended(let state): final = state; break turns
+            case .resumed: wasPaused = true
+            case .none: wasPaused = false
+            }
+            if wasPaused || correction != nil {
+                // The unrun lines are gone; the model hears the person (or that the screen may have moved) next turn,
+                // with what already ran in its history.
                 history.append(CommandMessage(role: "user", content: (stateLines + [requestText]).joined(separator: "\n")))
                 history.append(CommandMessage(role: "assistant", content: lines.joined(separator: "\n")))
-                requestText += "\ncorrection: " + text
-                stateLines = ["corrected: lines still queued were dropped"]
+                var next: [String] = []
+                if wasPaused { next.append(Self.pausedStateLine) }
+                if let text = correction {
+                    correction = nil
+                    requestText += "\ncorrection: " + text
+                    next.append("corrected: lines still queued were dropped")
+                }
+                stateLines = next
                 pending = nil
                 unchanged = 0
                 continue turns
@@ -284,6 +419,15 @@ public actor CommandSession {
 
             let after = await settle()
             if let reason = stopReason { final = .stopped(reason); break }
+            switch await resolvePause() {
+            case .ended(let state): final = state; break turns
+            case .resumed:
+                stateLines.append(Self.pausedStateLine)
+                pending = nil
+                unchanged = 0
+                continue turns
+            case .none: break
+            }
             pending = after
             unchanged = (acted >= 1 && !after.cut && !before.cut && after.hash == before.hash) ? unchanged + 1 : 0
             if unchanged >= Self.stuckTurns {
@@ -296,7 +440,7 @@ public actor CommandSession {
         }
 
         await window?.turn()
-        if case .stopped(.userTookControl) = final { carriedState = [StopController.modelMessage] }
+        clearPause()
         stopControl?.finish()
         emit.yield(final)
         running = false
@@ -305,6 +449,8 @@ public actor CommandSession {
 
     private func ask(_ question: String) async -> String? {
         guard stopReason == nil else { return nil }
+        stopControl?.waiting(true)
+        defer { stopControl?.waiting(false) }
         emit.yield(.asking(question))
         return await withCheckedContinuation { answerWaiter = $0 }
     }
@@ -336,6 +482,7 @@ public actor CommandSession {
                 default: return .end(.failed(reason))
                 }
                 if let stopReason { return .end(.stopped(stopReason)) }
+                if paused { return .ran(lines: [], outcome: .finished([])) }
             }
         }
     }
@@ -375,13 +522,14 @@ public actor CommandSession {
             return error == .disabled ? .disabled : .unreachable
         } catch {
             lineSink.finish()
-            _ = await runnerTask?.value
+            let outcome = await runnerTask?.value
+            if paused, stopReason == nil { return .ran(lines: sent, outcome: outcome ?? .finished([])) }
             return (stopReason != nil || (Task.isCancelled && correction == nil)) ? .cancelled : .unreachable
         }
         lineSink.finish()
         let outcome = await runnerTask?.value
         if stopReason != nil { return .cancelled }
-        if correction != nil { return .ran(lines: sent, outcome: outcome ?? .finished([])) }
+        if correction != nil || paused { return .ran(lines: sent, outcome: outcome ?? .finished([])) }
         if Task.isCancelled { return .cancelled }
         switch closing {
         case .held(let reason) where sent.isEmpty: return .held(reason)

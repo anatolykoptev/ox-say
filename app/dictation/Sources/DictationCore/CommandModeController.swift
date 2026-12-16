@@ -8,6 +8,8 @@ public protocol CommandSessionBackend: AnyObject {
     func answer(_ text: String) async -> Bool
     func answerConfirm(_ yes: Bool) async
     func stop(_ reason: StopReason) async
+    /// "Continue now" on a paused run.
+    func resume() async
     /// A typed line during a run; false when no run is going.
     func correct(_ text: String) async -> Bool
 }
@@ -69,6 +71,10 @@ public final class CommandSessionDriver {
         Task { [backend] in await backend.stop(.userStopped) }
     }
 
+    public func resume() {
+        Task { [backend] in await backend.resume() }
+    }
+
     /// `replacing`: the session said no run is going, so the flag of one that is still winding down is stale.
     private func start(_ request: String, replacing: Bool = false) {
         guard !running || replacing else { return }
@@ -102,7 +108,7 @@ extension SessionState {
     /// A turn is going: the pill offers Stop.
     var isRunning: Bool {
         switch self {
-        case .observing, .thinking, .running, .busy, .said, .asking, .confirming: return true
+        case .observing, .thinking, .running, .busy, .said, .asking, .confirming, .paused: return true
         default: return false
         }
     }
@@ -124,6 +130,8 @@ public struct CommandPillContent: Equatable {
     /// The last `say` line.
     public var detail: String?
     public var showsStop: Bool
+    /// "Continue now": only on a paused run.
+    public var showsResume = false
     /// The run is over: the pill goes away by itself.
     public var finished: Bool
 
@@ -143,12 +151,15 @@ public struct CommandPillContent: Equatable {
         }
         if state.isFinished, dismissed { return nil }
         guard let title = title(state, text: text) else { return nil }
-        return CommandPillContent(kind: .status, title: title, detail: say, showsStop: state.isRunning, finished: state.isFinished)
+        var content = CommandPillContent(kind: .status, title: title, detail: say, showsStop: state.isRunning, finished: state.isFinished)
+        content.showsResume = state == .paused
+        return content
     }
 
     private static func title(_ state: SessionState, text: (L10nKey) -> String) -> String? {
         switch state {
         case .idle: return nil
+        case .paused: return text(.commandPaused)
         case .observing, .thinking, .said: return text(.commandThinking)
         case .running: return text(.commandActing)
         case .busy, .asking, .confirming: return text(.commandWaiting)
@@ -156,7 +167,7 @@ public struct CommandPillContent: Equatable {
         case .stopped(let reason):
             switch reason {
             case .focusLost: return text(.commandStoppedFocusLost)
-            case .userTookControl: return text(.commandStoppedTookControl)
+            case .pauseTimeout: return text(.commandStoppedPauseTimeout)
             case .userStopped: return text(.commandStopped)
             }
         case .failed(let code):
@@ -254,6 +265,8 @@ public final class CommandModeController: ObservableObject {
     }
 
     public func stop() { driver.stop() }
+
+    public func resume() { driver.resume() }
 
     /// A finished run's pill has been up long enough.
     public func dismissFinished() {

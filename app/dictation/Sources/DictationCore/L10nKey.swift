@@ -1057,7 +1057,11 @@ public enum L10nKey: String, CaseIterable {
     case commandWaiting = "command.state.waiting"
     case commandDone = "command.state.done"
     case commandStopped = "command.state.stopped"
-    case commandStoppedTookControl = "command.state.stopped_took_control"
+    case commandStoppedPauseTimeout = "command.state.stopped_pause_timeout"
+    // Pause: the person has the mouse or keyboard; the run continues when they let go.
+    case commandPaused = "command.state.paused"
+    case commandResume = "command.resume"
+    case commandPauseAskApp = "command.pause.ask_app"
     case commandStoppedFocusLost = "command.state.stopped_focus"
     case commandStoppedOff = "command.state.stopped_off"
     case commandHeldBusy = "command.state.held_busy"

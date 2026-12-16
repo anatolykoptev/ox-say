@@ -24,6 +24,7 @@ private final class FakeBackend: CommandSessionBackend {
     }
     func answer(_ text: String) async -> Bool { note("answer:\(text)"); return true }
     func answerConfirm(_ yes: Bool) async { note("confirm:\(yes)") }
+    func resume() async { note("resume") }
     func stop(_ reason: StopReason) async {
         note("stop:\(reason.rawValue)")
         emit.yield(.stopped(reason))
@@ -256,8 +257,9 @@ final class CommandModeControllerTests: XCTestCase {
         XCTAssertEqual(title(.running(2)), "command.state.acting")
         XCTAssertEqual(title(.busy), "command.state.waiting")
         XCTAssertEqual(title(.done("x")), "command.state.done")
-        XCTAssertEqual(title(.stopped(.userTookControl)), "command.state.stopped_took_control")
         XCTAssertEqual(title(.stopped(.focusLost)), "command.state.stopped_focus")
+        XCTAssertEqual(title(.paused), "command.state.paused")
+        XCTAssertEqual(title(.stopped(.pauseTimeout)), "command.state.stopped_pause_timeout")
         XCTAssertEqual(title(.stopped(.userStopped)), "command.state.stopped", "plain Stopped for the person's own stop")
         XCTAssertEqual(title(.disabled), "command.state.stopped_off")
         XCTAssertEqual(title(.limit), "command.state.stopped")
@@ -283,6 +285,47 @@ final class CommandModeControllerTests: XCTestCase {
         XCTAssertEqual([stop(.done(nil)), stop(.stopped(.focusLost)), stop(.failed("memory"))], [false, false, false])
     }
 
+    /// A paused run offers "Continue now" next to Stop, and only a paused one does.
+    /// Mutation: CommandPillContent.of, `showsResume` always false -> RED.
+    func testAPausedPillOffersContinueNowAndStop() {
+        func content(_ state: SessionState) -> CommandPillContent? {
+            CommandPillContent.of(state: state, say: nil, entryOpen: false, dismissed: false, text: words)
+        }
+        XCTAssertEqual(content(.paused)?.showsResume, true)
+        XCTAssertEqual(content(.paused)?.showsStop, true)
+        XCTAssertEqual([content(.thinking)?.showsResume, content(.running(0))?.showsResume, content(.busy)?.showsResume,
+                        content(.stopped(.userStopped))?.showsResume], [false, false, false, false])
+        let entry = CommandPillContent.of(state: .paused, say: nil, entryOpen: true, dismissed: false, text: words)
+        XCTAssertEqual(entry?.title, "command.entry.correction", "typing during a pause is a correction")
+    }
+
+    func testTheContinueButtonReachesTheSession() async {
+        let rig = Rig()
+        rig.open()
+        await rig.send(.paused)
+        rig.controller?.resume()
+        for _ in 0..<400 where !rig.backend.calls.contains("resume") { try? await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertTrue(rig.backend.calls.contains("resume"))
+    }
+
+    /// The paused line, the buttons and the question carry the owner's words, in both languages.
+    func testThePauseWordsAreInBothLanguages() throws {
+        let res = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Resources")
+        let expected: [String: [String: String]] = [
+            "ru": ["command.state.paused": "Пауза — продолжу, когда отпустите", "command.resume": "Продолжить сейчас",
+                   "command.pause.ask_app": "Продолжить в «%@»?"],
+            "en": ["command.state.paused": "Paused — I'll continue when you let go", "command.resume": "Continue now",
+                   "command.pause.ask_app": "Continue in “%@”?"],
+        ]
+        for (lang, pairs) in expected {
+            let text = try String(contentsOf: res.appendingPathComponent("\(lang).lproj/Localizable.strings"), encoding: .utf8)
+            for (key, value) in pairs {
+                XCTAssertTrue(text.contains("\"\(key)\" = \"\(value)\";"), "\(lang): \(key)")
+            }
+        }
+    }
+
     func testAQuestionWinsOverTheEntryAndAnEmptySayIsNotShown() {
         let content = CommandPillContent.of(state: .confirming("Pay now?"), say: "", entryOpen: true, dismissed: false, text: words)
         XCTAssertEqual(content?.kind, .confirm)
@@ -296,13 +339,29 @@ final class CommandShortcutTests: XCTestCase {
     /// The Carbon and CGEvent spellings of ⌃⇧Space are different numbers; the stop layer's exemption must match the
     /// key that is registered. Mutation: CommandShortcut.chord, `maskControl` -> `maskCommand` -> RED.
     func testTheRegisteredChordIsExemptFromTakeoverButPlainSpaceIsNot() {
-        var d = TakeoverDetector(exempt: CommandShortcut.chord)
+        let d = TakeoverDetector(exempt: CommandShortcut.chord)
         let chord = CommandEvent(kind: .keyDown, keyCode: 49, flags: 0x40000 | 0x20000, isOurs: false, time: 0)
-        XCTAssertFalse(d.feed(chord))
-        XCTAssertTrue(d.feed(CommandEvent(kind: .keyDown, keyCode: 49, flags: 0, isOurs: false, time: 1)))
-        XCTAssertTrue(d.feed(CommandEvent(kind: .keyDown, keyCode: 49, flags: 0x20000, isOurs: false, time: 2)), "⇧Space alone")
+        XCTAssertEqual(d.feed(chord), .none)
+        XCTAssertEqual(d.feed(CommandEvent(kind: .keyDown, keyCode: 49, flags: 0, isOurs: false, time: 1)), .pause)
+        XCTAssertEqual(d.feed(CommandEvent(kind: .keyDown, keyCode: 49, flags: 0x20000, isOurs: false, time: 2)), .pause, "⇧Space alone")
         XCTAssertEqual(CommandShortcut.carbonModifiers, 0x1000 | 0x0200)
         XCTAssertEqual(CommandShortcut.title, "⌃⇧Space")
+    }
+}
+
+final class CommandPauseWiringTests: XCTestCase {
+    /// The app glue is not linkable from here, so its three seams are pinned by text: the executor's stop check covers a
+    /// pause, the stop layer's pause reaches the session, and the monitor's stop layer is the session's.
+    /// Mutation: CommandBackend.swift, `stopped: { stop.halted }` -> `stop.reason != nil` -> RED (a paused run goes on posting).
+    func testTheExecutorStopsOnAPauseAndThePauseReachesTheSession() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/OxSayDictation/CommandBackend.swift")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(text.contains("stopped: { stop.halted }"))
+        XCTAssertTrue(text.contains("onPause: { Task { await box.session?.pause() } }"))
+        XCTAssertTrue(text.contains("func resume() { stop.resume() }"))
+        XCTAssertTrue(text.contains("func waiting(_ on: Bool) { stop.waiting(on) }"))
+        XCTAssertTrue(text.contains("var lastInput: TimeInterval { stop.lastInput }"))
     }
 }
 

@@ -1039,7 +1039,10 @@
 "command.state.waiting" = "Жду…";
 "command.state.done" = "Готово";
 "command.state.stopped" = "Остановлено";
-"command.state.stopped_took_control" = "Остановлено: вы взяли управление";
+"command.state.stopped_pause_timeout" = "Остановлено: пауза затянулась";
+"command.state.paused" = "Пауза — продолжу, когда отпустите";
+"command.resume" = "Продолжить сейчас";
+"command.pause.ask_app" = "Продолжить в «%@»?";
 "command.state.stopped_focus" = "Остановлено: окно потеряло фокус";
 "command.state.stopped_off" = "Командный режим выключен";
 "command.state.held_busy" = "Модель занята, попробуйте через минуту";
