@@ -58,12 +58,6 @@ private struct CommandPillView: View {
     }
 }
 
-/// A panel that can take typing without making OxSay the frontmost app: the run observes whatever app is in front.
-final class CommandPillPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-}
-
 /// The command pill: one small panel above the dictation pill, carrying the typed-entry field, the run's state, the
 /// confirm buttons and the reply field. It goes through `PlateWindowSpec.apply` like every overlay, so it stays out
 /// of screen shares. It is taken down before a task is handed to the session, so the first look at the screen never
@@ -78,14 +72,7 @@ final class CommandPillPresenter {
 
     init(controller: CommandModeController) {
         host = NSHostingView(rootView: CommandPillView(model: controller))
-        panel = CommandPillPanel(contentRect: NSRect(x: 0, y: 0, width: 420, height: 48),
-                                 styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-        PlateWindowSpec.apply(to: panel, extra: .ignoresCycle)
-        panel.isReleasedWhenClosed = false
-        panel.backgroundColor = .clear
-        panel.isOpaque = false
-        panel.hasShadow = true
-        panel.appearance = NSAppearance(named: .vibrantDark)
+        panel = CommandPillPanel(size: NSSize(width: 420, height: 48))
         let material = NSVisualEffectView()
         material.material = .hudWindow
         material.blendingMode = .behindWindow
