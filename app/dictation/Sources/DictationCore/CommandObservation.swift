@@ -129,6 +129,8 @@ public struct CommandObservation<Element: Equatable> {
         var label: String
         var actionable: Bool
         var inFocus: Bool
+        /// The walk's read counter when the node was read: the key agent chats are resolved by.
+        var sequence = 0
         /// The nearest ancestor that is also a candidate.
         var parent: Int?
     }
@@ -171,13 +173,15 @@ public struct CommandObservation<Element: Equatable> {
             seen += 1
             guard let node = source.read(item.element) else { continue }
             let inFocus = item.inFocus || item.element == focusedElement
-            let agent = collector.visit(element: item.element, node: node, inherited: item.agent, isRoot: item.isRoot)
+            let agent = collector.visit(element: item.element, node: node, inherited: item.agent, isRoot: item.isRoot,
+                                    sequence: seen)
             var parent = item.parent
             if item.isRoot {
                 windowFrame = node.frame
             } else if let candidate = candidate(of: node, element: item.element, inFocus: inFocus,
                                                 parent: item.parent, window: windowFrame) {
                 candidates.append(candidate)
+                candidates[candidates.count - 1].sequence = seen
                 parent = candidates.count - 1
             }
             for child in node.children.reversed() {
@@ -190,6 +194,7 @@ public struct CommandObservation<Element: Equatable> {
         var elements: [Element] = []
         var byLabel: [String: [Element]] = [:]
         var focusedID = "none"
+        var idBySequence: [Int: String] = [:]
         for index in kept {
             let c = candidates[index]
             var ancestor = c.parent
@@ -198,6 +203,7 @@ public struct CommandObservation<Element: Equatable> {
             depth[index] = d
             elements.append(c.element)
             let id = "e\(elements.count)"
+            idBySequence[c.sequence] = id
             if let f = focusedElement, c.element == f { focusedID = id }
             if !c.label.isEmpty { byLabel[c.label, default: []].append(c.element) }
             lines.append(String(repeating: "  ", count: min(d, maxIndent)) + "\(id) \(c.role) \(quoted(c.label))")
@@ -212,9 +218,7 @@ public struct CommandObservation<Element: Equatable> {
         ]
         return CommandObservation(text: (header + lines).joined(separator: "\n"), keptCount: lines.count,
                                   seenCount: seen, cut: cut,
-                                  agent: collector.finish(idOf: { e in
-                                      elements.firstIndex(of: e).map { "e\($0 + 1)" }
-                                  }),
+                                  agent: collector.finish(idOf: { _, sequence in idBySequence[sequence] }),
                                   elements: elements, byLabel: byLabel)
     }
 

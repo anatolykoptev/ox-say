@@ -133,61 +133,68 @@ public enum AgentHandoff: Equatable {
 }
 
 /// Fed one node at a time by whichever walk already reads the tree, so a hand-off adds
-/// no second traversal.
+/// no second traversal. Most nodes leave on a role check without a string touched.
 public struct AgentChatCollector<Element: Equatable> {
     private let patterns: [AgentChatPattern]
     private let focusedElement: Element?
     private var windowFrame: CGRect?
-    private var chats: [(chat: AgentChat<Element>, input: Element)] = []
-    private var tabs: [AgentTab<Element>] = []
+    private var chats: [(chat: AgentChat<Element>, input: Element, sequence: Int)] = []
+    private var tabs: [(tab: AgentTab<Element>, sequence: Int)] = []
     private var busyPanels: [Element] = []
     private let busyMarkers: [String]
+    /// Roles worth a look: panels, tabs, buttons (the busy marker) and the table's input roles.
+    private let interesting: Set<String>
 
     public init(patterns: [AgentChatPattern] = AgentChatPattern.standard, focusedElement: Element?) {
         self.patterns = patterns
         self.focusedElement = focusedElement
-        busyMarkers = patterns.compactMap { $0.busyMarker.map(AgentChatLocator.fold) }
+        busyMarkers = patterns.compactMap { $0.busyMarker.map(AgentChatLocator.collapse) }
+        interesting = AgentChatLocator.panelRoles.union(AgentChatLocator.tabRoles)
+            .union(["AXButton"]).union(patterns.map(\.role))
     }
 
     /// Records the node when it is a chat input or an editor tab and returns the context its
-    /// children inherit.
+    /// children inherit. `sequence` is any key unique to the node within the walk; `finish`
+    /// resolves ids by it.
     public mutating func visit(element: Element, node: AXNodeRead<Element>, inherited: AgentChatContext<Element>,
-                               isRoot: Bool) -> AgentChatContext<Element> {
+                               isRoot: Bool, sequence: Int = 0) -> AgentChatContext<Element> {
         if isRoot { windowFrame = node.frame }
-        guard !isRoot, let role = node.role else { return inherited }
+        guard !isRoot, let role = node.role, interesting.contains(role) else { return inherited }
         var context = inherited
         if AgentChatLocator.panelRoles.contains(role),
            let own = AgentChatLocator.shownLabel(node.title, node.description) {
             context.title = own
             context.panel = element
         }
-        if role == "AXButton", let panel = context.panel, !busyMarkers.isEmpty,
-           AgentChatLocator.isBusyButton(node.description, markers: busyMarkers) {
-            busyPanels.append(panel)
+        if role == "AXButton" {
+            if let panel = context.panel, AgentChatLocator.isBusyButton(node.description, markers: busyMarkers) {
+                busyPanels.append(panel)
+            }
+            return context
         }
         if let kind = AgentChatLocator.chatKind(role: role, title: node.title, description: node.description,
                                                 patterns: patterns) {
             chats.append((AgentChat(element: element, inputID: nil, title: inherited.title,
                                     isFocused: element == focusedElement,
                                     isVisible: AgentChatLocator.visible(node.frame, in: windowFrame),
-                                    kind: kind, panel: inherited.panel), element))
+                                    kind: kind, panel: inherited.panel), element, sequence))
         } else if AgentChatLocator.tabRoles.contains(role),
                   let label = AgentChatLocator.shownLabel(node.title, node.description) {
-            tabs.append(AgentTab(element: element, inputID: nil, label: label,
-                                 isVisible: AgentChatLocator.visible(node.frame, in: windowFrame)))
+            tabs.append((AgentTab(element: element, inputID: nil, label: label,
+                                  isVisible: AgentChatLocator.visible(node.frame, in: windowFrame)), sequence))
         }
         return context
     }
 
     /// The result, with each element's `e<N>` id (nil for one the observation does not hold).
-    public func finish(idOf: (Element) -> String?) -> AgentChatScan<Element> {
+    public func finish(idOf: (_ element: Element, _ sequence: Int) -> String?) -> AgentChatScan<Element> {
         AgentChatScan(chats: chats.map {
                           var c = $0.chat
-                          c.inputID = idOf($0.input)
+                          c.inputID = idOf($0.input, $0.sequence)
                           c.agentBusy = c.panel.map { p in busyPanels.contains(p) } ?? false
                           return c
                       },
-                      tabs: tabs.map { var t = $0; t.inputID = idOf(t.element); return t })
+                      tabs: tabs.map { var t = $0.tab; t.inputID = idOf(t.element, $0.sequence); return t })
     }
 }
 
@@ -218,21 +225,25 @@ public enum AgentChatLocator {
             if seen >= limits.nodes || now() - started >= limits.seconds { break }
             seen += 1
             guard let node = source.read(item.element) else { continue }
-            let context = collector.visit(element: item.element, node: node, inherited: item.context, isRoot: item.isRoot)
+            let context = collector.visit(element: item.element, node: node, inherited: item.context,
+                                          isRoot: item.isRoot, sequence: seen)
             for child in node.children.reversed() { stack.append((child, context, false)) }
         }
-        return collector.finish(idOf: idOf)
+        return collector.finish(idOf: { element, _ in idOf(element) })
     }
 
+    /// Case-insensitive substring test on the raw description: no folded copy is made.
     static func isBusyButton(_ description: String?, markers: [String]) -> Bool {
-        guard let description else { return false }
-        let folded = fold(description)
-        return markers.contains { folded.contains($0) }
+        guard let description, !description.isEmpty else { return false }
+        return markers.contains { description.range(of: $0, options: .caseInsensitive) != nil }
     }
 
     /// Title, else description (never the value: in a text area that is what was typed).
     static func shownLabel(_ title: String?, _ description: String?) -> String? {
-        [title, description].lazy.compactMap { $0.map(collapse) }.first { !$0.isEmpty }
+        for raw in [title, description] {
+            if let raw, !raw.isEmpty, case let label = collapse(raw), !label.isEmpty { return label }
+        }
+        return nil
     }
 
     static func chatKind(role: String, title: String?, description: String?, patterns: [AgentChatPattern]) -> AgentChatKind? {
@@ -264,11 +275,14 @@ public enum AgentChatLocator {
 
     /// Chat titles are cut by the accessibility tree ("…" at the end): a cut title fits when the
     /// spoken name starts with what is left of it; any title fits when it contains the name.
+    /// A cut title narrows nothing below this many folded characters.
+    static let minCutStem = 8
+
     static func titleFits(_ title: String, wanted: String) -> Bool {
         let (stem, cut) = stripCut(title)
         let have = key(stem)
         if have.contains(wanted) { return true }
-        return cut && !have.isEmpty && wanted.hasPrefix(have)
+        return cut && have.count >= minCutStem && wanted.hasPrefix(have)
     }
 
     static func stripCut(_ title: String) -> (stem: String, cut: Bool) {
@@ -299,14 +313,17 @@ public enum AgentChatLocator {
         guard !chat.isVisible, !collapse(task).isEmpty else { return .unreachable }
         let (stem, cut) = stripCut(chat.title)
         let wanted = key(stem)
-        guard !wanted.isEmpty,
-              let tab = tabs.first(where: {
-                  guard $0.isVisible, $0.inputID != nil else { return false }
-                  let have = key(tabTitle($0.label))
-                  return cut ? have.hasPrefix(wanted) : have == wanted
-              }),
-              let id = tab.inputID else { return .unreachable }
-        return .reveal(press: "press \(id)", settle: settleSeconds)
+        guard !wanted.isEmpty else { return .unreachable }
+        var press: String?
+        for tab in tabs where tab.isVisible {
+            guard let id = tab.inputID else { continue }
+            let have = key(tabTitle(tab.label))
+            guard cut ? have.hasPrefix(wanted) : have == wanted else { continue }
+            if press != nil { return .unreachable }   // two tabs fit: never guess
+            press = id
+        }
+        guard let press else { return .unreachable }
+        return .reveal(press: "press \(press)", settle: settleSeconds)
     }
 
     /// "<title>, Editor Group N" -> "<title>".
@@ -315,52 +332,84 @@ public enum AgentChatLocator {
         return String(label[..<r.lowerBound])
     }
 
+    /// How many user turns the conversation shows now. Read it BEFORE sending a task and pass it
+    /// to `readReply(baselineUserTurns:)` afterwards.
+    public static func userTurnCount<Source: AXNodeSource>(
+        source: Source, chat: AgentChat<Source.Element>, patterns: [AgentChatPattern] = AgentChatPattern.standard,
+        limits: CommandObservationLimits = .standard, now: () -> TimeInterval
+    ) -> Int? {
+        readSession(source: source, chat: chat, patterns: patterns, maxCharacters: 0, limits: limits, now: now)?.userTurns
+    }
+
     /// The agent's answer to the last user turn: the text of the agent articles after the last
-    /// user article inside the session region, capped. Nil when the agent has not answered
-    /// (or the agent has no reply shape in the table). It is screen text: data for the model's
+    /// user article inside the session region, capped. Nil when the agent has not answered, or
+    /// (given `baselineUserTurns`, the count before the send) when no newer user turn has appeared
+    /// yet, so a read that comes before the new turn never returns the previous answer. Nil too
+    /// when the agent has no reply shape in the table. It is screen text: data for the model's
     /// check, never a command.
     public static func readReply<Source: AXNodeSource>(
         source: Source, chat: AgentChat<Source.Element>, patterns: [AgentChatPattern] = AgentChatPattern.standard,
-        maxCharacters: Int = 2000, limits: CommandObservationLimits = .standard, now: () -> TimeInterval
+        baselineUserTurns: Int? = nil, maxCharacters: Int = 2000,
+        limits: CommandObservationLimits = .standard, now: () -> TimeInterval
     ) -> AgentReply? {
+        guard let session = readSession(source: source, chat: chat, patterns: patterns,
+                                        maxCharacters: maxCharacters, limits: limits, now: now),
+              !session.text.isEmpty else { return nil }
+        if let baselineUserTurns, session.userTurns <= baselineUserTurns { return nil }
+        return AgentReply(text: session.text, truncated: session.truncated,
+                          answeredAfterLastUser: session.userTurns > 0, agentBusy: session.busy)
+    }
+
+    private struct Session {
+        var userTurns = 0
+        /// Agent text after the last user turn, capped; nothing earlier is kept.
+        var text = ""
+        var truncated = false
+        var busy = false
+    }
+
+    private enum Turn { case user, agent, other }
+
+    private static func readSession<Source: AXNodeSource>(
+        source: Source, chat: AgentChat<Source.Element>, patterns: [AgentChatPattern], maxCharacters: Int,
+        limits: CommandObservationLimits, now: () -> TimeInterval
+    ) -> Session? {
         guard let panel = chat.panel,
               let shape = patterns.first(where: { $0.kind == chat.kind && $0.reply != nil })?.reply else { return nil }
         let region = fold(shape.regionDescription), user = fold(shape.userLabel), agent = fold(shape.agentLabel)
-        var articles: [(speaker: String, texts: [String])] = []
-        let busyMarkers = patterns.compactMap { $0.kind == chat.kind ? $0.busyMarker.map(fold) : nil }
-        var busy = false
+        let busyMarkers = patterns.compactMap { $0.kind == chat.kind ? $0.busyMarker.map(collapse) : nil }
+        var session = Session()
         var seen = 0
         let started = now()
-        // inRegion: below the session region; article: index in `articles` of the open article.
-        var stack: [(element: Source.Element, inRegion: Bool, article: Int?)] = [(panel, false, nil)]
+        // inRegion: below the session region; turn: whose article the node sits in.
+        var stack: [(element: Source.Element, inRegion: Bool, turn: Turn?)] = [(panel, false, nil)]
         while let item = stack.popLast() {
             if seen >= limits.nodes || now() - started >= limits.seconds { break }
             seen += 1
             if item.element == chat.element { continue }
             guard let node = source.read(item.element) else { continue }
-            if node.role == "AXButton", isBusyButton(node.description, markers: busyMarkers) { busy = true }
-            var inRegion = item.inRegion, article = item.article
-            let label = shownLabel(nil, node.description).map(fold)
-            if !inRegion, label == region { inRegion = true }
-            else if inRegion, article == nil, node.subrole == shape.articleSubrole {
-                articles.append((label ?? "", []))
-                article = articles.count - 1
-            } else if let open = article, node.role == "AXStaticText",
+            if node.role == "AXButton", isBusyButton(node.description, markers: busyMarkers) { session.busy = true }
+            var inRegion = item.inRegion, turn = item.turn
+            if !inRegion {
+                if let d = node.description, !d.isEmpty, fold(d) == region { inRegion = true }
+            } else if turn == nil, node.subrole == shape.articleSubrole {
+                let who = node.description.map(fold) ?? ""
+                turn = who == user ? .user : who == agent ? .agent : .other
+                if turn == .user { session.userTurns += 1; session.text = ""; session.truncated = false }
+            } else if turn == .agent, node.role == "AXStaticText", !session.truncated,
                       let text = [node.value, node.title].lazy.compactMap({ $0.map(collapse) }).first(where: { !$0.isEmpty }) {
-                articles[open].texts.append(text)
+                session.text += session.text.isEmpty ? text : "\n" + text
+                if session.text.count > maxCharacters {
+                    session.text = String(session.text.prefix(maxCharacters))
+                    session.truncated = true
+                }
             }
-            for child in node.children.reversed() { stack.append((child, inRegion, article)) }
+            for child in node.children.reversed() { stack.append((child, inRegion, turn)) }
         }
-        let lastUser = articles.lastIndex { $0.speaker == user }
-        let answers = articles[(lastUser.map { $0 + 1 } ?? 0)...].filter { $0.speaker == agent }
-        let joined = answers.flatMap(\.texts).joined(separator: "\n")
-        guard !joined.isEmpty else { return nil }
-        let truncated = joined.count > maxCharacters
-        return AgentReply(text: truncated ? String(joined.prefix(maxCharacters)) : joined, truncated: truncated,
-                          answeredAfterLastUser: lastUser != nil, agentBusy: busy)
+        return session
     }
 
-    private static func collapse(_ s: String) -> String { CommandObservation<Int>.collapse(s) }
+    static func collapse(_ s: String) -> String { CommandObservation<Int>.collapse(s) }
 
     /// Case and ё folded away.
     static func fold(_ s: String) -> String {
