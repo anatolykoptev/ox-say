@@ -555,6 +555,11 @@ func (p localHintProvider) hold() error {
 			return meeting.ErrHintHeld{Reason: reason}
 		}
 	}
+	if p.command && p.d.commandSeparate() {
+		// A command model of its own (cloud, or another local server) shares neither the dictation GPU, the memory
+		// the hold protects, nor the notes engine: only the session gate above applies.
+		return nil
+	}
 	if reason := p.d.hintHold(p.command); reason != "" {
 		return meeting.ErrHintHeld{Reason: reason}
 	}
@@ -593,6 +598,9 @@ func (p localHintProvider) stream(ctx context.Context, req meeting.Request, sent
 			}
 		}()
 	}
+	if ext := p.d.commandPinnedExternal(); ext != nil && p.command {
+		return p.streamExternal(ctx, ext, req, sent, onDelta)
+	}
 	if ext := p.d.notesExternalServer(ctx); ext != nil {
 		return p.streamExternal(ctx, ext, req, sent, onDelta)
 	}
@@ -607,6 +615,9 @@ func (p localHintProvider) streamExternal(ctx context.Context, ext *notesExterna
 	key, err := ext.Key()
 	if err != nil {
 		return err
+	}
+	if p.command && p.d.commandSeparate() {
+		return p.chatExternal(ctx, ext, key, req, sent, onDelta)
 	}
 	slotCtx, cancel := context.WithTimeout(ctx, hintExternalSlotWait)
 	err = p.d.takeNotesSlot(slotCtx, false)
@@ -624,6 +635,11 @@ func (p localHintProvider) streamExternal(ctx context.Context, ext *notesExterna
 		return err
 	}
 	defer p.d.notesReqSlot.release()
+	return p.chatExternal(ctx, ext, key, req, sent, onDelta)
+}
+
+// chatExternal is the admitted request to an external model server; the caller holds whatever slot the server needs.
+func (p localHintProvider) chatExternal(ctx context.Context, ext *notesExternal, key string, req meeting.Request, sent func(), onDelta func(string)) error {
 	ctx, done, err := p.admission(ctx)
 	if err != nil {
 		return err
