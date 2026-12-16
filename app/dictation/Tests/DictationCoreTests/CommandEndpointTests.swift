@@ -37,8 +37,8 @@ final class CommandEndpointTests: XCTestCase {
         XCTAssertEqual(run(["Нажми НА."]), [])
         XCTAssertEqual(run(["Скажи ЧТОБЫ."]), [])
         // ё folds to е: the list holds "моё"/"мое" under one spelling.
-        XCTAssertEqual(run(["Это было моё."]), [])
-        XCTAssertEqual(run(["Это было мое."]), [])
+        XCTAssertEqual(run(["Сделай это причём."]), [])
+        XCTAssertEqual(run(["Сделай это ПРИЧЕМ."]), [])
     }
 
     func testWordsThatCanEndACommandAreSentAtOnce() {
@@ -92,6 +92,8 @@ final class CommandEndpointTests: XCTestCase {
 
     func testMarkerMustStartTheSentenceAndBeWholeWord() {
         XCTAssertEqual(run(["Скажи что вернее всего да."]), [.sentence("Скажи что вернее всего да.")])
+        XCTAssertEqual(run(["Actually it works."]), [.sentence("Actually it works.")])
+        XCTAssertEqual(run(["I mean it."]), [.sentence("I mean it.")])
         XCTAssertEqual(run(["Actuallyness matters."]), [.sentence("Actuallyness matters.")])
     }
 
@@ -119,5 +121,59 @@ final class CommandEndpointTests: XCTestCase {
     func testEllipsisAndMixedTerminators() {
         XCTAssertEqual(run(["Ну?! Ладно… Открой Safari..."]),
                        [.sentence("Ну?!"), .sentence("Ладно…"), .sentence("Открой Safari...")])
+    }
+
+    // Gate review fixes (PR #837).
+
+    func testCancelledHeldSentenceIsDroppedWhenACorrectionFollows() {
+        XCTAssertEqual(run(["Открой Safari и. Нет, точнее открой Chrome."]), [.correction("открой Chrome.")])
+        XCTAssertEqual(run(["Open Safari and. Scratch that. Open Chrome."]),
+                       [.correction(""), .sentence("Open Chrome.")])
+    }
+
+    func testHeldCorrectionJoinsTheNextSentence() {
+        XCTAssertEqual(run(["Нет, точнее открой и. Chrome."]), [.correction("открой и. Chrome.")])
+    }
+
+    func testFinalFlushDropsHeldTextBeforeACorrectionTail() {
+        XCTAssertEqual(run([], final: "Открой Safari и. Нет, точнее закрой"), [.correction("закрой")])
+    }
+
+    func testPunctuationOnlySlicesAreNeverEmitted() {
+        XCTAssertEqual(run(["Открой Safari...", "Открой Safari....."]), [.sentence("Открой Safari...")])
+        XCTAssertEqual(run(["Открой Safari. ..."]), [.sentence("Открой Safari.")])
+        XCTAssertEqual(run([], final: "Открой Safari. ?!"), [.sentence("Открой Safari.")])
+    }
+
+    func testCommonCommandEndingsAreSentAtOnce() {
+        for text in ["Дай мне.", "Сделай то.", "Undo that.", "Turn it on.", "Log in.", "Open this.",
+                     "Покажи моё.", "Не надо, потом.", "Take my."] {
+            XCTAssertEqual(run([text]), [.sentence(text)], text)
+        }
+    }
+
+    func testDigitDotAtEndOfSnapshotWaitsUnlessFinal() {
+        XCTAssertEqual(run(["Поставь 3."]), [])
+        XCTAssertEqual(run(["Поставь 3.", "Поставь 3.5 градуса."]), [.sentence("Поставь 3.5 градуса.")])
+        XCTAssertEqual(run([], final: "Поставь 3."), [.sentence("Поставь 3.")])
+        XCTAssertEqual(run(["Поставь 3. Потом закрой."]), [.sentence("Поставь 3."), .sentence("Потом закрой.")])
+    }
+
+    func testSingleLetterAbbreviationsDoNotSplit() {
+        XCTAssertEqual(run(["Закрой окна, двери и т. д. Потом уходи."]),
+                       [.sentence("Закрой окна, двери и т. д. Потом уходи.")])
+        XCTAssertEqual(run(["Смотри e.g. вот это."]), [.sentence("Смотри e.g. вот это.")])
+    }
+
+    func testClosingQuoteOrBracketAfterTerminatorStillEndsTheSentence() {
+        XCTAssertEqual(run(["Скажи «открой Safari.» Потом закрой."]),
+                       [.sentence("Скажи «открой Safari.»"), .sentence("Потом закрой.")])
+        XCTAssertEqual(run(["Открой (Safari.) Закрой."]), [.sentence("Открой (Safari.)"), .sentence("Закрой.")])
+        XCTAssertEqual(run(["He said \"open it.\""]), [.sentence("He said \"open it.\"")])
+    }
+
+    func testActuallyIsAMarkerOnlyBeforeAComma() {
+        XCTAssertEqual(run(["Actually, open Chrome."]), [.correction("open Chrome.")])
+        XCTAssertEqual(run(["I mean, open Chrome."]), [.correction("open Chrome.")])
     }
 }
