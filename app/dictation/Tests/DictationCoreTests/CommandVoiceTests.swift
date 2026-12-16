@@ -176,11 +176,18 @@ final class CommandVoiceTests: XCTestCase {
         XCTAssertEqual(calls("correct:"), ["correct:add:Открой Safari", "correct:add:Найди погоду."])
     }
 
-    func testNothingIsSentWhileNothingRuns() async {
+    /// With no run going a partial is nothing, and the final is a task, as if typed; a lone stop word is not.
+    /// Mutation: CommandModeController.voiceFinal, drop the no-run branch -> RED.
+    func testAFinalWithNoRunStartsOneAndAPartialDoesNot() async {
         controller.voicePartial("Открой Safari.")
-        controller.voiceFinal("Открой Safari.")
         await settle()
         XCTAssertTrue(backend.calls.isEmpty)
+        controller.voiceFinal("Стоп.")
+        await settle()
+        XCTAssertTrue(backend.calls.isEmpty, "nothing to stop, and not a task")
+        controller.voiceFinal("Открой Safari.")
+        await settle()
+        XCTAssertEqual(backend.calls, ["run:Открой Safari."])
     }
 
     // MARK: order
