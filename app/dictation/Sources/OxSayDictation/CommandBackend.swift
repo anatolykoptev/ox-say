@@ -326,7 +326,7 @@ final class CommandRunControl: CommandStopControl {
 
 enum CommandBackendFactory {
     /// The session with every real seam. The stop key (⌃⇧Space) is exempt from "the person took control".
-    static func make(defaults: UserDefaults = .standard) -> CommandSession {
+    static func make(defaults: UserDefaults = .standard, client: CommandClient = .current()) -> CommandSession {
         let screen = CommandScreen()
         let sink: (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
         let release = ReleaseAll(poster: CommandReleasePoster(sink: sink))
@@ -346,7 +346,7 @@ enum CommandBackendFactory {
             focus: CommandFocusGate(ensure: { (try? await focus.ensureFocus()) != nil }, remember: { focus.remember() }),
             confirmGate: { question in await box.session?.confirm(question) ?? false })
         let session = CommandSession(
-            client: CommandClient.current(), runner: ExecutorRunner(executor: executor),
+            client: client, runner: ExecutorRunner(executor: executor),
             observe: { screen.observe() }, probe: { screen.probe() }, trusted: { AXIsProcessTrusted() },
             stop: CommandRunControl(stop: stop, hotkeys: hotkeys, focus: focus),
             window: CommandExclusiveWindow(hooks: {
