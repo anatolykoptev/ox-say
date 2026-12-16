@@ -140,6 +140,33 @@ final class CommandObservationTests: XCTestCase {
         ])
     }
 
+    /// The cut comes before the whitespace collapse, so a value that is a whole document is never collapsed in
+    /// full: 160 raw characters of "ab  " cut to 80 are 20 pairs, which collapse to 59 characters (not 80).
+    func testLabelIsCutBeforeItIsCollapsed() {
+        let t = FakeTree()
+        let doc = t.add("AXTextArea", value: String(repeating: "ab  ", count: 40))
+        let o = build(t, windows: [t.window("W", children: [doc])])
+        let expected = Array(repeating: "ab", count: 20).joined(separator: " ")
+        XCTAssertEqual(expected.count, 59)
+        XCTAssertEqual(treeLines(o), ["e1 AXTextArea \"\(expected)\""])
+        XCTAssertEqual(o.element(forLabel: String(repeating: "ab  ", count: 40)), .found(doc))
+    }
+
+    func testAKeptNodeUnderADroppedGroupIsIndentedUnderTheKeptAncestor() {
+        let t = FakeTree()
+        let b = t.add("AXButton", "B")
+        let dropped = t.add("AXGroup", children: [b]) // no label, not actionable: not in the text
+        let a = t.add("AXGroup", "A", children: [dropped])
+        let o = build(t, windows: [t.window("W", children: [a])])
+        XCTAssertEqual(treeLines(o), ["e1 AXGroup \"A\"", "  e2 AXButton \"B\""])
+    }
+
+    func testSelectedTextIsCappedAtTwoHundredCharacters() {
+        let t = FakeTree()
+        let o = build(t, windows: [t.window("W", children: [])], selected: String(repeating: "s", count: 500))
+        XCTAssertEqual(o.text.components(separatedBy: "\n")[3], "selected text: " + String(repeating: "s", count: 200))
+    }
+
     // MARK: budget
 
     func testBudgetKeepsFocusedSubtreeFirstThenActionableThenLabelledInDocumentOrder() {

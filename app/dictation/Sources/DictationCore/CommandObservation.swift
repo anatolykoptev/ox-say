@@ -104,9 +104,10 @@ public struct CommandObservation<Element: Equatable> {
         s.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
     }
 
-    /// A label as shown to the model and matched by `press "<label>"`.
+    /// A label as shown to the model and matched by `press "<label>"`. Cut first, then collapsed: a text area whose
+    /// value is a whole document must not be collapsed in full.
     static func clean(_ s: String) -> String {
-        collapse(String(collapse(s).prefix(maxLabel)))
+        collapse(String(s.prefix(maxLabel)))
     }
 
     private static func quoted(_ s: String) -> String {
@@ -202,9 +203,10 @@ public struct CommandObservation<Element: Equatable> {
     }
 
     private static func labelOf(_ node: AXNodeRead<Element>) -> String {
-        [node.title, node.description, node.value]
-            .compactMap { $0.map(clean) }
-            .first { !$0.isEmpty } ?? ""
+        for text in [node.title, node.description, node.value] {
+            if let text, case let label = clean(text), !label.isEmpty { return label }
+        }
+        return ""
     }
 
     /// The node as a candidate, or nil when it is invisible or neither actionable nor labelled.
