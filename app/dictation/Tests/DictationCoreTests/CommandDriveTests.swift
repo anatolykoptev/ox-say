@@ -32,6 +32,13 @@ final class CommandDriveTests: XCTestCase {
         XCTAssertEqual(parsed?.confirm, true)
     }
 
+    func testTraceFlagIsOptIn() {
+        XCTAssertEqual(ok(["--command-drive", "x"])?.trace, false)
+        let parsed = ok(["--command-drive", "--trace", "open", "Notes"])
+        XCTAssertEqual(parsed?.trace, true)
+        XCTAssertEqual(parsed?.request, "open Notes")
+    }
+
     func testDoubleDashEndsOptions() {
         XCTAssertEqual(ok(["--command-drive", "--", "--confirm", "x"])?.request, "--confirm x")
     }

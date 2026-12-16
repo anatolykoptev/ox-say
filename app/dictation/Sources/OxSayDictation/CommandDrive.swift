@@ -5,7 +5,7 @@ import DictationCore
 // focus gate and takeover detector) without the menu bar, the pill or a microphone. One JSON line per session state
 // goes to stdout; the exit code is 0 done, 1 stopped/failed/refused, 2 usage, 3 timeout. It acts on the real screen,
 // and a real person's input stops the run, as in the app. Usage and trace shape: DictationCore/CommandDriveArgs.swift.
-//   OxSayDictation --command-drive [--daemon http://127.0.0.1:8195] [--timeout 120] [--confirm no|yes] "<request>"
+//   OxSayDictation --command-drive [--daemon http://127.0.0.1:8195] [--timeout 120] [--confirm no|yes] [--trace] "<request>"
 
 enum CommandDrive {
     /// Never returns: runs the session on the main run loop (AX observers and timers need it) and exits with its status.
@@ -25,11 +25,23 @@ enum CommandDrive {
 
     private static func drive(_ args: CommandDriveArgs) async -> Int32 {
         let started = DispatchTime.now().uptimeNanoseconds
-        func elapsed() -> Int { Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000) }
-        func emit(_ line: String) { FileHandle.standardOutput.write(Data((line + "\n").utf8)) }
+        let elapsed: @Sendable () -> Int = { Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000) }
+        let emit: @Sendable (String) -> Void = { FileHandle.standardOutput.write(Data(($0 + "\n").utf8)) }
+        // --trace (dev only): the model's lines, each runner outcome and every observation.
+        let wrap: (CommandRunner) -> CommandRunner = { runner in
+            guard args.trace else { return runner }
+            return TracingRunner(inner: runner,
+                                 onLine: { n, text in emit(CommandDriveTrace.modelLine(text, n: n, tMs: elapsed())) },
+                                 onOutcome: { emit(CommandDriveTrace.outcome($0, tMs: elapsed())) })
+        }
+        var observe: (@Sendable (CommandObserved) -> Void)?
+        if args.trace {
+            observe = { (seen: CommandObserved) in emit(CommandDriveTrace.observation(seen.text, tMs: elapsed())) }
+        }
 
         let client = args.daemon.map { CommandClient(baseURL: $0) } ?? .current()
-        let session = CommandBackendFactory.make(client: client)
+        let onObserve = observe
+        let session = CommandBackendFactory.make(client: client, wrapRunner: wrap, onObserve: onObserve)
         let flags = Flags()
 
         let consumer = Task {
