@@ -555,7 +555,7 @@ func (p localHintProvider) hold() error {
 			return meeting.ErrHintHeld{Reason: reason}
 		}
 	}
-	if reason := p.d.liveHold(); reason != "" {
+	if reason := p.d.hintHold(p.command); reason != "" {
 		return meeting.ErrHintHeld{Reason: reason}
 	}
 	if p.d.notesJobs.Load() > 0 {
