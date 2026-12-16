@@ -83,12 +83,23 @@ public struct CommandObservation<Element: Equatable> {
     /// Set when a limit stopped the walk; the tree is then partial.
     public let cut: CommandObservationCut?
     private let elements: [Element]
+    private let labels: [String]
     private let byLabel: [String: [Element]]
 
     /// `e<N>` as printed in the text; nil for an unknown id.
     public func element(forID id: String) -> Element? {
         guard id.hasPrefix("e"), let n = Int(id.dropFirst()), n >= 1, n <= elements.count else { return nil }
         return elements[n - 1]
+    }
+
+    /// The label printed for `e<N>` (empty when the node has none); nil for an unknown id.
+    public func label(forID id: String) -> String? {
+        element(forID: id).map { _ in labels[Int(id.dropFirst())! - 1] }
+    }
+
+    /// The `e<N>` an element was printed under.
+    public func id(of element: Element) -> String? {
+        elements.firstIndex(of: element).map { "e\($0 + 1)" }
     }
 
     /// The element whose label is exactly `label` (after the same whitespace collapse),
@@ -176,6 +187,7 @@ public struct CommandObservation<Element: Equatable> {
         var depth: [Int: Int] = [:]
         var lines: [String] = []
         var elements: [Element] = []
+        var labels: [String] = []
         var byLabel: [String: [Element]] = [:]
         var focusedID = "none"
         for index in kept {
@@ -185,6 +197,7 @@ public struct CommandObservation<Element: Equatable> {
             let d = ancestor.map { depth[$0]! + 1 } ?? 0
             depth[index] = d
             elements.append(c.element)
+            labels.append(c.label)
             let id = "e\(elements.count)"
             if let f = focusedElement, c.element == f { focusedID = id }
             if !c.label.isEmpty { byLabel[c.label, default: []].append(c.element) }
@@ -199,7 +212,7 @@ public struct CommandObservation<Element: Equatable> {
             "tree:",
         ]
         return CommandObservation(text: (header + lines).joined(separator: "\n"), keptCount: lines.count,
-                                  seenCount: seen, cut: cut, elements: elements, byLabel: byLabel)
+                                  seenCount: seen, cut: cut, elements: elements, labels: labels, byLabel: byLabel)
     }
 
     private static func labelOf(_ node: AXNodeRead<Element>) -> String {
