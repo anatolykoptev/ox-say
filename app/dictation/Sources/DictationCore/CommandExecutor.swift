@@ -38,10 +38,6 @@ public protocol AXActions {
     func revalidate(_ element: ResolvedElement) -> String?
 }
 
-extension AXActions {
-    public func revalidate(_ element: ResolvedElement) -> String? { nil }
-}
-
 public protocol AppLauncher {
     /// Opens the app by name or bundle id and brings it to the front. False: no such app.
     func open(_ nameOrBundleID: String) async -> Bool

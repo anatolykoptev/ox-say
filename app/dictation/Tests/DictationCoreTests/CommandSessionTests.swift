@@ -340,6 +340,14 @@ final class CommandSessionTests: XCTestCase {
         XCTAssertEqual(r.client.all[3].state, [])
     }
 
+    /// Mutation: removing `lastFailure = nil` in the `.finished` case -> the second failure is flagged -> RED.
+    func testASuccessBetweenTwoIdenticalFailuresRestartsTheCount() async {
+        let r = rig([lines("a"), lines("b"), lines("c"), lines("done")],
+                    [failGo, .finished([]), failGo, .finished([.done(nil)])])
+        _ = await r.session.run(request: "go")
+        XCTAssertFalse(r.client.all[3].state.contains { $0.hasPrefix("repeated") })
+    }
+
     func testRepeatsAreMatchedOnNormalizedLinesAndBrokenByADifferentFailure() async {
         let other = RunOutcome.failed(line: "press e2", error: "press e2: action failed", notRun: [])
         let spaced = RunOutcome.failed(line: "PRESS  \"Go\"", error: "press \"Go\": no such element", notRun: [])

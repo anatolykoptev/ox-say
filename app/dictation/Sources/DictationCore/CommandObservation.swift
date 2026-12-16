@@ -127,6 +127,8 @@ public struct CommandObservation<Element: Equatable> {
         var scored: [(rank: Int, distance: Int, label: String)] = []
         for candidate in byLabel.keys {
             let folded = Self.fold(candidate)
+            // A one-letter label is a prefix of almost anything: it matches only itself.
+            if folded.count < 2 && folded != key { continue }
             if folded.hasPrefix(key) || key.hasPrefix(folded) || folded.contains(key) {
                 scored.append((0, abs(folded.count - key.count), candidate))
             } else if abs(folded.count - key.count) <= tolerance {

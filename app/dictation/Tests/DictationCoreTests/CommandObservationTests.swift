@@ -328,13 +328,14 @@ final class CommandObservationTests: XCTestCase {
         let b = tree.add("AXButton", "Opened file")
         let c = tree.add("AXButton", "Cancel")
         let d = tree.add("AXButton", "Ёлка")
-        let w = tree.window("W", children: [a, b, c, d])
+        let one = tree.add("AXButton", "O")
+        let w = tree.window("W", children: [a, b, c, d, one])
         let o = build(tree, windows: [w], focusedWindow: w)
         XCTAssertEqual(o.nearLabels(to: "ope", limit: 3), ["Open", "Opened file"])
         XCTAssertEqual(o.nearLabels(to: "opne", limit: 3), ["Open"])
         XCTAssertEqual(o.nearLabels(to: "елка", limit: 3), ["Ёлка"])
         XCTAssertEqual(o.nearLabels(to: "zzzzzz", limit: 3), [])
-        XCTAssertEqual(o.nearLabels(to: "o", limit: 1), ["Open"], "the limit holds")
+        XCTAssertEqual(o.nearLabels(to: "ope", limit: 1), ["Open"], "the limit holds")
     }
 
     func testTheSkeletonExistsOnlyWhenTheWalkWasCutAndTracksTheFocusedValue() {

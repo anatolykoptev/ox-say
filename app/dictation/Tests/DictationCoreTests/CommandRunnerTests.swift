@@ -22,6 +22,7 @@ final class CommandRunnerTests: XCTestCase {
         func focus(_ e: ResolvedElement) -> Bool { true }
         func setValue(_ e: ResolvedElement, to text: String) -> Bool { true }
         func scroll(_ e: ResolvedElement, dy: Int) -> Bool { true }
+        func revalidate(_ e: ResolvedElement) -> String? { nil }
         func open(_ nameOrBundleID: String) async -> Bool { true }
         func post(_ combo: KeyCombo) {}
         func type(_ text: String) {}
