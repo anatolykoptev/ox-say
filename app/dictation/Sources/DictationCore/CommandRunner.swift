@@ -26,6 +26,8 @@ public protocol CommandStopControl {
     func resume()
     /// A question waits for the person's answer (true) or no longer does (false): input then is not a pause.
     func waiting(_ on: Bool)
+    /// The person said to go on in the app that is in front now: keys go there, not to the app the run began in.
+    func adoptFrontmost()
     /// When the person last acted, on the session's clock; `-infinity` when never.
     var lastInput: TimeInterval { get }
 }
@@ -33,6 +35,7 @@ public protocol CommandStopControl {
 extension CommandStopControl {
     public func resume() {}
     public func waiting(_ on: Bool) {}
+    public func adoptFrontmost() {}
     public var lastInput: TimeInterval { -.infinity }
 }
 

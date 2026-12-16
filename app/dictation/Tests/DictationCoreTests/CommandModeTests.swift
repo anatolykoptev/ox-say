@@ -374,6 +374,9 @@ final class CommandPauseWiringTests: XCTestCase {
             .appendingPathComponent("Sources/OxSayDictation/CommandBackend.swift")
         let text = try String(contentsOf: url, encoding: .utf8)
         XCTAssertTrue(text.contains("stopped: { stop.halted }"))
+        XCTAssertTrue(text.contains("CommandInput(release: release, stopped: { stop.halted }, sink: sink)"),
+                      "a pause interrupts a long type, not only a stop")
+        XCTAssertTrue(text.contains("func adoptFrontmost() { focus.remember() }"))
         XCTAssertTrue(text.contains("onPause: { Task { await box.session?.pause() } }"))
         XCTAssertTrue(text.contains("func resume() { stop.resume() }"))
         XCTAssertTrue(text.contains("func waiting(_ on: Bool) { stop.waiting(on) }"))

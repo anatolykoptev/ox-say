@@ -246,7 +246,9 @@ final class StopControllerTests: XCTestCase {
 
 final class CommandEventMarkerTests: XCTestCase {
     func testMarkedEventIsOursAndMapsToOurs() throws {
-        let e = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: true))
+        // A private source and explicit flags: an event from live session state carries a modifier the person holds.
+        let e = try XCTUnwrap(CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: 53, keyDown: true))
+        e.flags = []
         XCTAssertFalse(CommandEventMarker.isOurs(e))
         XCTAssertEqual(CommandEvent(type: .keyDown, event: e, time: 1)?.isOurs, false)
         CommandEventMarker.mark(e)
