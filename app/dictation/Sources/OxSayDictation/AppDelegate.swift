@@ -194,6 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var commandMode: CommandModeController?
     private var commandSession: CommandSession?
     private var commandPill: CommandPillPresenter?
+    private var commandHighlight: CommandTargetHighlight?
     /// The status menu's «Шпаргалка» row: shows and hides the card.
     private let cueCardItem = NSMenuItem(title: L10nKey.menuCueCard.text,
                                         action: #selector(toggleCueCard), keyEquivalent: "")
@@ -546,7 +547,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The command session with its real pieces (accessibility actions, marked key poster, app launcher, event monitor
     /// tied to the run).
     private func makeCommandBackend() -> CommandSessionBackend? {
-        let session = CommandBackendFactory.make()
+        let highlight = CommandTargetHighlight()
+        commandHighlight = highlight
+        let session = CommandBackendFactory.make(highlight: highlight)
         commandSession = session
         return session
     }
@@ -568,6 +571,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.close()
             commandPill?.close()
             commandPill = nil
+            commandHighlight?.close()
+            commandHighlight = nil
             commandMode = nil
         }
     }

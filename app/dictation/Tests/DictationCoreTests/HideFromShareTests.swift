@@ -172,7 +172,7 @@ final class HideFromShareTests: XCTestCase {
             XCTAssertTrue(text[r.upperBound...].prefix(800).contains("PlateWindowSpec.apply(to: self)"),
                           "\(file): a NSPanel subclass is built without PlateWindowSpec.apply")
         }
-        XCTAssertEqual(panels, ["CommandPillPanel.swift", "CueCardPanel.swift"], "the core's overlay panels changed: classify the new one")
+        XCTAssertEqual(panels, ["CommandPillPanel.swift", "CueCardPanel.swift", "TargetOutlinePanel.swift"], "the core's overlay panels changed: classify the new one")
     }
 
     /// The pill's re-show paths keep asserting the spec (and so the setting): its show and watchdog. The surface's are
