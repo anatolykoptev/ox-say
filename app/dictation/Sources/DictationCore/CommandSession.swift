@@ -382,6 +382,7 @@ public actor CommandSession {
         var pending: CommandObserved?
         var unchanged = 0
         var lastFailure: (key: String, count: Int)?
+        var lastActions: (lines: [String], runs: Int)?
         var wantLook = false
         var final = SessionState.limit
         clearPause()
@@ -461,6 +462,7 @@ public actor CommandSession {
 
             var acted = lines.count
             var repeated = false
+            var actionRuns = 0
             switch outcome {
             case .stopped(let reason):
                 final = .stopped(reason)
@@ -470,12 +472,15 @@ public actor CommandSession {
                 // A failed line is an attempt even when it was the first: it counts toward the stuck check.
                 acted = max(1, lines.count - notRun.count - 1)
                 repeated = noteFailure(line: line, error: error, into: &lastFailure, state: &stateLines)
+                lastActions = nil
             case .invalid(let line, let error, let notRun):
                 stateLines = ["invalid: \(line): \(error)", "not run: \(notRun.count) lines"]
                 acted = 0
                 repeated = noteFailure(line: line, error: error, into: &lastFailure, state: &stateLines)
+                lastActions = nil
             case .finished(var events):
                 lastFailure = nil
+                actionRuns = noteActions(lines, into: &lastActions)
                 acted = max(0, lines.count - events.count)
                 if let index = events.firstIndex(where: { if case .done = $0 { return true } else { return false } }),
                    Self.changesState(before: lines) {
@@ -483,6 +488,7 @@ public actor CommandSession {
                     events.remove(at: index)
                     stateLines = [Self.doneIgnored]
                 }
+                if actionRuns == 2 { stateLines.append(Self.repeatedActions) }
                 var asked: String?
                 for event in events {
                     switch event {
@@ -518,7 +524,7 @@ public actor CommandSession {
             pending = after
             let comparable = after.cut == before.cut && after.stuckHash != nil && after.stuckHash == before.stuckHash
             unchanged = (acted >= 1 && comparable) ? unchanged + 1 : 0
-            if repeated || unchanged >= Self.stuckTurns {
+            if repeated || actionRuns >= 3 || unchanged >= Self.stuckTurns {
                 let question = repeated ? L10nKey.commandRepeated.text : L10nKey.commandStuck.text
                 guard let answer = await ask(question) else { final = .stopped(stopReason ?? .focusLost); break }
                 requestText = answer
@@ -526,6 +532,7 @@ public actor CommandSession {
                 pending = nil
                 unchanged = 0
                 lastFailure = nil
+                lastActions = nil
             }
         }
 
@@ -571,6 +578,7 @@ public actor CommandSession {
     }
 
     static let doneIgnored = "done ignored: verify after acting"
+    static let repeatedActions = "repeated: you ran the same actions twice; they are not getting closer to the goal; do something else or say done/ask"
     static let repeatedFailure = "repeated: this failed twice; use a different approach or ask"
 
     /// Counts consecutive identical failures (same line and error, case and spacing folded). The second adds a state
@@ -583,6 +591,22 @@ public actor CommandSession {
         last = (key, count)
         if count == 2 { state.append(Self.repeatedFailure) }
         return count >= 3
+    }
+
+    /// Counts consecutive turns whose action lines (everything but `say` and `wait`) are identical, as trimmed whole
+    /// lines. A say/wait-only turn leaves the count alone (returns 0). Returns how many turns in a row ran these actions.
+    private func noteActions(_ lines: [String], into last: inout (lines: [String], runs: Int)?) -> Int {
+        let actions = lines.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { line in
+            guard case .success(let command) = CommandParser.parse(line) else { return !line.isEmpty }
+            switch command {
+            case .say, .wait: return false
+            default: return true
+            }
+        }
+        guard !actions.isEmpty else { return 0 }
+        let runs = last?.lines == actions ? last!.runs + 1 : 1
+        last = (actions, runs)
+        return runs
     }
 
     /// Whether a line before the first `done` changes the screen: anything but `say`, `ask` and `wait`.

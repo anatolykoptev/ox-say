@@ -258,8 +258,8 @@ final class CommandSessionTests: XCTestCase {
 
     func testTheRunEndsAtTheTurnLimit() async {
         let r = rig([], [])
-        // Every turn sends a line, finishes without done, and the screen keeps changing.
-        r.client.scripts.with { $0 = Array(repeating: lines("press e1"), count: 40) }
+        // Every turn sends a different line, finishes without done, and the screen keeps changing.
+        r.client.scripts.with { $0 = (0..<40).map { lines("press e\($0)") } }
         let final = await r.session.run(request: "forever")
         XCTAssertEqual(final, .limit)
         XCTAssertEqual(r.client.all.count, 25)
@@ -300,7 +300,7 @@ final class CommandSessionTests: XCTestCase {
 
     /// An unreliable (cut) hash never counts as "nothing changed".
     func testACutObservationIsNeverStuck() async {
-        let r = rig([lines("press e1"), lines("press e1"), lines("press e1"), lines("press e1"), lines("done")],
+        let r = rig([lines("press e1"), lines("press e2"), lines("press e3"), lines("press e4"), lines("done")],
                     [.finished([]), .finished([]), .finished([]), .finished([]), .finished([.done(nil)])],
                     hash: { _ in 7 }, cut: true)
         let final = await r.session.run(request: "go")
@@ -323,9 +323,60 @@ final class CommandSessionTests: XCTestCase {
         XCTAssertEqual(r.client.all[3].request, "try the menu")
     }
 
+    // MARK: repeated actions
+
+    /// Mutation: dropping `actionRuns >= 3` from the stuck branch (the live loop: a changing screen never trips it) -> RED.
+    func testTheSameActionsThreeTurnsRunningAskTheUserEvenWhenTheScreenChanges() async {
+        let r = rig([lines("press e24"), lines("press e24"), lines("press e24"), lines("done")],
+                    [.finished([]), .finished([]), .finished([]), .finished([.done(nil)])], hash: { $0 })
+        let session = r.session
+        let run = Task { await session.run(request: "go") }
+        let stuck = L10nKey.commandStuck.text
+        await r.states.until { $0.contains(.asking(stuck)) }
+        XCTAssertTrue(r.states.all.contains(.asking(stuck)))
+        XCTAssertEqual(r.client.all.count, 3, "no fourth turn is burned before the person answers")
+        await session.answer("type it")
+        _ = await run.value
+        XCTAssertEqual(r.client.all[3].request, "type it")
+        XCTAssertEqual(r.client.all[3].state, [])
+    }
+
+    /// Mutation: making `noteActions` return 1 always (no comparison) -> the ask fires on a varied run -> RED.
+    func testADifferentActionEachTurnKeepsGoing() async {
+        let r = rig([lines("press e1"), lines("press e2"), lines("press e1"), lines("press e2"), lines("done")],
+                    [.finished([]), .finished([]), .finished([]), .finished([]), .finished([.done(nil)])], hash: { $0 })
+        let final = await r.session.run(request: "go")
+        XCTAssertEqual(final, .done(nil))
+        XCTAssertFalse(asking(r))
+        XCTAssertFalse(r.client.all.contains { $0.state.contains { $0.hasPrefix("repeated") } })
+    }
+
+    /// Mutation: removing the `actionRuns == 2` state line -> RED.
+    func testTheSecondIdenticalRunTellsTheModel() async {
+        let r = rig([lines("press e24"), lines("  press e24 "), lines("press e5"), lines("done")],
+                    [.finished([]), .finished([]), .finished([]), .finished([.done(nil)])], hash: { $0 })
+        _ = await r.session.run(request: "go")
+        XCTAssertFalse(r.client.all[1].state.contains { $0.hasPrefix("repeated") })
+        XCTAssertEqual(r.client.all[2].state.last, CommandSession.repeatedActions)
+        XCTAssertFalse(r.client.all[3].state.contains { $0.hasPrefix("repeated") })
+    }
+
+    /// Say and wait lines are not actions: the same press around different speech still repeats.
+    func testSayAndWaitLinesDoNotBreakARepeat() async {
+        let r = rig([lines("press e24", "say : one"), lines("say : two", "press e24", "wait 1"), lines("press e24"), lines("done")],
+                    [.finished([]), .finished([]), .finished([]), .finished([.done(nil)])], hash: { $0 })
+        let session = r.session
+        let run = Task { await session.run(request: "go") }
+        let stuck = L10nKey.commandStuck.text
+        await r.states.until { $0.contains(.asking(stuck)) }
+        XCTAssertTrue(r.states.all.contains(.asking(stuck)))
+        await session.answer("x")
+        _ = await run.value
+    }
+
     func testAChangeOrAQuietTurnDoesNotCountAsStuck() async {
         // Two unchanged turns, then a changed screen, then turns that ran nothing: never three in a row.
-        let r = rig([lines("press e1"), lines("press e1"), lines("press e1"), .events([.done(lines: 0)]), .events([.done(lines: 0)]),
+        let r = rig([lines("press e1"), lines("press e2"), lines("press e3"), .events([.done(lines: 0)]), .events([.done(lines: 0)]),
                      .events([.done(lines: 0)]), lines("done")],
                     [.finished([]), .finished([]), .finished([]), .finished([.done(nil)])],
                     hash: { $0 >= 12 ? $0 : 7 })
@@ -440,7 +491,7 @@ final class CommandSessionTests: XCTestCase {
     }
 
     func testACutWalkWithAChangingSkeletonIsNotStuck() async {
-        let r = rig([lines("press e1"), lines("press e1"), lines("press e1"), lines("press e1"), lines("done")],
+        let r = rig([lines("press e1"), lines("press e2"), lines("press e3"), lines("press e4"), lines("done")],
                     [.finished([]), .finished([]), .finished([]), .finished([]), .finished([.done(nil)])],
                     hash: { _ in 7 }, cut: true, skeleton: { $0 })
         let final = await r.session.run(request: "go")
