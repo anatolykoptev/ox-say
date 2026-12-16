@@ -34,7 +34,10 @@ final class CommandSessionTests: XCTestCase {
                 switch script {
                 case .events(let events): events.forEach { c.yield($0) }; c.finish()
                 case .fail(let error): c.finish(throwing: error)
-                case .hang(let lines): lines.forEach { c.yield(.line($0)) }
+                case .hang(let lines):
+                    lines.forEach { c.yield(.line($0)) }
+                    // A regression that forgets to cancel the stream fails by assertion after 6 s instead of hanging.
+                    Task { try? await Task.sleep(nanoseconds: 6_000_000_000); c.finish() }
                 }
             }
         }
@@ -53,7 +56,9 @@ final class CommandSessionTests: XCTestCase {
             received.with { $0.append(got) }
             // Only the first run hangs: the test stops it.
             if hang, received.with({ $0.count }) == 1 {
-                while !Task.isCancelled { try? await Task.sleep(nanoseconds: 5_000_000) }
+                // Gives up after 6 s: a missing cancel fails an assertion instead of hanging the suite.
+                let give = Date().addingTimeInterval(6)
+                while !Task.isCancelled, Date() < give { try? await Task.sleep(nanoseconds: 5_000_000) }
                 return .stopped(.focusLost)
             }
             return outcomes.with { $0.isEmpty ? .finished([]) : $0.removeFirst() }
@@ -454,6 +459,29 @@ final class CommandSessionTests: XCTestCase {
             events.with { $0.append(command) }
             return .exited(0)
         }
+    }
+
+    private final class SlowHook: HookRunner, @unchecked Sendable {
+        func run(_ command: String, timeout: TimeInterval) async -> HookResult {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            return .exited(0)
+        }
+    }
+
+    /// A stop does not wait out the start hook. Mutation: awaiting `ready.value` directly -> the run lasts the 5 s -> RED.
+    func testAStopDoesNotWaitForASlowStartHook() async {
+        let window = CommandExclusiveWindow(hooks: { ("START", "") }, runner: SlowHook(), sleep: { _ in
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+        }, log: { _ in })
+        let r = rig([lines("done")], [.finished([.done(nil)])], window: window)
+        let session = r.session
+        let started = Date()
+        let run = Task { await session.run(request: "x") }
+        await r.states.until { $0.contains(.observing) }
+        await session.stop(.userStopped)
+        let final = await run.value
+        XCTAssertEqual(final, .stopped(.userStopped))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
     }
 
     func testTheStartHookRunsBeforeTheFirstTurnAndOnlyOncePerWindow() async {
