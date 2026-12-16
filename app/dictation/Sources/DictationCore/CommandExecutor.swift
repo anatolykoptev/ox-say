@@ -142,6 +142,9 @@ public final class CommandExecutor {
     /// `wait until` looks at the screen this often.
     public static let waitPollMilliseconds = 500
     public static let waitFullReadMilliseconds = 2_000
+    /// `text` waits this long for an editable focus, polling at the settle poll interval.
+    static let editableFocusMilliseconds = 1_000
+    static let editableFocusPollMilliseconds = Int((CommandSession.settlePoll * 1_000).rounded())
 
     private let resolver: ElementResolver
     private let ax: AXActions
@@ -286,6 +289,9 @@ public final class CommandExecutor {
             let command_ = String(((lastTyped ?? "") + text).prefix(Self.typedMemory))
             if let refusal = await gate(command, label: command_, modelQuestion: modelQuestion, focus: focus) { return refusal }
             if let lost = await focusLost() { return lost }
+            if !(await focusIsEditable()) {
+                return .error("text: nothing editable has keyboard focus; click or focus the field first")
+            }
             if text.count > Self.pasteThreshold { keys.paste(text) } else { keys.type(text) }
             lastTyped = command_
             return .ok
@@ -398,6 +404,18 @@ public final class CommandExecutor {
     private func focusLost() async -> Outcome? {
         guard let focus, !(await focus.ensure()) else { return nil }
         return .error("could not return focus to the app the run started in")
+    }
+
+    /// `text` is keystrokes: into a list they act as type-to-select. A field that opens just after an action (a rename
+    /// editor) may not hold focus yet, so poll for it up to `editableFocusMilliseconds`.
+    private func focusIsEditable() async -> Bool {
+        var waited = 0
+        while !environment.focus.isEditable {
+            if waited >= Self.editableFocusMilliseconds || stopped() { return false }
+            await clock.sleep(milliseconds: Self.editableFocusPollMilliseconds)
+            waited += Self.editableFocusPollMilliseconds
+        }
+        return true
     }
 
     /// The confirm an action needs: the policy's own question when it has one, else the model's `confirm` text.

@@ -30,14 +30,25 @@ public struct FocusSnapshot: Equatable {
     public var elementDescription: String?
     /// The focused window has unsaved changes.
     public var documentEdited: Bool
+    /// The focused element says it takes text: AXEditable is true or its AXValue is settable.
+    public var acceptsText: Bool
 
     public init(windowTitle: String? = nil, elementRole: String? = nil, elementDescription: String? = nil,
-                documentEdited: Bool = false) {
+                documentEdited: Bool = false, acceptsText: Bool = false) {
         self.windowTitle = windowTitle
         self.elementRole = elementRole
         self.elementDescription = elementDescription
         self.documentEdited = documentEdited
+        self.acceptsText = acceptsText
     }
+
+    /// Typing would land in a text field: a text role, or an element that reports itself editable.
+    public var isEditable: Bool {
+        if let elementRole, Self.textRoles.contains(elementRole) { return true }
+        return acceptsText
+    }
+
+    private static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXWebArea"]
 }
 
 /// An action the executor never runs, whatever the model or the user says.

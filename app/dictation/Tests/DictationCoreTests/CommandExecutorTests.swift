@@ -19,7 +19,7 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
     var focusedIsMessageComposer = false
     var isSecureInputOn = false
     var focusReads = 0
-    private var storedFocus = FocusSnapshot()
+    private var storedFocus = FocusSnapshot(elementRole: "AXTextField")
     var focus: FocusSnapshot {
         get { focusReads += 1; return storedFocus }
         set { storedFocus = newValue }
@@ -60,7 +60,14 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
     func type(_ text: String) { calls.append("type \(text)") }
     func paste(_ text: String) { calls.append("paste \(text.count)") }
     func settle() async { calls.append("settle") }
-    func sleep(milliseconds: Int) async { calls.append("sleep \(milliseconds)"); tick += 1 }
+    /// Runs after each sleep with the total slept so far: lets a test change the screen while the executor waits.
+    var onSleep: ((World, Int) -> Void)?
+    private var slept = 0
+    func sleep(milliseconds: Int) async {
+        calls.append("sleep \(milliseconds)"); tick += 1
+        slept += milliseconds
+        onSleep?(self, slept)
+    }
     func symbolicHotKeys() -> [String: Any]? {
         ["64": ["enabled": true, "value": ["parameters": [102, 3, 262144], "type": "standard"] as [String: Any]] as [String: Any],
          "65": ["enabled": false] as [String: Any]]
@@ -181,6 +188,37 @@ final class CommandExecutorTests: XCTestCase {
         result = await w.executor().run(lines: ["key enter"])
         XCTAssertEqual(result.failure?.error, "key: secure input is on")
         XCTAssertTrue(w.calls.isEmpty)
+    }
+
+    /// Mutation: dropping `focusIsEditable()` before typing -> text goes to the list while the rename editor is
+    /// still opening -> RED.
+    func testTextWaitsForAnEditableFocusThatAppearsLate() async {
+        let w = World()
+        w.focus = FocusSnapshot(elementRole: "AXOutline")
+        w.onSleep = { w, slept in if slept >= 300 { w.focus = FocusSnapshot(elementRole: "AXTextField") } }
+        let result = await w.executor().run(lines: ["text : test-folder"])
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(w.calls, ["sleep 150", "sleep 150", "type test-folder"])
+    }
+
+    /// Mutation: typing anyway when nothing editable ever shows up -> RED.
+    func testTextWithNoEditableFocusErrorsAfterOneSecondAndTypesNothing() async {
+        let w = World()
+        w.focus = FocusSnapshot(elementRole: "AXOutline")
+        let result = await w.executor().run(lines: ["text : test-folder", "key enter"])
+        XCTAssertEqual(result.failure?.error, "text: nothing editable has keyboard focus; click or focus the field first")
+        XCTAssertEqual(result.failure?.notRun, ["key enter"])
+        XCTAssertEqual(w.calls.filter { $0.hasPrefix("sleep") }.count, 7)
+        XCTAssertFalse(w.calls.contains { $0.hasPrefix("type") || $0.hasPrefix("paste") })
+    }
+
+    func testEditableMeansATextRoleOrAFlaggedElement() {
+        for role in ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXWebArea"] {
+            XCTAssertTrue(FocusSnapshot(elementRole: role).isEditable, role)
+        }
+        XCTAssertTrue(FocusSnapshot(elementRole: "AXGroup", acceptsText: true).isEditable)
+        XCTAssertFalse(FocusSnapshot(elementRole: "AXOutline").isEditable)
+        XCTAssertFalse(FocusSnapshot().isEditable)
     }
 
     func testLongTextGoesThroughThePastePath() async {
@@ -451,11 +489,11 @@ final class CommandExecutorTests: XCTestCase {
         for line in ["press e1", "text : a", "key cmd+n", "hotkey spotlight_window", "focus e3", "set e3 : x"] {
             w.focusReads = 0
             _ = await w.executor().run(lines: [line])
-            XCTAssertEqual(w.focusReads, 1, line)
+            XCTAssertEqual(w.focusReads, line.hasPrefix("text") ? 2 : 1, line + " (text reads once more: is the focus editable)")
         }
         w.focusReads = 0
         _ = await w.executor().run(lines: ["confirm \"ok?\"; text : a"])
-        XCTAssertEqual(w.focusReads, 2, "one before the confirm's refusal check is skipped; one read by the run, one after the answer")
+        XCTAssertEqual(w.focusReads, 3, "one before the confirm's refusal check is skipped; one read by the run, one after the answer")
     }
 
     func testConsecutiveTextChunksAreAppendedAndAnActionClearsThem() async {
