@@ -17,6 +17,11 @@ final class CommandScreen: @unchecked Sendable, ScreenTextSource {
 
     /// One full read of the frontmost window. Runs on the session's executor, never on the main thread.
     func observe() -> CommandObserved {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return CommandObserved(text: "frontmost: none", hash: 0) }
+        if ConfirmPolicy.isWithheld(bundleID: app.bundleIdentifier, windowTitle: nil) {
+            lock.lock(); current = nil; lock.unlock()
+            return CommandObserved(text: ConfirmPolicy.withheldLine, hash: 0)
+        }
         guard let observation = build() else { return CommandObserved(text: "frontmost: none", hash: 0) }
         lock.lock(); current = observation; lock.unlock()
         return CommandObserved(text: observation.text, hash: observation.text.hashValue, cut: observation.cut != nil)
@@ -43,7 +48,8 @@ final class CommandScreen: @unchecked Sendable, ScreenTextSource {
         return CommandObservation.build(
             source: AXUIElementNodeSource(), appName: app.localizedName ?? "", windows: anchors.windows,
             focusedWindow: anchors.focusedWindow, focusedElement: anchors.focusedElement,
-            selectedText: selected as? String, now: clock)
+            selectedText: selected as? String, menuBar: AXUIElementNodeSource.menuBar(pid: pid),
+            bundleID: app.bundleIdentifier, now: clock)
     }
 
     /// The cheap read the settle wait polls: no tree walk, only what moves when a screen changes (the frontmost app,
@@ -94,7 +100,11 @@ struct CommandAX: AXActions {
         case "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox": action = kAXConfirmAction
         default: action = kAXPressAction
         }
-        return AXUIElementPerformAction(element, action as CFString) == .success
+        // The role's own action when the element offers it, else a plain press.
+        var names: CFArray?
+        AXUIElementCopyActionNames(element, &names)
+        let offered = (names as? [String]) ?? []
+        return AXUIElementPerformAction(element, (offered.contains(action) ? action : kAXPressAction) as CFString) == .success
     }
 
     func focus(_ e: ResolvedElement) -> Bool {
@@ -177,7 +187,9 @@ struct CommandAX: AXActions {
 
 struct CommandLauncher: AppLauncher {
     private func appURL(_ nameOrBundleID: String) -> URL? {
-        NSWorkspace.shared.urlForApplication(withBundleIdentifier: nameOrBundleID)
+        // A name or a bundle id, never a path: the model must not open an arbitrary file.
+        guard !nameOrBundleID.contains("/"), !nameOrBundleID.contains("..") else { return nil }
+        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: nameOrBundleID)
             ?? ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities"]
                 .map { URL(fileURLWithPath: "\($0)/\(nameOrBundleID).app") }
                 .first { FileManager.default.fileExists(atPath: $0.path) }
@@ -209,6 +221,31 @@ struct CommandWorld: CommandEnvironment {
     /// Chat and mail apps are covered by the policy's own list; a composer in any other app is not detected yet.
     var focusedIsMessageComposer: Bool { false }
     var isSecureInputOn: Bool { IsSecureEventInputEnabled() }
+    var focus: FocusSnapshot {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return FocusSnapshot() }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.3)
+        func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+        }
+        func element(_ name: String) -> AXUIElement? {
+            guard let value = attribute(root, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+            return (value as! AXUIElement)
+        }
+        var snapshot = FocusSnapshot()
+        if let window = element(kAXFocusedWindowAttribute) {
+            snapshot.windowTitle = attribute(window, kAXTitleAttribute) as? String
+            // Best effort: the flag is not documented and many apps do not set it.
+            snapshot.documentEdited = ["AXEdited", "AXDocumentEdited"].contains { (attribute(window, $0) as? NSNumber)?.boolValue == true }
+        }
+        if let focused = element(kAXFocusedUIElementAttribute) {
+            snapshot.elementRole = attribute(focused, kAXRoleAttribute) as? String
+            snapshot.elementDescription = (attribute(focused, kAXDescriptionAttribute) as? String)
+                ?? (attribute(focused, kAXTitleAttribute) as? String)
+        }
+        return snapshot
+    }
     var language: CommandLanguage { Locale.preferredLanguages.first?.lowercased().hasPrefix("ru") == true ? .ru : .en }
 }
 
@@ -228,19 +265,34 @@ final class SystemHotKeys: SymbolicHotKeySource, @unchecked Sendable {
     }
 }
 
+/// Seam over NSWorkspace for the focus gate.
+struct WorkspaceFocus: FocusSystem {
+    func frontmost() -> FocusApp? {
+        NSWorkspace.shared.frontmostApplication.map {
+            FocusApp(pid: $0.processIdentifier, bundleID: $0.bundleIdentifier, name: $0.localizedName ?? "")
+        }
+    }
+    func activate(_ app: FocusApp) {
+        NSRunningApplication(processIdentifier: app.pid)?.activate()
+    }
+}
+
 /// The stop layer's lifetime for a run: its monitor lives from `start` to `finish` and no longer.
 final class CommandRunControl: CommandStopControl {
     private let stop: StopController
     private let monitor = CommandEventMonitor()
     private let hotkeys: SystemHotKeys
+    private let focus: FocusRestore
 
-    init(stop: StopController, hotkeys: SystemHotKeys) {
+    init(stop: StopController, hotkeys: SystemHotKeys, focus: FocusRestore) {
         self.stop = stop
         self.hotkeys = hotkeys
+        self.focus = focus
     }
 
     func start() {
         hotkeys.reset()
+        focus.remember()
         stop.start()
         let stop = self.stop
         _ = monitor.start { [weak stop] event in stop?.feed(event) }
@@ -264,16 +316,18 @@ enum CommandBackendFactory {
         let hotkeys = SystemHotKeys()
         let world = CommandWorld()
         let settlerBox = SettlerBox()
+        let focus = FocusRestore(system: WorkspaceFocus())
         let executor = CommandExecutor(
             resolver: ObservationResolver(current: { screen.observation }), ax: CommandAX(screen: screen),
-            launcher: CommandLauncher(), keys: CommandInput(release: release, sink: sink),
+            launcher: CommandLauncher(), keys: CommandInput(release: release, stopped: { stop.reason != nil }, sink: sink),
             hotkeys: HotkeyTable(source: hotkeys), environment: world, settler: settlerBox, clock: SleepClock(), screen: screen,
             stopped: { stop.reason != nil },
+            focus: CommandFocusGate(ensure: { (try? await focus.ensureFocus()) != nil }, remember: { focus.remember() }),
             confirmGate: { question in await box.session?.confirm(question) ?? false })
         let session = CommandSession(
             client: CommandClient.current(), runner: ExecutorRunner(executor: executor),
             observe: { screen.observe() }, probe: { screen.probe() }, trusted: { AXIsProcessTrusted() },
-            stop: CommandRunControl(stop: stop, hotkeys: hotkeys),
+            stop: CommandRunControl(stop: stop, hotkeys: hotkeys, focus: focus),
             window: CommandExclusiveWindow(hooks: {
                 (CommandModeSettings.startHook(defaults), CommandModeSettings.endHook(defaults))
             }))

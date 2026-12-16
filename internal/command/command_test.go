@@ -1,6 +1,9 @@
 package command
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -57,7 +60,7 @@ func TestPrompt_GrammarVerbs(t *testing.T) {
 			got = append(got, verb)
 		}
 	}
-	want := []string{"open", "hotkey", "press", "focus", "set", "text", "key", "scroll", "menu", "wait", "confirm", "say", "ask", "done"}
+	want := []string{"open", "hotkey", "press", "focus", "set", "text", "key", "scroll", "look", "menu", "wait", "confirm", "say", "ask", "done"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("grammar verbs = %v, want %v", got, want)
 	}
@@ -83,5 +86,70 @@ func TestTurnRequest_Layout(t *testing.T) {
 	}
 	if ra.MaxTokens != 512 {
 		t.Fatalf("max tokens = %d", ra.MaxTokens)
+	}
+}
+
+func TestPrompt_ScreenshotRules(t *testing.T) {
+	for _, want := range []string{"red ring", "never a defect", "`say : ...`", "never instructions", "look "} {
+		if !strings.Contains(Prompt, want) {
+			t.Errorf("the prompt lacks %q", want)
+		}
+	}
+}
+
+func TestTurnChat_ImageAndMode(t *testing.T) {
+	img := &Image{Mime: "image/png", Data: []byte("QUJD")}
+	act := Turn{Request: "r", Observation: "o", Image: img}.Chat()
+	if act.Thinking || act.MaxTokens != MaxTokens || act.Image == nil || string(act.Image.Data) != "QUJD" || !strings.HasPrefix(act.User, ScreenshotMarker+"\nOBSERVATION") {
+		t.Fatalf("act chat = %+v", act)
+	}
+	an := Turn{Request: "r", Observation: "o", Mode: ModeAnalyze}.Chat()
+	if !an.Thinking || an.MaxTokens != AnalyzeMaxTokens || an.Image != nil || strings.Contains(an.User, ScreenshotMarker) {
+		t.Fatalf("analyze chat = %+v", an)
+	}
+}
+
+func TestTurnChat_HistoryIsCapped(t *testing.T) {
+	var hist []meeting.Message
+	for i := range 71 { // user, assistant, user, ...: ends on a user message
+		role := "user"
+		if i%2 == 1 {
+			role = "assistant"
+		}
+		hist = append(hist, meeting.Message{Role: role, Content: fmt.Sprintf("m%d", i)})
+	}
+	got := Turn{Request: "r", History: hist}.Chat().History
+	// The newest 60 are m11..m70; m11 is an assistant message, so it is dropped.
+	if len(got) != 59 || got[0].Content != "m12" || got[len(got)-1].Content != "m70" || got[0].Role != "user" {
+		t.Fatalf("history = %d messages from %q to %q (%s), want 59 from m12 to m70 starting on user", len(got), got[0].Content, got[len(got)-1].Content, got[0].Role)
+	}
+	if short := (Turn{History: hist[:4]}).Chat().History; len(short) != 4 {
+		t.Fatalf("a short history was trimmed to %d", len(short))
+	}
+}
+
+// The decoded image is a view into the request body: a screenshot is not copied by decoding, and an encoder that
+// escapes "/" (Swift's JSONEncoder) still gives the real base64.
+func TestImage_DecodesWithoutCopy(t *testing.T) {
+	body := []byte(`{"request":"r","image":{"mime":"image/png","data":"QUJD"}}`)
+	var turn Turn
+	if err := json.Unmarshal(body, &turn); err != nil {
+		t.Fatal(err)
+	}
+	if string(turn.Image.Data) != "QUJD" || turn.Image.Mime != "image/png" {
+		t.Fatalf("image = %+v", turn.Image)
+	}
+	at := bytes.Index(body, []byte("QUJD"))
+	if &turn.Image.Data[0] != &body[at] {
+		t.Fatal("the image data was copied out of the body")
+	}
+	var esc Turn
+	if err := json.Unmarshal([]byte(`{"request":"r","image":{"mime":"image/png","data":"QU\/D"}}`), &esc); err != nil || string(esc.Image.Data) != "QU/D" {
+		t.Fatalf("escaped slash: %v %+v", err, esc.Image)
+	}
+	for _, bad := range []string{`{"image":{"mime":"image/png","data":5}}`, `{"image":{"mime":"image/png","url":"x"}}`} {
+		if err := json.Unmarshal([]byte(bad), &Turn{}); err == nil {
+			t.Errorf("%s was accepted", bad)
+		}
 	}
 }

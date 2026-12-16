@@ -192,6 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Command mode, alive only while the daemon's flag is on: the controller (it registers ⌃⇧Space and lets it go with
     /// it) and the pill panel are made when it turns on and released when it turns off.
     private var commandMode: CommandModeController?
+    private var commandSession: CommandSession?
     private var commandPill: CommandPillPresenter?
     /// The status menu's «Шпаргалка» row: shows and hides the card.
     private let cueCardItem = NSMenuItem(title: L10nKey.menuCueCard.text,
@@ -441,6 +442,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         soundWhileDictating.dictationStateChanged(.idle)
         soundWhileDictating.drain(timeout: 3)
         output.settle()
+        // The end hook of command mode's exclusive model window must not wait for a timer that dies with the app.
+        endCommandWindow(timeout: 3)
+    }
+
+    /// Runs the end hook now if the window is open, waiting at most `timeout` seconds.
+    private func endCommandWindow(timeout: TimeInterval) {
+        guard let session = commandSession else { return }
+        let done = DispatchSemaphore(value: 0)
+        Task.detached { await session.endWindow(); done.signal() }
+        _ = done.wait(timeout: .now() + timeout)
     }
 
     /// Registers the dictation key. `ShortcutRegistration.run` decides the
@@ -531,7 +542,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// The command session with its real pieces (accessibility actions, marked key poster, app launcher, event monitor
     /// tied to the run).
-    private func makeCommandBackend() -> CommandSessionBackend? { CommandBackendFactory.make() }
+    private func makeCommandBackend() -> CommandSessionBackend? {
+        let session = CommandBackendFactory.make()
+        commandSession = session
+        return session
+    }
 
     /// The daemon's command-mode flag, as read or saved: the session, its key and the pill follow it, and the app keeps
     /// a copy so the key works at the next launch before the daemon answers.
@@ -544,6 +559,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             commandPill = CommandPillPresenter(controller: controller)
             commandMode = controller
         } else if !on, let controller = commandMode {
+            endCommandWindow(timeout: 3)
+            commandSession = nil
             controller.close()
             commandPill?.close()
             commandPill = nil

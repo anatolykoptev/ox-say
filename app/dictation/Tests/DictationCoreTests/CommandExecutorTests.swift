@@ -15,6 +15,13 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
     var frontmostBundleID: String?
     var focusedIsMessageComposer = false
     var isSecureInputOn = false
+    var focusReads = 0
+    private var storedFocus = FocusSnapshot()
+    var focus: FocusSnapshot {
+        get { focusReads += 1; return storedFocus }
+        set { storedFocus = newValue }
+    }
+    /// Runs when the user is asked, before the answer returns: lets a test move the screen during a confirm.
     var language = CommandLanguage.en
     var questions: [String] = []
     var answer = true
@@ -54,9 +61,9 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
          "65": ["enabled": false] as [String: Any]]
     }
 
-    func executor(stopped: @escaping () -> Bool = { false }) -> CommandExecutor {
+    func executor(stopped: @escaping () -> Bool = { false }, focus: CommandFocusGate? = nil) -> CommandExecutor {
         CommandExecutor(resolver: self, ax: self, launcher: self, keys: self, hotkeys: HotkeyTable(source: self),
-                        environment: self, settler: self, clock: self, screen: self, stopped: stopped,
+                        environment: self, settler: self, clock: self, screen: self, stopped: stopped, focus: focus,
                         confirmGate: { [unowned self] question in
                             questions.append(question)
                             calls.append("confirm")
@@ -241,6 +248,24 @@ final class CommandExecutorTests: XCTestCase {
         XCTAssertNil(result.failure)
     }
 
+    /// Mutation: dropping `focusLost()` before a key -> the key goes into the wrong app -> RED.
+    func testKeysAreNotPostedWhenTheRunsAppWillNotComeBack() async {
+        let w = World()
+        let gate = CommandFocusGate(ensure: { false }, remember: {})
+        let result = await w.executor(focus: gate).run(lines: ["key cmd+n", "text : hi", "hotkey spotlight_window", "press e1"])
+        XCTAssertEqual(result.failure?.error, "could not return focus to the app the run started in")
+        XCTAssertTrue(w.calls.isEmpty)
+    }
+
+    func testAnAppTheRunOpenedBecomesTheOneKeysGoTo() async {
+        let w = World()
+        var remembered = 0
+        let gate = CommandFocusGate(ensure: { true }, remember: { remembered += 1 })
+        _ = await w.executor(focus: gate).run(lines: ["open Notes", "key cmd+n"])
+        XCTAssertEqual(remembered, 1)
+        XCTAssertEqual(w.calls, ["open Notes", "post 45/8"])
+    }
+
     func testAStopDuringAConfirmPostsNothing() async {
         let w = World()
         var stop = false
@@ -264,6 +289,162 @@ final class CommandExecutorTests: XCTestCase {
         let w = World()
         _ = await w.executor().run(lines: ["text : 4111 1111 1111 1111", "set e3 : 4111111111111111"])
         XCTAssertEqual(w.calls, ["confirm", "type 4111 1111 1111 1111", "confirm", "set e3 4111111111111111"])
+    }
+
+    // MARK: Safety v2
+
+    func testWithheldWindowRefusesEveryActionAndNeverAsks() async {
+        let w = World()
+        w.focus = FocusSnapshot(windowTitle: "Bank - Private Browsing")
+        let result = await w.executor().run(lines: ["press e1", "focus e3", "set e3 : x", "text : hello", "key cmd+n", "hotkey spotlight_window",
+                                                    "confirm \"sure?\"; press e1"])
+        XCTAssertEqual(result.failure?.error, "window withheld: private")
+        for line in ["press e1", "focus e3", "set e3 : x", "text : hello", "key cmd+n", "hotkey spotlight_window", "confirm \"sure?\"; press e1"] {
+            let one = await w.executor().run(lines: [line])
+            XCTAssertEqual(one.failure?.error, "window withheld: private", line)
+        }
+        XCTAssertEqual(w.calls, [], "nothing was posted, asked or pressed")
+    }
+
+    func testWithheldAppRefusesEvenWithAnOrdinaryTitle() async {
+        let w = World()
+        w.frontmostBundleID = "com.1password.1password"
+        let result = await w.executor().run(lines: ["press e1"])
+        XCTAssertEqual(result.failure?.error, "window withheld: private")
+        XCTAssertEqual(w.calls, [])
+    }
+
+    func testSetOnASecureFieldRefusedByRoleEvenWhenSecureInputIsOff() async {
+        let w = World()
+        w.elements["e9"] = .init(id: "e9", label: "Password", role: "AXSecureTextField")
+        let result = await w.executor().run(lines: ["set e9 : hunter2"])
+        XCTAssertEqual(result.failure?.error, "secure text field: nothing is typed there")
+        XCTAssertEqual(w.calls, [])
+    }
+
+    func testTextIntoAFocusedSecureFieldRefused() async {
+        let w = World()
+        w.focus = FocusSnapshot(elementRole: "AXSecureTextField")
+        let result = await w.executor().run(lines: ["text : hunter2"])
+        XCTAssertEqual(result.failure?.error, "secure text field: nothing is typed there")
+        XCTAssertEqual(w.calls, [])
+    }
+
+    func testTerminalEnterAfterTypingConfirmsWithTheTypedCommand() async {
+        let w = World()
+        w.frontmostBundleID = "com.apple.Terminal"
+        let result = await w.executor().run(lines: ["text : rm -rf build", "key enter"])
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(w.questions, ["Run in the terminal: rm -rf build?"])
+        XCTAssertEqual(w.calls, ["type rm -rf build", "confirm", "post 36/0"])
+    }
+
+    func testTerminalEnterDeclinedPostsNothing() async {
+        let w = World()
+        w.frontmostBundleID = "com.googlecode.iterm2"
+        w.answer = false
+        let result = await w.executor().run(lines: ["key enter"])
+        XCTAssertEqual(result.failure?.error, "confirm declined by the user")
+        XCTAssertEqual(w.questions, ["Press Enter in the terminal?"])
+        XCTAssertEqual(w.calls, ["confirm"])
+    }
+
+    func testTerminalTextWithANewlineConfirmsBeforeTyping() async {
+        let w = World()
+        w.frontmostBundleID = "com.mitchellh.ghostty"
+        w.answer = false
+        let outcome = await w.executor().run(.text("ls -la\n"))
+        XCTAssertEqual(outcome, .error("confirm declined by the user"))
+        XCTAssertEqual(w.questions, ["Run in the terminal: ls -la?"])
+        XCTAssertEqual(w.calls, ["confirm"])
+    }
+
+    func testTypedMemoryDoesNotCarryPastAnEnter() async {
+        let w = World()
+        w.frontmostBundleID = "com.apple.Terminal"
+        let executor = w.executor()
+        _ = await executor.run(lines: ["text : first", "key enter", "key enter"])
+        XCTAssertEqual(w.questions, ["Run in the terminal: first?", "Press Enter in the terminal?"])
+    }
+
+    func testCmdQWithUnsavedChangesConfirmsAndCmdQWithoutDoesNot() async {
+        let w = World()
+        w.frontmostBundleID = "com.apple.TextEdit"
+        w.focus = FocusSnapshot(documentEdited: true)
+        _ = await w.executor().run(lines: ["key cmd+q"])
+        XCTAssertEqual(w.questions, ["Close? The document has unsaved changes."])
+        w.questions = []
+        w.calls = []
+        w.focus = FocusSnapshot()
+        _ = await w.executor().run(lines: ["key cmd+q"])
+        XCTAssertEqual(w.questions, [])
+        XCTAssertEqual(w.calls, ["post 12/8"])
+    }
+
+    func testHotkeyGoesThroughThePolicyToo() async {
+        let w = World()
+        w.frontmostBundleID = "com.apple.TextEdit"
+        w.focus = FocusSnapshot(documentEdited: true)
+        w.answer = false
+        // "spotlight_window" decodes to the fixture's cmd+space; ask for a close through a model confirm instead.
+        let result = await w.executor().run(lines: ["confirm \"Quit?\"; hotkey spotlight_window"])
+        XCTAssertEqual(w.questions, ["Quit?"])
+        XCTAssertEqual(result.failure?.error, "confirm declined by the user")
+        XCTAssertEqual(w.calls, ["confirm"])
+    }
+
+    func testOpenOfARiskyNameAsksFirst() async {
+        let w = World()
+        w.answer = false
+        let result = await w.executor().run(lines: ["open Uninstall Tool"])
+        XCTAssertEqual(w.questions, ["Open \"Uninstall Tool\"?"])
+        XCTAssertEqual(result.failure?.error, "confirm declined by the user")
+        XCTAssertEqual(w.calls, ["confirm"])
+    }
+
+    func testCRLFTextInATerminalConfirms() async {
+        let w = World()
+        w.frontmostBundleID = "com.apple.Terminal"
+        w.answer = false
+        let outcome = await w.executor().run(.text("ls\r\n"))
+        XCTAssertEqual(outcome, .error("confirm declined by the user"))
+        XCTAssertEqual(w.calls, ["confirm"])
+    }
+
+    func testFocusIsReadOnceForActingVerbsAndNeverForSayDoneWait() async {
+        let w = World()
+        _ = await w.executor().run(lines: ["say hi", "wait 10", "wait settle", "open Notes", "done"])
+        XCTAssertEqual(w.focusReads, 0)
+        w.frontmostBundleID = "com.apple.Terminal"
+        for line in ["press e1", "text : a", "key cmd+n", "hotkey spotlight_window", "focus e3", "set e3 : x"] {
+            w.focusReads = 0
+            _ = await w.executor().run(lines: [line])
+            XCTAssertEqual(w.focusReads, 1, line)
+        }
+        w.focusReads = 0
+        _ = await w.executor().run(lines: ["confirm \"ok?\"; text : a"])
+        XCTAssertEqual(w.focusReads, 2, "one before the confirm's refusal check is skipped; one read by the run, one after the answer")
+    }
+
+    func testConsecutiveTextChunksAreAppendedAndAnActionClearsThem() async {
+        let w = World()
+        w.frontmostBundleID = "com.apple.Terminal"
+        _ = await w.executor().run(lines: ["text : git", "text : -push", "key enter"])
+        XCTAssertEqual(w.questions, ["Run in the terminal: git-push?"])
+        w.questions = []
+        for clearing in ["press e1", "focus e3", "set e3 : x"] {
+            _ = await w.executor().run(lines: ["text : stale", clearing, "key enter"])
+        }
+        XCTAssertEqual(w.questions, Array(repeating: "Press Enter in the terminal?", count: 3))
+    }
+
+    func testFocusMovingToAWithheldWindowDuringAConfirmRefuses() async {
+        let w = World()
+        w.frontmostBundleID = "ru.keepcoder.Telegram"
+        w.onConfirm = { w.frontmostBundleID = "com.1password.1password" }
+        let result = await w.executor().run(lines: ["key enter"])
+        XCTAssertEqual(result.failure?.error, "window withheld: private")
+        XCTAssertEqual(w.calls, ["confirm"], "the key was never posted")
     }
 
     // MARK: open <url or path>
@@ -332,6 +513,15 @@ final class CommandExecutorTests: XCTestCase {
         XCTAssertEqual(w.questions, ["Press \"Delete\"?"])
         XCTAssertEqual(result.failure?.error, "confirm declined by the user")
         XCTAssertEqual(w.calls, ["confirm"], "nothing is pressed")
+    }
+
+    /// Merge of safety v2 (withheld windows refuse every action) and the menu verb: a menu press acts on the frontmost app.
+    func testMenuInAWithheldAppIsRefused() async {
+        let w = World()
+        w.frontmostBundleID = "com.1password.1password"
+        let result = await w.executor().run(lines: ["menu \"File > New\""])
+        XCTAssertEqual(result.failure?.error, "window withheld: private")
+        XCTAssertEqual(w.calls, [])
     }
 
     func testMenuPostsNothingOnceStopped() async {

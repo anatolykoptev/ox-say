@@ -574,9 +574,24 @@ func (p localHintProvider) Stream(ctx context.Context, system, user string, sent
 
 // stream is Stream for any request: a command turn sends its own messages and token limit through the same
 // resolution, holds and admission.
-func (p localHintProvider) stream(ctx context.Context, req meeting.Request, sent func(), onDelta func(string)) error {
+func (p localHintProvider) stream(ctx context.Context, req meeting.Request, sent func(), onDelta func(string)) (err error) {
 	if err := p.hold(); err != nil {
 		return err
+	}
+	if !p.command {
+		// A command turn has priority: it cancels this call, which is held ("command") and retried later.
+		var cancel context.CancelCauseFunc
+		ctx, cancel = context.WithCancelCause(ctx)
+		defer p.d.cmd.trackHint(cancel)()
+		defer cancel(nil)
+		if err := p.hold(); err != nil { // a turn that began before this call registered
+			return err
+		}
+		defer func() {
+			if err != nil && errors.Is(context.Cause(ctx), errHintPreempted) {
+				err = meeting.ErrHintHeld{Reason: "command"}
+			}
+		}()
 	}
 	if ext := p.d.notesExternalServer(ctx); ext != nil {
 		return p.streamExternal(ctx, ext, req, sent, onDelta)

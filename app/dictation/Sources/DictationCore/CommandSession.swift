@@ -74,6 +74,7 @@ public actor CommandSession {
     private var stopReason: StopReason?
     private var carriedState: [String] = []
     private var correction: String?
+    private var prepWaiter: CheckedContinuation<Void, Never>?
     private var turnTask: Task<Attempt, Never>?
     private var runnerTask: Task<RunOutcome, Never>?
     private var answerWaiter: CheckedContinuation<String?, Never>?
@@ -150,6 +151,7 @@ public actor CommandSession {
         stopReason = reason
         turnTask?.cancel()
         runnerTask?.cancel()
+        finishPrep()
         answerWaiter?.resume(returning: nil)
         answerWaiter = nil
         confirmWaiter?.resume(returning: false)
@@ -162,7 +164,7 @@ public actor CommandSession {
         var seen = await probe()
         let start = clock()
         var changed = start
-        while stopReason == nil {
+        while stopReason == nil, !Task.isCancelled {
             let now = clock()
             if now - changed >= Self.settleQuiet - 1e-9 || now - start >= Self.settleMax - 1e-9 { break }
             await sleep(min(Self.settlePoll, Self.settleMax - (now - start)))
@@ -215,11 +217,13 @@ public actor CommandSession {
 
         turns: for _ in 0..<Self.maxTurns {
             if let reason = stopReason { final = .stopped(reason); break }
-            await window?.turn()
+            // The start hook runs while the screen is read; a stop does not wait for it.
+            let ready = await window?.turn()
             emit.yield(.observing)
             let before: CommandObserved
             if let pending { before = pending } else { before = await observe() }
             pending = nil
+            if let ready { await prepared(ready) }
             if let reason = stopReason { final = .stopped(reason); break }
 
             // A correction that came between turns (during the settle) joins this turn's request.
@@ -302,6 +306,23 @@ public actor CommandSession {
         running = false
         return final
     }
+
+    /// Waits for the start hook, but never past a stop.
+    private func prepared(_ ready: Task<Void, Never>) async {
+        guard stopReason == nil else { return }
+        await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+            prepWaiter = waiter
+            Task { await ready.value; self.finishPrep() }
+        }
+    }
+
+    private func finishPrep() {
+        prepWaiter?.resume()
+        prepWaiter = nil
+    }
+
+    /// Ends the exclusive-model window now (the app quits, or command mode is turned off).
+    public func endWindow() async { await window?.closeNow() }
 
     private func ask(_ question: String) async -> String? {
         guard stopReason == nil else { return nil }

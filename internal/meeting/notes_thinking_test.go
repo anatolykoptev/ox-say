@@ -60,3 +60,43 @@ func TestMergeSummaryUsesTheSummarySchema(t *testing.T) {
 		})
 	}
 }
+
+// A streaming body carries stream:true, and no engine extra can switch it off or duplicate a field.
+func TestHTTPChatStreamBodyKeepsStreamOn(t *testing.T) {
+	h := HTTPChat{Model: "m", Extra: map[string]any{"stream": false, "reasoning_effort": "none"}}
+	raw, err := h.body(Request{System: "s", User: "u", MaxTokens: 5}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("body is not JSON: %v: %s", err, raw)
+	}
+	if got["stream"] != true || got["reasoning_effort"] != "none" || strings.Count(string(raw), `"stream"`) != 1 {
+		t.Fatalf("body = %s", raw)
+	}
+}
+
+// A request without a temperature keeps the default every notes and hint call uses; a command turn's 0 reaches the wire.
+func TestHTTPChatTemperature(t *testing.T) {
+	temp := func(r Request) float64 {
+		raw, err := (HTTPChat{}).Body(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			T float64 `json:"temperature"`
+		}
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		return got.T
+	}
+	zero := 0.0
+	if got := temp(Request{System: "s", User: "u"}); got != 0.3 {
+		t.Fatalf("default temperature = %v, want 0.3", got)
+	}
+	if got := temp(Request{System: "s", User: "u", Temperature: &zero}); got != 0 {
+		t.Fatalf("explicit temperature = %v, want 0", got)
+	}
+}
