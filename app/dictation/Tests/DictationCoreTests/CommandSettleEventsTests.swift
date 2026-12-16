@@ -1,0 +1,106 @@
+import XCTest
+@testable import DictationCore
+
+/// `CommandSession.waitCalm` with a fake event source and a fake clock: notifications end the wait one quiet gap after
+/// the last one; no notification at all falls back to the probe poll; the source is always torn down.
+final class CommandSettleEventsTests: XCTestCase {
+    private final class Lock<T> {
+        private var value: T
+        private let lock = NSLock()
+        init(_ v: T) { value = v }
+        func with<R>(_ f: (inout T) -> R) -> R { lock.lock(); defer { lock.unlock() }; return f(&value) }
+    }
+
+    /// Fires `events` (clock times) from inside the fake sleep, at exactly their time; `every` fires forever.
+    private final class World: ScreenEventSource, @unchecked Sendable {
+        let state = Lock((now: 0.0, begins: 0, ends: 0, probes: 0, pending: [TimeInterval](), nextEvery: 0.0))
+        var onEvent: (@Sendable () -> Void)?
+        let available: Bool
+        let every: TimeInterval?
+        init(events: [TimeInterval] = [], every: TimeInterval? = nil, available: Bool = true) {
+            self.available = available; self.every = every
+            state.with { $0.pending = events; $0.nextEvery = every ?? .infinity }
+        }
+        var now: TimeInterval { state.with { $0.now } }
+        var begins: Int { state.with { $0.begins } }
+        var ends: Int { state.with { $0.ends } }
+        var probes: Int { state.with { $0.probes } }
+        func begin(onEvent: @escaping @Sendable () -> Void) -> (@Sendable () -> Void)? {
+            guard available else { return nil }
+            state.with { $0.begins += 1 }
+            self.onEvent = onEvent
+            return { [self] in state.with { $0.ends += 1 } }
+        }
+        func sleep(_ d: TimeInterval) async {
+            let target = now + d
+            while true {
+                let next: TimeInterval? = state.with { s in
+                    var c = s.pending.first
+                    return min(c ?? .infinity, s.nextEvery)
+                }
+                guard let t = next, t <= target + 1e-12 else { break }
+                state.with { s in s.now = max(s.now, t); if s.pending.first == t { s.pending.removeFirst() } else if let e = every { s.nextEvery = t + e } }
+                onEvent?()
+            }
+            state.with { $0.now = target }
+        }
+        func probe() async -> Int { state.with { $0.probes += 1; return 7 } }
+    }
+
+    private func session(_ w: World, source: Bool = true) -> CommandSession {
+        CommandSession(client: NoClient(), runner: NoRunner(), observe: { CommandObserved(text: "", hash: 0) },
+                       probe: { await w.probe() }, clock: { w.now }, sleep: { await w.sleep($0) },
+                       events: source ? w : nil)
+    }
+
+    private struct NoClient: CommandTurning {
+        func turn(_ request: CommandTurnRequest) -> AsyncThrowingStream<CommandTurnEvent, Error> { AsyncThrowingStream { $0.finish() } }
+    }
+    private struct NoRunner: CommandRunner {
+        func run(lines: AsyncStream<String>) async -> RunOutcome { .finished([]) }
+    }
+
+    func testSettlesAQuietGapAfterTheLastNotificationWithoutProbing() async {
+        let w = World(events: [0.05, 0.12])
+        await session(w).waitCalm()
+        XCTAssertEqual(w.now, 0.27, accuracy: 1e-9, "was a flat 0.75 s of polling")
+        XCTAssertEqual(w.probes, 0, "notifications are the signal: no AX read")
+        XCTAssertEqual(w.begins, 1)
+        XCTAssertEqual(w.ends, 1)
+    }
+
+    func testNoNotificationFallsBackToThePollAndStillTearsDown() async {
+        let w = World()
+        await session(w).waitCalm()
+        XCTAssertEqual(w.now, 1.05, accuracy: 1e-9, "0.3 s of silence, then the unchanged 0.7 s poll")
+        XCTAssertGreaterThan(w.probes, 0)
+        XCTAssertEqual(w.ends, 1)
+    }
+
+    func testASourceThatCannotStartPollsAtOnce() async {
+        let w = World(available: false)
+        await session(w).waitCalm()
+        XCTAssertEqual(w.now, 0.75, accuracy: 1e-9)
+        XCTAssertEqual(w.probes, 6)
+    }
+
+    func testTheCapHoldsAndTearsDownWhileNotificationsNeverStop() async {
+        let w = World(every: 0.1)
+        await session(w).waitCalm()
+        XCTAssertEqual(w.now, 5, accuracy: 1e-6)
+        XCTAssertEqual(w.probes, 0)
+        XCTAssertEqual(w.ends, 1)
+    }
+
+    /// Mutation: not passing the task's cancellation to the gate -> the wait runs to the fallback (now > 0) -> RED.
+    func testACancelledWaitEndsAtOnceAndTearsDown() async {
+        let w = World()
+        let s = session(w)
+        let t = Task { await s.waitCalm() }
+        t.cancel()
+        await t.value
+        XCTAssertEqual(w.now, 0, accuracy: 1e-9)
+        XCTAssertEqual(w.probes, 0)
+        XCTAssertEqual(w.begins, w.ends)
+    }
+}

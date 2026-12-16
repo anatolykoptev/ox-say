@@ -69,6 +69,7 @@ public actor CommandSession {
     private let window: CommandExclusiveWindow?
     private let clock: () -> TimeInterval
     private let sleep: (TimeInterval) async -> Void
+    private let events: ScreenEventSource?
 
     private var running = false
     private var stopReason: StopReason?
@@ -89,7 +90,8 @@ public actor CommandSession {
                 trusted: @escaping () -> Bool = { true }, stop: CommandStopControl? = nil,
                 window: CommandExclusiveWindow? = nil,
                 clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-                sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1e9)) }) {
+                sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1e9)) },
+                events: ScreenEventSource? = nil) {
         (states, emit) = AsyncStream.makeStream(of: SessionState.self, bufferingPolicy: .bufferingNewest(16))
         self.client = client
         self.runner = runner
@@ -100,6 +102,7 @@ public actor CommandSession {
         self.window = window
         self.clock = clock
         self.sleep = sleep
+        self.events = events
         emit.yield(.idle)
     }
 
@@ -158,12 +161,30 @@ public actor CommandSession {
         confirmWaiter = nil
     }
 
-    /// Polls the cheap probe every 150 ms until it has not changed for 700 ms, at most 5 s. No tree walk, and the
-    /// element map of the running turn is untouched: this is what `wait settle` inside a turn calls.
+    /// Waits for the screen to settle. With an event source: one quiet gap (150 ms) after the last notification; if none
+    /// comes in the first 300 ms the app may post none, so it polls. Without one, or when the source cannot start, it
+    /// polls the cheap probe every 150 ms until it has not changed for 700 ms. At most 5 s either way. No tree walk,
+    /// and the element map of the running turn is untouched: this is what `wait settle` inside a turn calls.
     public func waitCalm() async {
-        var seen = await probe()
         let start = clock()
-        var changed = start
+        guard let source = events else { return await poll(capFrom: start) }
+        let signal = SettleSignal()
+        let clock = self.clock
+        guard let end = source.begin(onEvent: { signal.mark(clock()) }) else { return await poll(capFrom: start) }
+        defer { end() }
+        let gate = SettleGate(start: start)
+        while true {
+            switch gate.step(now: self.clock(), lastEvent: signal.latest, cancelled: stopReason != nil || Task.isCancelled) {
+            case .settled, .cancelled: return
+            case .fallback: return await poll(capFrom: start)
+            case .wait(let d): await sleep(d)
+            }
+        }
+    }
+
+    private func poll(capFrom start: TimeInterval) async {
+        var seen = await probe()
+        var changed = clock()
         while stopReason == nil, !Task.isCancelled {
             let now = clock()
             if now - changed >= Self.settleQuiet - 1e-9 || now - start >= Self.settleMax - 1e-9 { break }
