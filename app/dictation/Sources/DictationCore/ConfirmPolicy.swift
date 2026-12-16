@@ -42,15 +42,15 @@ public struct FocusSnapshot: Equatable {
         self.acceptsText = acceptsText
     }
 
-    /// A role was read and it is a non-text container (a list, a window): keystrokes there are shortcuts or
+    /// A role was read and it is a non-text container (a list, a table): keystrokes there are shortcuts or
     /// type-to-select, not text. An unread (nil) or unlisted role is unknown, not blocked.
     public var blocksTyping: Bool {
         guard let elementRole, !acceptsText else { return false }
         return Self.containerRoles.contains(elementRole)
     }
 
-    private static let containerRoles: Set<String> = ["AXList", "AXOutline", "AXTable", "AXBrowser", "AXScrollArea",
-                                                      "AXGroup", "AXWindow", "AXSplitGroup", "AXCell", "AXRow"]
+    /// Generic roles (AXGroup, AXWindow, ...) are left out: Chromium and Electron report them while a web editor has the focus.
+    private static let containerRoles: Set<String> = ["AXList", "AXOutline", "AXTable", "AXBrowser", "AXScrollArea"]
 }
 
 /// An action the executor never runs, whatever the model or the user says.

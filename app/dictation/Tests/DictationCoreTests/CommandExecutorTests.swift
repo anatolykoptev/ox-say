@@ -221,13 +221,24 @@ final class CommandExecutorTests: XCTestCase {
         XCTAssertEqual(w.calls, ["type hi"])
     }
 
+    /// Mutation: adding AXGroup/AXWindow back to the container roles -> Chromium/Electron web editors error -> RED.
+    func testGenericGroupAndWindowFocusTypesAtOnce() async {
+        for role in ["AXGroup", "AXWindow"] {
+            let w = World()
+            w.focus = FocusSnapshot(elementRole: role)
+            let result = await w.executor().run(lines: ["text : hi"])
+            XCTAssertNil(result.failure, role)
+            XCTAssertEqual(w.calls, ["type hi"], role)
+        }
+    }
+
     func testOnlyAReadNonTextContainerBlocksTyping() {
-        for role in ["AXList", "AXOutline", "AXTable", "AXBrowser", "AXScrollArea", "AXGroup", "AXWindow",
-                     "AXSplitGroup", "AXCell", "AXRow"] {
+        for role in ["AXList", "AXOutline", "AXTable", "AXBrowser", "AXScrollArea"] {
             XCTAssertTrue(FocusSnapshot(elementRole: role).blocksTyping, role)
             XCTAssertFalse(FocusSnapshot(elementRole: role, acceptsText: true).blocksTyping, role)
         }
-        for role in ["AXTextField", "AXTextArea", "AXWebArea", "AXButton", "AXStaticText"] {
+        for role in ["AXTextField", "AXTextArea", "AXWebArea", "AXButton", "AXStaticText", "AXGroup", "AXWindow", "AXSplitGroup",
+                     "AXCell", "AXRow"] {
             XCTAssertFalse(FocusSnapshot(elementRole: role).blocksTyping, role)
         }
         XCTAssertFalse(FocusSnapshot().blocksTyping)
