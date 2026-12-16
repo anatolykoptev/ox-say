@@ -41,6 +41,12 @@ final class CommandEndpointTests: XCTestCase {
         XCTAssertEqual(run(["Это было мое."]), [])
     }
 
+    func testWordsThatCanEndACommandAreSentAtOnce() {
+        XCTAssertEqual(run(["Удали это."]), [.sentence("Удали это.")])
+        XCTAssertEqual(run(["Что?"]), [.sentence("Что?")])
+        XCTAssertEqual(run(["Сделай как."]), [.sentence("Сделай как.")])
+    }
+
     func testPunctuationAroundLastWordIsStripped() {
         XCTAssertEqual(run(["Открой (калькулятор и)."]), [])
         XCTAssertEqual(run(["Открой «Калькулятор»."]), [.sentence("Открой «Калькулятор».")])
