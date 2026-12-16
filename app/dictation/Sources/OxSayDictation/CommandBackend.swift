@@ -345,7 +345,7 @@ enum CommandBackendFactory {
             stop: CommandRunControl(stop: stop, hotkeys: hotkeys, focus: focus),
             window: CommandExclusiveWindow(hooks: {
                 (CommandModeSettings.startHook(defaults), CommandModeSettings.endHook(defaults))
-            }))
+            }), events: AXScreenEvents())
         box.session = session
         settlerBox.inner = session.settler
         return session

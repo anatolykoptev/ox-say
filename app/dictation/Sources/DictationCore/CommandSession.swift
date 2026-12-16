@@ -76,6 +76,7 @@ public actor CommandSession {
     private let window: CommandExclusiveWindow?
     private let clock: () -> TimeInterval
     private let sleep: (TimeInterval) async -> Void
+    private let events: ScreenEventSource?
 
     private var running = false
     private var stopReason: StopReason?
@@ -96,7 +97,8 @@ public actor CommandSession {
                 trusted: @escaping () -> Bool = { true }, stop: CommandStopControl? = nil,
                 window: CommandExclusiveWindow? = nil,
                 clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-                sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1e9)) }) {
+                sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1e9)) },
+                events: ScreenEventSource? = nil) {
         (states, emit) = AsyncStream.makeStream(of: SessionState.self, bufferingPolicy: .bufferingNewest(16))
         self.client = client
         self.runner = runner
@@ -107,6 +109,7 @@ public actor CommandSession {
         self.window = window
         self.clock = clock
         self.sleep = sleep
+        self.events = events
         emit.yield(.idle)
     }
 
@@ -165,19 +168,31 @@ public actor CommandSession {
         confirmWaiter = nil
     }
 
-    /// Polls the cheap probe every 150 ms until it has not changed for 700 ms, at most 5 s. No tree walk, and the
-    /// element map of the running turn is untouched: this is what `wait settle` inside a turn calls.
+    /// Waits for the screen to settle, at most 5 s. The cheap probe is polled every 150 ms from the start the whole
+    /// time, and the wait ends at whichever comes first: (a) the probe unchanged for 700 ms, the old rule, or (b) with
+    /// an event source, a 150 ms quiet gap after the last notification. So it is never slower than polling alone, an
+    /// app that posts none or floods them settles as before, and (b) can end the wait while a quiet async load is
+    /// still pending: that is the intended trade, (a) stays the safety net. No tree walk, and the element map of the
+    /// running turn is untouched: this is what `wait settle` inside a turn calls.
     public func waitCalm() async {
-        var seen = await probe()
         let start = clock()
-        var changed = start
-        while stopReason == nil, !Task.isCancelled {
-            let now = clock()
-            if now - changed >= Self.settleQuiet - 1e-9 || now - start >= Self.settleMax - 1e-9 { break }
-            await sleep(min(Self.settlePoll, Self.settleMax - (now - start)))
-            let next = await probe()
-            if next != seen { changed = clock() }
-            seen = next
+        let signal = SettleSignal()
+        let clock = self.clock
+        let end = events?.begin(onEvent: { signal.mark(clock()) })
+        defer { end?() }
+        let gate = SettleGate(start: start)
+        var seen = await probe()
+        var changed = clock()
+        while true {
+            if clock() - changed >= Self.settleQuiet - 1e-9 { return }
+            switch gate.step(now: clock(), lastEvent: signal.latest, cancelled: stopReason != nil || Task.isCancelled) {
+            case .settled, .cancelled: return
+            case .wait(let d):
+                await sleep(d)
+                let next = await probe()
+                if next != seen { changed = clock() }
+                seen = next
+            }
         }
     }
 
