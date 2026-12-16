@@ -65,6 +65,16 @@ public enum OpenTarget {
         return url.resolvingSymlinksInPath().path
     }
 
+    /// An existing directory that is not a package (`.app`, `.bundle`, …): opening it only shows it in Finder. A package
+    /// opens as a program or document, so it is not one. Symlinks are followed.
+    public static func isPlainFolder(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let real = url.resolvingSymlinksInPath()
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: real.path, isDirectory: &isDir), isDir.boolValue else { return false }
+        return (try? real.resourceValues(forKeys: [.isPackageKey]))?.isPackage != true
+    }
+
     private static func isSchemeAllowed(_ text: String) -> Bool {
         let lower = text.lowercased()
         return ["http://", "https://", "mailto:"].contains { lower.hasPrefix($0) }
