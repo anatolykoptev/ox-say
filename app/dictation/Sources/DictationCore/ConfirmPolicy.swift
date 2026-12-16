@@ -10,6 +10,7 @@ public enum ConfirmReason: Equatable {
     case riskyLabel
     case sendKey
     case cardNumber
+    case openFile
 }
 
 /// Decides, in code and independent of the model, which actions need a confirm.
@@ -44,6 +45,19 @@ public enum ConfirmPolicy {
                     token.hasPrefix(stem) && englishEndings.contains(String(token.dropFirst(stem.count)))
                 }
         }
+    }
+
+    /// Menu items that end a session, erase or power down, matched on the folded start of the title
+    /// (`Quit Safari`, `Завершить Safari`).
+    private static let systemMenuPrefixes = [
+        "move to trash", "empty trash", "erase", "quit", "log out", "shut down", "restart", "sleep", "force quit",
+        "переместить в корзину", "очистить корзину", "стереть", "завершить", "выйти", "выключить", "перезагрузить",
+        "режим сна",
+    ]
+
+    static func isSystemMenuItem(_ title: String) -> Bool {
+        let folded = MenuPath.fold(title)
+        return systemMenuPrefixes.contains { folded.hasPrefix($0) }
     }
 
     /// A 13-19 digit run (single spaces or dashes between digits allowed) that passes the Luhn check.
@@ -89,7 +103,10 @@ public enum ConfirmPolicy {
         case .press:
             if let elementLabel, isRiskyLabel(elementLabel) { return .riskyLabel }
         case .menu(let path):
-            if let last = path.last, isRiskyLabel(last) { return .riskyLabel }
+            if let last = path.last, isRiskyLabel(last) || isSystemMenuItem(last) { return .riskyLabel }
+        case .openTarget(let target, _):
+            // A file may be a script, an app or an installer: every path asks, links do not.
+            if OpenTarget.url(for: target)?.isFileURL == true { return .openFile }
         case .key(let combo):
             let chat = frontmostBundleID.map(chatBundleIDs.contains) ?? false
             if (chat || focusedIsComposer), isSendKey(combo) { return .sendKey }
@@ -109,6 +126,8 @@ public enum ConfirmPolicy {
         case (.sendKey, .en): return "Send the message?"
         case (.cardNumber, .ru): return "Ввести номер карты?"
         case (.cardNumber, .en): return "Enter a card number?"
+        case (.openFile, .ru): return "Открыть файл «\(label ?? "")»?"
+        case (.openFile, .en): return "Open the file \"\(label ?? "")\"?"
         }
     }
 }

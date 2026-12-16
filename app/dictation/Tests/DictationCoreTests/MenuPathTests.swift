@@ -37,6 +37,12 @@ final class MenuPathTests: XCTestCase {
         XCTAssertEqual(resolve(["Nope"]), .missing(level: 0, available: ["Apple", "Файл", "Edit"]))
     }
 
+    func testTheFirstTopLevelItemIsFoundByPosition() {
+        XCTAssertTrue(MenuPath.startsAtFirstItem("apple", roots: bar, title: { $0.title }))
+        XCTAssertFalse(MenuPath.startsAtFirstItem("Edit", roots: bar, title: { $0.title }))
+        XCTAssertFalse(MenuPath.startsAtFirstItem("", roots: [Item("")], title: { $0.title }))
+    }
+
     func testAPathThroughAnItemWithoutASubmenuFailsAtThatLevel() {
         XCTAssertEqual(resolve(["Edit", "Undo", "Deeper"]), .missing(level: 2, available: []))
     }

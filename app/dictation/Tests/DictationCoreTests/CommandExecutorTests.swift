@@ -22,8 +22,10 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
     var onConfirm: () -> Void = {}
     var openTargetFails = false
     var menuOutcome = MenuOutcome.pressed
+    var appleMenu = false
     /// What the screen shows at each clock tick (a `sleep` advances it): the probe value and the full text.
     var timeline: [(probe: Int, text: String)] = [(0, "")]
+    var tickText: ((Int) -> String)?
     var tick = 0
     var textReads = 0
 
@@ -38,9 +40,10 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
         calls.append("openTarget \(target)|\(app ?? "-")")
         return !openTargetFails
     }
+    func menuStartsAtAppleMenu(_ path: [String]) -> Bool { appleMenu }
     func pressMenu(path: [String]) -> MenuOutcome { calls.append("menu \(path.joined(separator: ">"))"); return menuOutcome }
     func probe() -> Int { timeline[min(tick, timeline.count - 1)].probe }
-    func text() -> String { textReads += 1; return timeline[min(tick, timeline.count - 1)].text }
+    func text() -> String { textReads += 1; return tickText?(tick) ?? timeline[min(tick, timeline.count - 1)].text }
     func post(_ combo: KeyCombo) { calls.append("post \(combo.keyCode)/\(combo.modifiers.rawValue)") }
     func type(_ text: String) { calls.append("type \(text)") }
     func paste(_ text: String) { calls.append("paste \(text.count)") }
@@ -269,7 +272,8 @@ final class CommandExecutorTests: XCTestCase {
         let w = World()
         let result = await w.executor().run(lines: ["open \"https://example.com/a\" in \"Safari\"", "open /tmp/x.txt"])
         XCTAssertNil(result.failure)
-        XCTAssertEqual(w.calls, ["openTarget https://example.com/a|Safari", "openTarget /tmp/x.txt|-"])
+        XCTAssertEqual(w.calls, ["openTarget https://example.com/a|Safari", "confirm", "openTarget /tmp/x.txt|-"],
+                       "a link opens at once; a file path asks first")
     }
 
     func testOpenTargetFailureHoldsTheRun() async {
@@ -392,5 +396,85 @@ final class CommandExecutorTests: XCTestCase {
         }).run(lines: ["wait until \"Done\""])
         XCTAssertEqual(result.failure?.error, "stopped by the user")
         XCTAssertLessThan(w.calls.count, 10, "a stop ends the wait, it does not run to 30 s")
+    }
+
+    // MARK: fix round: file opens, system menus, stale probe
+
+    /// Mutation: dropping the `.openTarget` arm of ConfirmPolicy.reason -> RED.
+    func testOpeningAFilePathAlwaysAsksAndNamesTheResolvedPath() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("verbs-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let real = dir.appendingPathComponent("run.command")
+        try "echo".write(to: real, atomically: true, encoding: .utf8)
+        let link = dir.appendingPathComponent("harmless.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let w = World()
+        w.answer = false
+        let result = await w.executor().run(lines: ["open \"\(link.path)\""])
+        XCTAssertEqual(w.questions, ["Open the file \"\(real.resolvingSymlinksInPath().path)\"?"])
+        XCTAssertEqual(result.failure?.error, "confirm declined by the user")
+        XCTAssertEqual(w.calls, ["confirm"], "declined: nothing opens")
+        w.answer = true
+        _ = await w.executor().run(lines: ["open \"\(link.path)\" in \"TextEdit\""])
+        XCTAssertEqual(w.calls.last, "openTarget \(link.path)|TextEdit")
+    }
+
+    func testOpeningALinkNeedsNoConfirm() async {
+        let w = World()
+        _ = await w.executor().run(lines: ["open https://example.com", "open \"mailto:a@b.co\""])
+        XCTAssertTrue(w.questions.isEmpty)
+        XCTAssertEqual(w.calls.count, 2)
+    }
+
+    /// Mutation: removing the system-item list from the menu arm -> RED.
+    func testSystemMenuItemsAskInEnglishAndRussian() async {
+        for item in ["Move to Trash", "Empty Trash…", "Quit Safari", "Log Out Anna…", "Shut Down…", "Restart…", "Sleep",
+                     "Force Quit…", "Erase All Content and Settings…", "Переместить в корзину", "Очистить корзину",
+                     "Стереть диск", "Завершить Safari", "Выйти из системы…", "Выключить…", "Перезагрузить…",
+                     "Режим сна", "Завершить принудительно…"] {
+            let w = World()
+            w.answer = false
+            _ = await w.executor().run(lines: ["menu \"File > \(item)\""])
+            XCTAssertEqual(w.calls, ["confirm"], "\(item) must ask and not press")
+        }
+        let w = World()
+        _ = await w.executor().run(lines: ["menu \"File > Open Recent\""])
+        XCTAssertTrue(w.questions.isEmpty)
+    }
+
+    /// Mutation: dropping the Apple-menu check in the menu case -> RED.
+    func testAnythingUnderTheAppleMenuAsks() async {
+        let w = World()
+        w.appleMenu = true
+        w.answer = false
+        let result = await w.executor().run(lines: ["menu \"Apple > About This Mac\""])
+        XCTAssertEqual(w.questions.count, 1)
+        XCTAssertEqual(result.failure?.error, "confirm declined by the user")
+        XCTAssertEqual(w.calls, ["confirm"])
+    }
+
+    func testADisabledMenuItemSaysSo() async {
+        let w = World()
+        w.menuOutcome = .disabled
+        let result = await w.executor().run(lines: ["menu \"Edit > Paste\""])
+        XCTAssertEqual(result.failure?.error, "menu \"Edit > Paste\": menu item disabled")
+    }
+
+    /// The probe never moves, the text does (a status label going away): a periodic full read must catch it.
+    /// Mutation: removing the periodic read in waitUntil -> RED.
+    func testWaitUntilGoneSeesAChangeTheProbeMisses() async {
+        let w = World()
+        w.timeline = [(5, "")]
+        w.tickText = { $0 < 6 ? "Generating" : "Idle" }
+        let result = await w.executor().run(lines: ["wait until \"Generating\" gone <= 10 s"])
+        XCTAssertNil(result.failure)
+        XCTAssertLessThanOrEqual(w.calls.count, 8, "seen within about 2 s of the change, not at the limit")
+    }
+
+    func testWaitUntilBlankTextIsRefused() async {
+        let w = World()
+        let result = await w.executor().run(lines: ["wait until \"  …  \""])
+        XCTAssertEqual(result.failure?.error, "wait until needs: wait until \"text\" [gone] [<= N s]")
     }
 }

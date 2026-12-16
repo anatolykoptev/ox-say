@@ -23,6 +23,9 @@ final class CommandRunnerTests: XCTestCase {
         func setValue(_ e: ResolvedElement, to text: String) -> Bool { true }
         func scroll(_ e: ResolvedElement, dy: Int) -> Bool { true }
         func open(_ nameOrBundleID: String) async -> Bool { true }
+        func openTarget(_ target: String, app: String?) async -> Bool { true }
+        func pressMenu(path: [String]) -> MenuOutcome { .pressed }
+        func menuStartsAtAppleMenu(_ path: [String]) -> Bool { false }
         func post(_ combo: KeyCombo) {}
         func type(_ text: String) {}
         func paste(_ text: String) {}

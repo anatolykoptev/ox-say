@@ -216,7 +216,7 @@ public enum CommandParser {
     private static func waitUntil(_ rest: String) throws -> Command {
         let usage = "wait until needs: wait until \"text\" [gone] [<= N s]"
         guard let quoted = try quotedPrefix(String(rest.dropFirst(5)).trimmingCharacters(in: .whitespaces)),
-              !quoted.text.isEmpty else { throw fail(usage) }
+              !MenuPath.fold(quoted.text).isEmpty else { throw fail(usage) }
         var gone = false
         var seconds = WaitSpec.untilDefaultSeconds
         var tokens = quoted.after.lowercased().replacingOccurrences(of: "<=", with: " <= ")

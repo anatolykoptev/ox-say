@@ -20,6 +20,13 @@ public enum MenuPath {
         return text
     }
 
+    /// Whether `wanted` names the first top-level item (the Apple menu), found by the same matching as `resolve`.
+    public static func startsAtFirstItem<Node>(_ wanted: String, roots: [Node], title: (Node) -> String) -> Bool {
+        guard let first = roots.first else { return false }
+        let key = fold(wanted)
+        return !key.isEmpty && fold(title(first)) == key
+    }
+
     public static func resolve<Node>(_ path: [String], roots: [Node], title: (Node) -> String,
                                      children: (Node) -> [Node]) -> MenuPathResolution<Node> {
         var level = roots.map { (node: $0, title: title($0)) }
@@ -50,6 +57,12 @@ public enum OpenTarget {
         if text == "~" || text.hasPrefix("~/") { return URL(fileURLWithPath: home + String(text.dropFirst())) }
         guard isSchemeAllowed(text) else { return nil }
         return URL(string: text) ?? text.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.union(.urlPathAllowed)).flatMap(URL.init(string:))
+    }
+
+    /// The path a file target really points at (symlinks resolved), for the question the user answers; nil for a link.
+    public static func resolvedFilePath(_ text: String) -> String? {
+        guard let url = url(for: text), url.isFileURL else { return nil }
+        return url.resolvingSymlinksInPath().path
     }
 
     private static func isSchemeAllowed(_ text: String) -> Bool {

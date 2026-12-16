@@ -119,8 +119,20 @@ struct CommandAX: AXActions {
                                           children: { Self.children($0).flatMap { Self.string($0, kAXRoleAttribute) == "AXMenu" ? Self.children($0) : [] } })
         switch resolution {
         case .missing(let level, let available): return .missing(level: level, available: available)
-        case .found(let item): return AXUIElementPerformAction(item, kAXPressAction as CFString) == .success ? .pressed : .failed
+        case .found(let item):
+            var enabled: CFTypeRef?
+            if AXUIElementCopyAttributeValue(item, kAXEnabledAttribute as CFString, &enabled) == .success,
+               (enabled as? Bool) == false { return .disabled }
+            return AXUIElementPerformAction(item, kAXPressAction as CFString) == .success ? .pressed : .failed
         }
+    }
+
+    func menuStartsAtAppleMenu(_ path: [String]) -> Bool {
+        guard let first = path.first, let app = NSWorkspace.shared.frontmostApplication else { return false }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.5)
+        guard let bar = Self.element(root, kAXMenuBarAttribute) else { return false }
+        return MenuPath.startsAtFirstItem(first, roots: Self.children(bar), title: { Self.string($0, kAXTitleAttribute) ?? "" })
     }
 
     private static func element(_ parent: AXUIElement, _ name: String) -> AXUIElement? {

@@ -29,6 +29,8 @@ public protocol AXActions {
     func scroll(_ element: ResolvedElement, dy: Int) -> Bool
     /// Presses the menu bar item at the title path of the frontmost app (`MenuPath` rules for matching).
     func pressMenu(path: [String]) -> MenuOutcome
+    /// The path starts at the first menu bar item (the Apple menu), by position: its title is not reliable.
+    func menuStartsAtAppleMenu(_ path: [String]) -> Bool
 }
 
 public protocol AppLauncher {
@@ -38,21 +40,14 @@ public protocol AppLauncher {
     func openTarget(_ target: String, app: String?) async -> Bool
 }
 
-public extension AppLauncher {
-    func openTarget(_ target: String, app: String?) async -> Bool { false }
-}
-
 /// How a menu bar press ended.
 public enum MenuOutcome: Equatable {
     case pressed
     case noMenuBar
     /// No item at `level` (0 is the menu bar) has the wanted title; `available` are that level's titles.
     case missing(level: Int, available: [String])
+    case disabled
     case failed
-}
-
-public extension AXActions {
-    func pressMenu(path: [String]) -> MenuOutcome { .noMenuBar }
 }
 
 /// The screen as text, read the cheap way: `probe` moves when the screen does (no tree walk); `text` is one full read
@@ -117,6 +112,7 @@ public final class CommandExecutor {
     public static let pasteThreshold = 200
     /// `wait until` looks at the screen this often.
     public static let waitPollMilliseconds = 500
+    public static let waitFullReadMilliseconds = 2_000
 
     private let resolver: ElementResolver
     private let ax: AXActions
@@ -193,14 +189,19 @@ public final class CommandExecutor {
         case .open(let name):
             return await launcher.open(name) ? .ok : .error("open \(name): no such app")
         case .openTarget(let target, let app):
-            if let refusal = await gate(command, label: nil, modelQuestion: modelQuestion) { return refusal }
+            if let refusal = await gate(command, label: OpenTarget.resolvedFilePath(target), modelQuestion: modelQuestion) {
+                return refusal
+            }
             return await launcher.openTarget(target, app: app) ? .ok : .error("open \(target): could not open it")
         case .menu(let path):
             let shown = path.joined(separator: " > ")
-            if let refusal = await gate(command, label: path.last, modelQuestion: modelQuestion) { return refusal }
+            // Anything under the Apple menu is system-level: it asks whatever the item is called.
+            let apple: ConfirmReason? = ax.menuStartsAtAppleMenu(path) ? .riskyLabel : nil
+            if let refusal = await gate(command, label: path.last, modelQuestion: modelQuestion, also: apple) { return refusal }
             switch ax.pressMenu(path: path) {
             case .pressed: return .ok
             case .noMenuBar: return .error("menu \"\(shown)\": the frontmost app has no menu bar to read")
+            case .disabled: return .error("menu \"\(shown)\": menu item disabled")
             case .failed: return .error("menu \"\(shown)\": action failed")
             case .missing(let level, let available):
                 let place = level == 0 ? "the menu bar" : "\"\(path[level - 1])\""
@@ -264,14 +265,19 @@ public final class CommandExecutor {
         let wanted = MenuPath.fold(text)
         let shown = gone ? "wait until \"\(text)\" gone" : "wait until \"\(text)\""
         var probe = screen.probe()
+        var sinceRead = 0
         var present = MenuPath.fold(screen.text()).contains(wanted)
         for _ in 0..<(seconds * 1000 / Self.waitPollMilliseconds) {
             if present != gone { return .ok }
             if stopped() || Task.isCancelled { return .error("stopped by the user") }
             await clock.sleep(milliseconds: Self.waitPollMilliseconds)
             let moved = screen.probe()
-            if moved != probe {
+            sinceRead += 1
+            // The probe is the fast path; it cannot see a status label change, so a full read comes at least every
+            // `waitFullReadMilliseconds` anyway.
+            if moved != probe || sinceRead * Self.waitPollMilliseconds >= Self.waitFullReadMilliseconds {
                 probe = moved
+                sinceRead = 0
                 present = MenuPath.fold(screen.text()).contains(wanted)
             }
         }
@@ -306,11 +312,12 @@ public final class CommandExecutor {
 
     /// The confirm an action needs: the policy's own question when it has one, else the model's `confirm` text.
     /// Nil: go ahead.
-    private func gate(_ command: Command, label: String?, modelQuestion: String?) async -> Outcome? {
+    private func gate(_ command: Command, label: String?, modelQuestion: String?,
+                      also: ConfirmReason? = nil) async -> Outcome? {
         let question: String
         if let reason = ConfirmPolicy.reason(for: command, elementLabel: label,
                                              frontmostBundleID: environment.frontmostBundleID,
-                                             focusedIsComposer: environment.focusedIsMessageComposer) {
+                                             focusedIsComposer: environment.focusedIsMessageComposer) ?? also {
             question = ConfirmPolicy.question(for: reason, label: label, language: environment.language)
         } else if let modelQuestion {
             question = modelQuestion
