@@ -7,6 +7,7 @@ public protocol CommandSessionBackend: AnyObject {
     func run(request: String) async -> SessionState
     func answer(_ text: String) async -> Bool
     func answerConfirm(_ yes: Bool) async
+    func correct(_ text: String, replacing: Bool) async -> Bool
     func stop(_ reason: StopReason) async
     /// "Continue now" on a paused run.
     func resume() async
@@ -32,12 +33,27 @@ public final class CommandSessionDriver {
     /// Which run `running` belongs to: a run that ended late must not clear a newer one's flag.
     private var runID = 0
     private var listener: Task<Void, Never>?
+    /// Every ordered call to the session (answer, confirm, correction) goes through here, in the order made, one at a time.
+    /// Stop is not here: it never waits behind a slow call.
+    private enum Call { case confirm(Bool), reply(String), correct(String, replacing: Bool) }
+    private let calls: AsyncStream<Call>.Continuation
 
     public init(backend: CommandSessionBackend) {
         self.backend = backend
         let states = backend.states
+        let (stream, calls) = AsyncStream.makeStream(of: Call.self)
+        self.calls = calls
         listener = Task { [weak self] in
             for await state in states { self?.received(state) }
+        }
+        Task {
+            for await call in stream {
+                switch call {
+                case .confirm(let yes): await backend.answerConfirm(yes)
+                case .reply(let text): _ = await backend.answer(text)
+                case .correct(let text, let replacing): _ = await backend.correct(text, replacing: replacing)
+                }
+            }
         }
     }
 
@@ -45,6 +61,7 @@ public final class CommandSessionDriver {
     public func close() {
         listener?.cancel()
         listener = nil
+        calls.finish()
         onChange = nil
     }
 
@@ -59,15 +76,21 @@ public final class CommandSessionDriver {
     }
 
     public func answer(_ answer: CommandAnswer) {
-        Task { [backend] in
-            switch answer {
-            case .confirm(let yes): await backend.answerConfirm(yes)
-            case .reply(let text): _ = await backend.answer(text)
-            }
+        switch answer {
+        case .confirm(let yes): calls.yield(.confirm(yes))
+        case .reply(let text): calls.yield(.reply(text))
         }
     }
 
-    public func stop() {
+    /// A spoken correction of the run that goes: the session drops the lines not yet run (see `CommandSession.correct`).
+    func correct(_ text: String, replacing: Bool) {
+        calls.yield(.correct(text, replacing: replacing))
+    }
+
+    public func stop() { stopNow() }
+
+    /// The safety path: straight to the session at once, never queued behind a correction or an answer.
+    private func stopNow() {
         Task { [backend] in await backend.stop(.userStopped) }
     }
 
@@ -113,6 +136,11 @@ extension SessionState {
         }
     }
 
+    var isConfirming: Bool {
+        if case .confirming = self { return true }
+        return false
+    }
+
     /// The run is over, for whatever reason.
     var isFinished: Bool {
         switch self {
@@ -152,14 +180,14 @@ public struct CommandPillContent: Equatable {
         return panelIsKey ? .giveUpKey : .none
     }
 
-    static func of(state: SessionState, say: String?, entryOpen: Bool, dismissed: Bool,
+    static func of(state: SessionState, say: String?, entryOpen: Bool, dismissed: Bool, hint: String? = nil,
                    text: (L10nKey) -> String) -> CommandPillContent? {
         let say = say.flatMap { $0.isEmpty ? nil : $0 }
         switch state {
         case .asking(let question):
             return CommandPillContent(kind: .ask, title: question, detail: say, showsStop: true, finished: false)
         case .confirming(let question):
-            return CommandPillContent(kind: .confirm, title: question, detail: say, showsStop: true, finished: false)
+            return CommandPillContent(kind: .confirm, title: question, detail: hint ?? say, showsStop: true, finished: false)
         default: break
         }
         if entryOpen {
@@ -217,12 +245,16 @@ public final class CommandModeController: ObservableObject {
     private let text: (L10nKey) -> String
     private var key: AnyObject?
     private var dismissed = false
+    /// Said on a pending confirm after a spoken answer that was neither yes nor no.
+    private var hint: String?
+    /// Splits the dictated utterance on the way in (one per utterance).
+    private var utterance = CommandUtteranceSplitter()
 
     /// The typed-entry field is open.
     public private(set) var entryOpen = false
     /// What the pill shows now (nil: no pill). Not stored: it follows the driver's state.
     public var content: CommandPillContent? {
-        CommandPillContent.of(state: driver.state, say: driver.say, entryOpen: entryOpen, dismissed: dismissed, text: text)
+        CommandPillContent.of(state: driver.state, say: driver.say, entryOpen: entryOpen, dismissed: dismissed, hint: hint, text: text)
     }
 
     /// The pill must be put up, redrawn or taken down.
@@ -231,7 +263,11 @@ public final class CommandModeController: ObservableObject {
     public init(driver: CommandSessionDriver, registerKey: KeyRegistrar, text: @escaping (L10nKey) -> String = { $0.text }) {
         self.driver = driver
         self.text = text
-        driver.onChange = { [weak self] in self?.dismissed = false; self?.changed() }
+        driver.onChange = { [weak self] in
+            self?.dismissed = false
+            self?.hint = nil   // any state change, a new confirm included, ends the old hint
+            self?.changed()
+        }
         key = registerKey { [weak self] in self?.keyPressed() }
     }
 
@@ -284,6 +320,44 @@ public final class CommandModeController: ObservableObject {
     public func stop() { driver.stop() }
 
     public func resume() { driver.resume() }
+
+    // MARK: Voice (a dictation held on the command key)
+
+    /// The recognizer's text so far. Whole sentences go to the run as they complete (`CommandUtteranceSplitter`); a
+    /// pending confirm is never answered from here, and an utterance that is only a stop word waits for its final.
+    public func voicePartial(_ snapshot: String) {
+        guard driver.state.isRunning, !driver.state.isConfirming else { return }
+        // Only a short snapshot can be a stop word: skip the folding on long ones.
+        if snapshot.utf8.count <= 48, CommandVoiceWords.isStop(snapshot) { return }
+        dispatch(utterance.update(snapshot))
+    }
+
+    /// The final transcript. A pending confirm takes yes or no (anything else stays pending with a hint); otherwise an
+    /// utterance that is only a stop word ends the run, and the rest is flushed as the last sentence.
+    public func voiceFinal(_ transcript: String) {
+        defer { utterance = CommandUtteranceSplitter() }
+        if driver.state.isConfirming {
+            if let yes = CommandVoiceWords.answer(transcript) {
+                driver.answer(.confirm(yes))
+            } else {
+                hint = text(.commandVoiceConfirmHint)
+                changed()
+            }
+            return
+        }
+        guard driver.state.isRunning else { return }
+        if CommandVoiceWords.isStop(transcript) { driver.stop(); return }
+        dispatch(utterance.update(transcript, isFinal: true))
+    }
+
+    private func dispatch(_ events: [CommandUtteranceSplitter.Event]) {
+        for event in events {
+            switch event {
+            case .sentence(let sentence): driver.correct(sentence, replacing: false)
+            case .correction(let rest): driver.correct(rest, replacing: true)
+            }
+        }
+    }
 
     /// A finished run's pill has been up long enough.
     public func dismissFinished() {

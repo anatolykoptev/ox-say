@@ -1044,6 +1044,7 @@
 "command.stop" = "Stop";
 "command.state.thinking" = "Thinking…";
 "command.state.acting" = "Working…";
+"command.voice.confirm_hint" = "Say yes or no";
 "command.state.waiting" = "Waiting…";
 "command.state.done" = "Done";
 "command.state.stopped" = "Stopped";

@@ -4,7 +4,7 @@ import XCTest
 /// The words are the keys themselves, so an assertion names the string a user would read.
 private let words: (L10nKey) -> String = { $0.rawValue }
 
-private final class FakeBackend: CommandSessionBackend {
+final class FakeBackend: CommandSessionBackend {
     let states: AsyncStream<SessionState>
     let emit: AsyncStream<SessionState>.Continuation
     private let lock = NSLock()
@@ -25,6 +25,7 @@ private final class FakeBackend: CommandSessionBackend {
     func answer(_ text: String) async -> Bool { note("answer:\(text)"); return true }
     func answerConfirm(_ yes: Bool) async { note("confirm:\(yes)") }
     func resume() async { note("resume") }
+    func correct(_ text: String, replacing: Bool) async -> Bool { note("correct:\(replacing ? "replace" : "add"):\(text)"); return true }
     func stop(_ reason: StopReason) async {
         note("stop:\(reason.rawValue)")
         emit.yield(.stopped(reason))

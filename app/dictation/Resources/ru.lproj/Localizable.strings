@@ -1038,6 +1038,7 @@
 "command.stop" = "Стоп";
 "command.state.thinking" = "Думаю…";
 "command.state.acting" = "Выполняю…";
+"command.voice.confirm_hint" = "Скажите «да» или «нет»";
 "command.state.waiting" = "Жду…";
 "command.state.done" = "Готово";
 "command.state.stopped" = "Остановлено";
