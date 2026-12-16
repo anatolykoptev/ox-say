@@ -116,7 +116,7 @@ final class SelectionCapture {
 }
 
 /// The AXApplication element's boolean attributes, for `ChromiumAXWake`.
-private struct AppElementAttributes: AXAppAttributes {
+struct AppElementAttributes: AXAppAttributes {
     let root: AXUIElement
 
     func read(_ name: String) -> AXAttributeValue {
