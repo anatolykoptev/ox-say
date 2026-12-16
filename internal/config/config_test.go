@@ -335,6 +335,9 @@ func TestEnvKeysAllLoaded(t *testing.T) {
 		{"OX_SAY_NOTES_URL", "http://127.0.0.1:18099", "http://127.0.0.1:18099", func(c *Config) string { return c.NotesURL }},
 		{"OX_SAY_NOTES_MODEL_ID", "notes-x", "notes-x", func(c *Config) string { return c.NotesModelID }},
 		{"OX_SAY_NOTES_KEY_FILE", "/tmp/oxk-4917/notes.key", "/tmp/oxk-4917/notes.key", func(c *Config) string { return c.NotesKeyFile }},
+		{"OX_SAY_COMMAND_URL", "http://127.0.0.1:18101", "http://127.0.0.1:18101", func(c *Config) string { return c.CommandURL }},
+		{"OX_SAY_COMMAND_MODEL_ID", "command-x", "command-x", func(c *Config) string { return c.CommandModelID }},
+		{"OX_SAY_COMMAND_KEY_FILE", "/tmp/oxk-4917/command.key", "/tmp/oxk-4917/command.key", func(c *Config) string { return c.CommandKeyFile }},
 		{"OX_SAY_MODELS_FROM", "/models/here", "/models/here", func(c *Config) string { return c.NotesModelsFrom }},
 		{"OX_SAY_NOTES_IDLE_STOP_SECS", "67", "1m7s", func(c *Config) string { return c.NotesIdleStop.String() }},
 		{"OX_SAY_DIAR_BIN", "/tmp/oxk-4917/ox-diar-x", "/tmp/oxk-4917/ox-diar-x", func(c *Config) string { return c.DiarBin }},
@@ -1031,6 +1034,55 @@ func TestNotesURLPinsALoopbackServer(t *testing.T) {
 		t.Setenv("OX_SAY_NOTES_URL", bad)
 		if _, err := Load(nil); err == nil || !strings.Contains(err.Error(), "OX_SAY_NOTES_URL") {
 			t.Fatalf("OX_SAY_NOTES_URL=%q accepted: %v", bad, err)
+		}
+	}
+}
+
+// OX_SAY_COMMAND_URL pins the model server command turns call, apart from the notes model: same loopback rules and
+// required model id as the notes trio, and unset it leaves all three empty (a command turn then uses the notes model).
+// Mutations: internal/config/config.go loadNotes, drop the CommandURL block -> RED (the fields stay empty);
+// pinnedServer, drop the loopback switch -> RED (a LAN URL loads); drop the model-id check -> RED.
+func TestCommandURLPinsALoopbackServer(t *testing.T) {
+	t.Setenv("OX_SAY_HOME", t.TempDir())
+	c, err := Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.CommandURL != "" || c.CommandModelID != "" || c.CommandKeyFile != "" {
+		t.Fatalf("unset command keys: %q %q %q", c.CommandURL, c.CommandModelID, c.CommandKeyFile)
+	}
+	// A key file or model id without the URL pins nothing.
+	t.Setenv("OX_SAY_COMMAND_MODEL_ID", "orphan")
+	if c, err = Load(nil); err != nil || c.CommandURL != "" || c.CommandModelID != "" {
+		t.Fatalf("model id without a URL: %q %q %v", c.CommandURL, c.CommandModelID, err)
+	}
+	t.Setenv("OX_SAY_COMMAND_MODEL_ID", "")
+	t.Setenv("OX_SAY_COMMAND_URL", "http://127.0.0.1:8099/")
+	if _, err := Load(nil); err == nil || !strings.Contains(err.Error(), "OX_SAY_COMMAND_MODEL_ID") {
+		t.Fatalf("a URL without a model id: %v", err)
+	}
+	t.Setenv("OX_SAY_COMMAND_MODEL_ID", "cmd-model")
+	t.Setenv("OX_SAY_COMMAND_KEY_FILE", "/tmp/oxk-4917/command.key")
+	// The notes trio stays independent.
+	c, err = Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.CommandURL != "http://127.0.0.1:8099" || c.CommandModelID != "cmd-model" || c.CommandKeyFile != "/tmp/oxk-4917/command.key" || c.NotesURL != "" {
+		t.Fatalf("command trio: %q %q %q notes %q", c.CommandURL, c.CommandModelID, c.CommandKeyFile, c.NotesURL)
+	}
+	// An id list with no usable entry would silently send turns to the notes model.
+	for _, bad := range []string{",", " ", " , ,"} {
+		t.Setenv("OX_SAY_COMMAND_MODEL_ID", bad)
+		if _, err := Load(nil); err == nil || !strings.Contains(err.Error(), "OX_SAY_COMMAND_MODEL_ID") {
+			t.Fatalf("OX_SAY_COMMAND_MODEL_ID=%q accepted: %v", bad, err)
+		}
+	}
+	t.Setenv("OX_SAY_COMMAND_MODEL_ID", "cmd-model")
+	for _, bad := range []string{"http://192.168.1.10:8099", "https://openrouter.ai", "http://127.0.0.1:8099/v1", "127.0.0.1:8099"} {
+		t.Setenv("OX_SAY_COMMAND_URL", bad)
+		if _, err := Load(nil); err == nil || !strings.Contains(err.Error(), "OX_SAY_COMMAND_URL") {
+			t.Fatalf("OX_SAY_COMMAND_URL=%q accepted: %v", bad, err)
 		}
 	}
 }
