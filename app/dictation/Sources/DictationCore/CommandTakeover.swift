@@ -1,5 +1,19 @@
 import Foundation
 
+/// A key plus the modifiers it needs (CGEventFlags raw, modifiers only).
+public struct CommandChord: Equatable {
+    public var keyCode: Int64
+    public var modifiers: UInt64
+    public init(keyCode: Int64, modifiers: UInt64) {
+        self.keyCode = keyCode
+        self.modifiers = modifiers & CommandEvent.modifierMask
+    }
+
+    func matches(_ event: CommandEvent) -> Bool {
+        event.keyCode == keyCode && event.flags & modifiers == modifiers
+    }
+}
+
 /// Decides that the person has taken the mouse or keyboard from a command run.
 /// A bumped trackpad must not stop the run; deliberate movement must. So mouse
 /// activity counts only as a streak: it has to last `streak` seconds, and a pause
@@ -9,12 +23,21 @@ import Foundation
 public struct TakeoverDetector {
     public var streak: TimeInterval
     public var gap: TimeInterval
+    /// A chord the session's own hotkey handler owns: it never counts as takeover.
+    public var exempt: CommandChord?
     private var streakStart: TimeInterval?
     private var lastMouse: TimeInterval?
 
-    public init(streak: TimeInterval = 1.0, gap: TimeInterval = 0.25) {
+    public init(streak: TimeInterval = 1.0, gap: TimeInterval = 0.25, exempt: CommandChord? = nil) {
         self.streak = streak
         self.gap = gap
+        self.exempt = exempt
+    }
+
+    /// Forget mouse history so a reused detector starts clean.
+    public mutating func reset() {
+        streakStart = nil
+        lastMouse = nil
     }
 
     /// True when this event means the person took control.
@@ -22,64 +45,11 @@ public struct TakeoverDetector {
         guard !event.isOurs else { return false }
         switch event.kind {
         case .keyDown:
-            return true
+            return !(exempt?.matches(event) ?? false)
         case .mouse:
             if lastMouse == nil || event.time - lastMouse! > gap { streakStart = event.time }
             lastMouse = event.time
             return event.time - streakStart! >= streak
         }
-    }
-}
-
-/// Two Esc presses in quick succession stop the run. One Esc does nothing here.
-public struct EscapePair {
-    public var window: TimeInterval
-    private var lastEscape: TimeInterval?
-
-    public init(window: TimeInterval = 0.6) { self.window = window }
-
-    public mutating func feed(_ event: CommandEvent) -> Bool {
-        guard !event.isOurs, event.kind == .keyDown, event.keyCode == CommandEvent.escapeKeyCode else { return false }
-        defer { lastEscape = event.time }
-        if let last = lastEscape, event.time - last <= window {
-            lastEscape = nil
-            return true
-        }
-        return false
-    }
-}
-
-/// While the person is typing, the run must not post keys or text into the same app.
-public final class KeyboardHold {
-    public let quiet: TimeInterval
-    private let clock: () -> TimeInterval
-    private let sleep: (TimeInterval) async -> Void
-    private var lastKey: TimeInterval?
-
-    public init(quiet: TimeInterval = 1.5,
-                clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-                sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1e9)) }) {
-        self.quiet = quiet
-        self.clock = clock
-        self.sleep = sleep
-    }
-
-    public func feed(_ event: CommandEvent) {
-        if !event.isOurs, event.kind == .keyDown { lastKey = event.time }
-    }
-
-    public func canPostKeys(now: TimeInterval) -> Bool {
-        guard let last = lastKey else { return true }
-        return now - last >= quiet
-    }
-
-    /// True once the person has been quiet; false if `timeout` ran out first.
-    public func waitUntilQuiet(timeout: TimeInterval) async -> Bool {
-        let start = clock()
-        while !canPostKeys(now: clock()) {
-            if clock() - start >= timeout { return false }
-            await sleep(0.05)
-        }
-        return true
     }
 }

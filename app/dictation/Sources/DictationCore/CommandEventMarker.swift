@@ -20,16 +20,20 @@ public enum CommandEventMarker {
 /// only the key code.
 public struct CommandEvent: Equatable {
     public enum Kind: Equatable { case mouse, keyDown }
-    public static let escapeKeyCode: Int64 = 53
+
+    /// Shift, control, option, command (CGEventFlags raw); caps lock and fn are not chord modifiers.
+    public static let modifierMask: UInt64 = 0x1E_0000
 
     public var kind: Kind
     public var keyCode: Int64
+    public var flags: UInt64
     public var isOurs: Bool
     public var time: TimeInterval
 
-    public init(kind: Kind, keyCode: Int64 = 0, isOurs: Bool, time: TimeInterval) {
+    public init(kind: Kind, keyCode: Int64 = 0, flags: UInt64 = 0, isOurs: Bool, time: TimeInterval) {
         self.kind = kind
         self.keyCode = keyCode
+        self.flags = flags & Self.modifierMask
         self.isOurs = isOurs
         self.time = time
     }
@@ -43,7 +47,7 @@ public struct CommandEvent: Equatable {
             self.init(kind: .mouse, isOurs: CommandEventMarker.isOurs(event), time: time)
         case .keyDown:
             self.init(kind: .keyDown, keyCode: event.getIntegerValueField(.keyboardEventKeycode),
-                      isOurs: CommandEventMarker.isOurs(event), time: time)
+                      flags: event.flags.rawValue, isOurs: CommandEventMarker.isOurs(event), time: time)
         default:
             return nil
         }

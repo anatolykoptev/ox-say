@@ -51,7 +51,7 @@ public final class FocusRestore {
         if system.frontmost()?.pid == app.pid { return }
         system.activate(app)
         let start = clock()
-        while clock() - start < Self.timeout {
+        while clock() - start < Self.timeout, !Task.isCancelled {
             await sleep(Self.pollInterval)
             if system.frontmost()?.pid == app.pid { return }
         }
