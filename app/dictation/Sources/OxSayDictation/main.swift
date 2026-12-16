@@ -1,6 +1,9 @@
 import AppKit
 import DictationCore
 
+// `--command-drive`: the headless command-mode driver (CommandDrive.swift); no menu bar, no pill.
+if CommandLine.arguments.contains(CommandDriveArgs.flag) { CommandDrive.main(Array(CommandLine.arguments.dropFirst())) }
+
 // A menu-bar app: no Dock icon, no main window.
 let app = NSApplication.shared
 // The process starts on the main thread; the delegate is main-actor isolated.

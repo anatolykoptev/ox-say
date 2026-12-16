@@ -33,6 +33,9 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
     var openTargetFails = false
     var menuOutcome = MenuOutcome.pressed
     var appleMenu = false
+    /// A menu is open on screen; `closeMenu` closes it unless `cancelWorks` is false (then only Escape does).
+    var menuOpen = false
+    var cancelWorks = true
     /// What the screen shows at each clock tick (a `sleep` advances it): the probe value and the full text.
     var timeline: [(probe: Int, text: String)] = [(0, "")]
     var tickText: ((Int) -> String)?
@@ -56,10 +59,15 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
         return openTargetFails ? nil : FocusApp(pid: 901, bundleID: nil, name: app ?? "handler")
     }
     func menuStartsAtAppleMenu(_ path: [String]) -> Bool { appleMenu }
+    func menuIsOpen() -> Bool { menuOpen }
+    func closeMenu() { calls.append("closeMenu"); if cancelWorks { menuOpen = false } }
     func pressMenu(path: [String]) -> MenuOutcome { calls.append("menu \(path.joined(separator: ">"))"); return menuOutcome }
     func probe() -> Int { timeline[min(tick, timeline.count - 1)].probe }
     func text() -> String { textReads += 1; return tickText?(tick) ?? timeline[min(tick, timeline.count - 1)].text }
-    func post(_ combo: KeyCombo) { calls.append("post \(combo.keyCode)/\(combo.modifiers.rawValue)") }
+    func post(_ combo: KeyCombo) {
+        calls.append("post \(combo.keyCode)/\(combo.modifiers.rawValue)")
+        if combo.keyCode == 53 { menuOpen = false }
+    }
     func type(_ text: String) { calls.append("type \(text)") }
     func paste(_ text: String) { calls.append("paste \(text.count)") }
     func settle() async { calls.append("settle") }
@@ -379,6 +387,21 @@ final class CommandExecutorTests: XCTestCase {
         XCTAssertEqual(w.calls, [], "nothing was posted, asked or pressed")
     }
 
+    /// Live bug: the model pressed "Allow" on a macOS consent alert (frontmost UserNotificationCenter).
+    /// Mutation: removing the bundle id from `systemPromptBundleIDs` -> RED.
+    func testASystemConsentAlertIsNeverActedOn() async {
+        for id in ["com.apple.UserNotificationCenter", "com.apple.SecurityAgent", "com.apple.coreservices.uiagent",
+                   "com.apple.accessibility.universalAccessAuthWarn", "com.apple.LocalAuthentication.UIAgent"] {
+            let w = World()
+            w.frontmostBundleID = id
+            for line in ["press \"Allow\"", "press e1", "set e3 : x", "text : hello", "key return", "menu \"File > New\""] {
+                let result = await w.executor().run(lines: [line])
+                XCTAssertEqual(result.failure?.error, ConfirmPolicy.systemPromptLine, "\(id) \(line)")
+            }
+            XCTAssertEqual(w.calls, [], "\(id): nothing pressed, typed, posted or asked")
+        }
+    }
+
     func testWithheldAppRefusesEvenWithAnOrdinaryTitle() async {
         let w = World()
         w.frontmostBundleID = "com.1password.1password"
@@ -577,6 +600,66 @@ final class CommandExecutorTests: XCTestCase {
         w.menuOutcome = .failed
         result = await w.executor().run(lines: ["menu \"File > X\""])
         XCTAssertEqual(result.failure?.error, "menu \"File > X\": action failed")
+    }
+
+    /// Live bug: `menu "Shell > New Window"` pressed a submenu parent, left the menu open and reported success.
+    /// Mutation: dropping the `.submenu` case from `menuResult` (or from the glue) -> RED.
+    func testASubmenuParentIsAnErrorNamingItsChoices() async {
+        let w = World()
+        w.menuOutcome = .submenu(titles: ["Basic", "Homebrew", "", "Pro"])
+        let result = await w.executor().run(lines: ["menu \"Shell > New Window\""])
+        XCTAssertEqual(result.failure?.error,
+                       "menu \"Shell > New Window\": \"New Window\" opens a submenu: Basic, Homebrew, Pro — name one")
+    }
+
+    func testSubmenuChoicesAreCappedAtTwelve() async {
+        let w = World()
+        w.menuOutcome = .submenu(titles: (1...15).map { "P\($0)" })
+        let result = await w.executor().run(lines: ["menu \"Shell > New Window\""])
+        XCTAssertEqual(result.failure?.error,
+                       "menu \"Shell > New Window\": \"New Window\" opens a submenu: "
+                       + (1...12).map { "P\($0)" }.joined(separator: ", ") + ", … — name one")
+    }
+
+    /// Mutation: removing the `closeOpenMenu()` call after a failed menu outcome -> RED.
+    func testAFailedMenuLineClosesWhatItOpened() async {
+        for outcome in [MenuOutcome.submenu(titles: ["A"]), .failed, .disabled, .missing(level: 1, available: ["X"])] {
+            let w = World()
+            w.menuOutcome = outcome
+            w.menuOpen = true
+            let result = await w.executor().run(lines: ["menu \"Shell > New Window\""])
+            XCTAssertNotNil(result.failure, "\(outcome)")
+            XCTAssertEqual(w.calls, ["menu Shell>New Window", "closeMenu"], "\(outcome)")
+            XCTAssertFalse(w.menuOpen)
+        }
+    }
+
+    /// Mutation: dropping the Escape fallback in `closeOpenMenu` -> RED.
+    func testEscapeClosesAMenuThatCancelCouldNot() async {
+        let w = World()
+        w.menuOutcome = .failed
+        w.menuOpen = true
+        w.cancelWorks = false
+        _ = await w.executor().run(lines: ["menu \"Shell > X\""])
+        XCTAssertEqual(w.calls, ["menu Shell>X", "closeMenu", "post 53/0"])
+        XCTAssertFalse(w.menuOpen)
+    }
+
+    /// Mutation: dropping the `wasOpen` check after a pressed outcome -> RED.
+    func testAPressThatLeavesTheMenuOpenIsClosedAndReported() async {
+        let w = World()
+        w.menuOutcome = .pressed
+        w.menuOpen = true
+        let result = await w.executor().run(lines: ["menu \"File > New\""])
+        XCTAssertEqual(w.calls, ["menu File>New", "closeMenu"])
+        XCTAssertTrue(result.failure?.error.contains("menu stayed open") == true, "\(String(describing: result.failure))")
+    }
+
+    func testACleanMenuPressClosesNothing() async {
+        let w = World()
+        let result = await w.executor().run(lines: ["menu \"File > New\""])
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(w.calls, ["menu File>New"])
     }
 
     func testMenuRiskyItemNeedsAYesAndDeclineNeverPresses() async {
