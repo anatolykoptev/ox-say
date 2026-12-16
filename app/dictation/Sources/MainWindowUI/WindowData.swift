@@ -173,6 +173,8 @@ public struct MainWindowData: Equatable {
     public var cueCardBackground: Double
     /// «Подсказки во время звонка» (Settings, cue-card section): the live-hints preference, on until turned off (the app sets it from `LiveHints`, the one source).
     public var hintsOn: Bool
+    /// Command mode (Settings): the daemon's switch and the two hook commands.
+    public var command: CommandSettingsValues
 
     public init(meetings: [MeetingInfo], meetingsLoad: MeetingsLoad = .loaded, details: [String: MeetingDetail],
                 detailLoading: Set<String> = [], detailError: [String: String] = [:], recordingElapsed: TimeInterval? = nil,
@@ -182,7 +184,7 @@ public struct MainWindowData: Equatable {
                 transcribe: TranscribeValues = TranscribeValues(), clean: CleanValues = CleanValues(),
                 live: [String: LiveFeed] = [:], codePacks: Set<CodePack> = [], hideOverlaysFromShare: Bool = true,
                 cueCardText: String = "", cueCardKeyTitle: String? = nil, cueCardBackground: Double = 1,
-                hintsOn: Bool) {
+                hintsOn: Bool, command: CommandSettingsValues = CommandSettingsValues()) {
         self.meetings = meetings
         self.meetingsLoad = meetingsLoad
         self.details = details
@@ -207,6 +209,7 @@ public struct MainWindowData: Equatable {
         self.cueCardKeyTitle = cueCardKeyTitle
         self.cueCardBackground = cueCardBackground
         self.hintsOn = hintsOn
+        self.command = command
     }
 }
 
@@ -270,6 +273,10 @@ public struct MainWindowActions {
     public var setHintsOn: (Bool) -> Void = { _ in }
     /// A code vocabulary switch: the pack and whether it is now on (the app tells the daemon).
     public var setCodePack: (CodePack, Bool) -> Void = { _, _ in }
+    /// The Command mode switch moved: the app saves it in the daemon (owner call) and says why when it cannot.
+    public var setCommandMode: (Bool) -> Void = { _ in }
+    /// A hook command of the Command mode section was edited (the app stores it).
+    public var setCommandHook: (CommandHook, String) -> Void = { _, _ in }
     public var dismissNotice: () -> Void = {}
     /// The search field's text, as typed (the app debounces, cancels and retries).
     public var searchTyped: (String) -> Void = { _ in }
