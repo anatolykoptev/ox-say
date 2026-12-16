@@ -3,12 +3,14 @@ package daemon
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/anatolykoptev/ox-say/internal/config"
 	"github.com/anatolykoptev/ox-say/internal/meeting"
@@ -113,7 +115,7 @@ func TestCommandModel_SameServerAsNotesKeepsTheHolds(t *testing.T) {
 // Unset, command turns use the notes model and its holds exactly as before.
 func TestCommandModel_UnsetFallsBackToNotes(t *testing.T) {
 	rig := newCmdRig(t, true, func(_ int, w http.ResponseWriter, _ *http.Request) { cmdDeltas(w, "open Notes\n") })
-	if rig.d.commandSeparate() || rig.d.commandPinnedExternal() != nil {
+	if rig.d.commandSeparate() || rig.d.commandPinnedExternal(0) != nil {
 		t.Fatal("no command URL set, yet a separate command server is reported")
 	}
 	readEvents(t, rig.post(t, context.Background(), cmdBody))
@@ -130,3 +132,31 @@ func newCmdRigOn(t *testing.T, d *Daemon, mux http.Handler, model *cmdModel) *cm
 }
 
 func asHeld(err error, held *meeting.ErrHintHeld) bool { return errors.As(err, held) }
+
+// OX_SAY_COMMAND_MODEL_ID is an ordered fallback list: a 429 from the first model before any line moves the same
+// turn to the next one at once, with no busy wait.
+// Mutation: command_http.go runCommandTurn, drop the provider.model++ branch -> RED (the turn waits and retries the
+// first model, which keeps answering 429).
+func TestCommandModel_FallsBackToTheNextModelOn429(t *testing.T) {
+	rig, cmd := newSplitRig(t, func(c *config.Config, _ string) { c.CommandModelID = "limited-model, good-model" })
+	cmd.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		cmd.mu.Lock()
+		cmd.bodies = append(cmd.bodies, body)
+		cmd.mu.Unlock()
+		if strings.Contains(string(body), `"limited-model"`) {
+			http.Error(w, `{"error":"temporarily rate-limited"}`, http.StatusTooManyRequests)
+			return
+		}
+		cmdDeltas(w, "open Notes\n")
+	})
+	start := time.Now()
+	got := readEvents(t, rig.post(t, context.Background(), cmdBody))
+	wantEvents(t, got, cmdEvent{"line", "open Notes"}, cmdEvent{"done", `{"lines":1}`})
+	if cmd.requests() != 2 || !strings.Contains(string(cmd.bodies[1]), `"good-model"`) {
+		t.Fatalf("command server saw %d requests, want the limited model then the good one", cmd.requests())
+	}
+	if time.Since(start) > 400*time.Millisecond {
+		t.Fatalf("the fallback waited %s, want no busy wait", time.Since(start))
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -114,6 +115,12 @@ func (c *commandState) trackHint(cancel context.CancelCauseFunc) (release func()
 
 // commandBusy reports a refusal that means "another client holds the model": HTTP 429 or 503 (a 503 with a memory
 // marker is a memory refusal, not this).
+// commandUnreachable is a transport failure before any answer: the server refused or dropped the connection.
+func commandUnreachable(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne)
+}
+
 func commandBusy(err error) (*meeting.StatusError, bool) {
 	var se *meeting.StatusError
 	if errors.Is(err, meeting.ErrMemoryPressure) || !errors.As(err, &se) {
@@ -354,6 +361,7 @@ func (d *Daemon) runCommandTurn(ctx context.Context, req meeting.Request, out co
 		}
 	}
 	var waited time.Duration
+	nModels := max(len(d.commandModels()), 1)
 	for attempt := 0; ; attempt++ {
 		var split command.Splitter // a failed attempt's half line is dropped with it
 		err := provider.stream(ctx, req, func() {}, func(chunk string) { emit(split.Feed(chunk)) })
@@ -363,9 +371,17 @@ func (d *Daemon) runCommandTurn(ctx context.Context, req meeting.Request, out co
 			return run, nil
 		}
 		se, busy := commandBusy(err)
+		if run.lines == 0 && ctx.Err() == nil && (busy || commandUnreachable(err)) && provider.model+1 < nModels && d.commandSeparate() {
+			// The next model of the fallback list answers this turn at once, no wait: nothing has been sent.
+			provider.model++
+			run.retries++
+			attempt--
+			continue
+		}
 		if run.lines > 0 || ctx.Err() != nil || !busy {
 			return run, err
 		}
+		provider.model = 0 // the whole list was busy: wait within the budget, then start again from the first
 		wait, ok := d.cmd.busyWait(se, attempt, waited)
 		if !ok {
 			return run, meeting.ErrHintHeld{Reason: "model_busy"}

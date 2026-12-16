@@ -530,6 +530,8 @@ type localHintProvider struct {
 	admit func(context.Context) (context.Context, func(), error)
 	// command marks a command-mode turn: it is the caller the "command" hold protects, so it skips that one hold.
 	command bool
+	// model is the index into the command model fallback list this call uses (OX_SAY_COMMAND_MODEL_ID).
+	model int
 }
 
 // admission runs the slow hold checks and then the final admission; the returned context carries the request.
@@ -598,7 +600,7 @@ func (p localHintProvider) stream(ctx context.Context, req meeting.Request, sent
 			}
 		}()
 	}
-	if ext := p.d.commandPinnedExternal(); ext != nil && p.command {
+	if ext := p.d.commandPinnedExternal(p.model); ext != nil && p.command {
 		return p.streamExternal(ctx, ext, req, sent, onDelta)
 	}
 	if ext := p.d.notesExternalServer(ctx); ext != nil {
