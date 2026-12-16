@@ -1057,7 +1057,6 @@ public enum L10nKey: String, CaseIterable {
     case commandWaiting = "command.state.waiting"
     case commandDone = "command.state.done"
     case commandStopped = "command.state.stopped"
-    case commandStoppedByUser = "command.state.stopped_user"
     case commandStoppedTookControl = "command.state.stopped_took_control"
     case commandStoppedFocusLost = "command.state.stopped_focus"
     case commandStoppedOff = "command.state.stopped_off"

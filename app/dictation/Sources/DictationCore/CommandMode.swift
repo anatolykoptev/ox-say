@@ -83,7 +83,7 @@ public enum CommandRunState: Equatable {
     /// The run waits (for the screen to settle, or for an answer).
     case waiting
     case done
-    /// `StopReason.rawValue`, or `user`, `disabled`, `error`.
+    /// `StopReason.rawValue`, or `disabled`; any other code reads as a plain stop.
     case stopped(String)
     /// The daemon's `held` reason: `dictation`, `notes`, `memory`, `not_installed`, `model_busy`.
     case held(String)
@@ -182,7 +182,6 @@ public struct CommandPillContent: Equatable {
         case .done: return text(.commandDone)
         case .stopped(let reason):
             switch reason {
-            case "user": return text(.commandStoppedByUser)
             case "userTookControl": return text(.commandStoppedTookControl)
             case "focusLost": return text(.commandStoppedFocusLost)
             case "disabled": return text(.commandStoppedOff)

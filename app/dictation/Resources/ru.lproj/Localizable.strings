@@ -1039,7 +1039,6 @@
 "command.state.waiting" = "Жду…";
 "command.state.done" = "Готово";
 "command.state.stopped" = "Остановлено";
-"command.state.stopped_user" = "Остановлено";
 "command.state.stopped_took_control" = "Остановлено: вы взяли управление";
 "command.state.stopped_focus" = "Остановлено: окно потеряло фокус";
 "command.state.stopped_off" = "Командный режим выключен";
