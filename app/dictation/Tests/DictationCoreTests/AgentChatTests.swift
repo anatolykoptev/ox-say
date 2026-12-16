@@ -473,4 +473,52 @@ final class AgentChatTests: XCTestCase {
         let done = busyPanel(idle, "No agents are working · Click to open the agent map", turns: turns)
         XCTAssertEqual(AgentChatLocator.readReply(source: idle, chat: done, now: { 0 })?.agentBusy, false)
     }
+
+    // MARK: stale reads, short stems, ambiguous tabs
+
+    func testReadReplyNeverReturnsThePreviousAnswerBeforeTheNewTurnAppears() {
+        let before = FakeTree()
+        let old = replyChat(before, turns: [("You", ["q1"]), ("Claude", ["a1"])])
+        let baseline = AgentChatLocator.userTurnCount(source: before, chat: old, now: { 0 })
+        XCTAssertEqual(baseline, 1)
+        // Sent, but the new turn is not on screen yet: still the old answer.
+        XCTAssertNil(AgentChatLocator.readReply(source: before, chat: old, baselineUserTurns: baseline, now: { 0 }))
+
+        let typed = FakeTree()
+        let waiting = replyChat(typed, turns: [("You", ["q1"]), ("Claude", ["a1"]), ("You", ["q2"])])
+        XCTAssertNil(AgentChatLocator.readReply(source: typed, chat: waiting, baselineUserTurns: baseline, now: { 0 }))
+
+        let answered = FakeTree()
+        let done = replyChat(answered, turns: [("You", ["q1"]), ("Claude", ["a1"]), ("You", ["q2"]), ("Claude", ["a2"])])
+        XCTAssertEqual(AgentChatLocator.readReply(source: answered, chat: done, baselineUserTurns: baseline, now: { 0 })?.text, "a2")
+    }
+
+    func testReadReplyKeepsOnlyTheLastTurnsText() {
+        let t = FakeTree()
+        let chat = replyChat(t, turns: [("You", ["q1"]), ("Claude", [String(repeating: "x", count: 5000)]),
+                                        ("You", ["q2"]), ("Claude", ["short"])])
+        XCTAssertEqual(AgentChatLocator.readReply(source: t, chat: chat, now: { 0 }),
+                       AgentReply(text: "short", truncated: false, answeredAfterLastUser: true))
+    }
+
+    func testCutStemUnderEightCharactersMatchesNothingLonger() {
+        let t = FakeTree()
+        let a = liveChat(t, "Fix bug…")
+        let b = liveChat(t, "Refactor…")
+        let chats = locate(t, root: t.window(children: [a.group, b.group]))
+        XCTAssertEqual(AgentChatLocator.match(name: "fix bug in the parser", in: chats), .missing)
+        guard case .found(let chat) = AgentChatLocator.match(name: "refactor the module", in: chats) else {
+            return XCTFail("8 characters is enough")
+        }
+        XCTAssertEqual(chat.element, b.input)
+    }
+
+    func testTwoVisibleTabsForOneTitleAreNeverGuessed() {
+        let t = FakeTree()
+        let hidden = liveChat(t, "ox-say", visible: false)
+        let first = tab(t, "ox-say, Editor Group 1")
+        let second = tab(t, "ox-say, Editor Group 2")
+        let s = scan(t, root: t.window(children: [first, second, hidden.group]))
+        XCTAssertEqual(AgentChatLocator.handoff(chat: s.chats[0], task: "go", tabs: s.tabs), .unreachable)
+    }
 }
