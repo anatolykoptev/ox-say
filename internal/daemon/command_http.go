@@ -52,6 +52,9 @@ type commandState struct {
 	// turns counts the turns in flight. While it is above zero live-hint calls hold with reason "command".
 	turns atomic.Int64
 
+	// stats is the ring behind GET /v1/command/stats.
+	stats commandStats
+
 	mu     sync.Mutex
 	gen    uint64
 	cancel context.CancelCauseFunc
@@ -151,6 +154,7 @@ func (e commandEventWriter) sendJSON(event string, v any) {
 
 func (d *Daemon) commandRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/command/turn", d.handleCommandTurn)
+	mux.HandleFunc("GET /v1/command/stats", d.handleCommandStats)
 }
 
 func (d *Daemon) handleCommandTurn(w http.ResponseWriter, r *http.Request) {
@@ -202,9 +206,15 @@ func (d *Daemon) handleCommandTurn(w http.ResponseWriter, r *http.Request) {
 	_ = out.rc.Flush()
 
 	start := time.Now()
-	lines, err := d.runCommandTurn(ctx, turn.Chat(), out)
-	outcome := d.finishCommandTurn(ctx, out, lines, err)
-	d.log.Info("command turn", slog.Int("lines", lines), slog.Duration("took", time.Since(start)), slog.String("outcome", outcome),
+	run, err := d.runCommandTurn(ctx, turn.Chat(), out)
+	outcome := d.finishCommandTurn(ctx, out, run.lines, err)
+	took := time.Since(start)
+	first := int64(-1)
+	if run.lines > 0 {
+		first = run.firstLine.Milliseconds()
+	}
+	d.cmd.stats.add(commandTurnStat{At: start.UnixMilli(), Outcome: outcome, Lines: run.lines, FirstLineMS: first, TotalMS: took.Milliseconds(), Retries: run.retries})
+	d.log.Info("command turn", slog.Int("lines", run.lines), slog.Duration("took", took), slog.String("outcome", outcome),
 		slog.String("mode", turn.Mode), slog.Int("image_bytes", imageBytes))
 }
 
@@ -327,16 +337,20 @@ func checkCommandImage(img *command.Image) (size int, rej *commandReject) {
 	return size, nil
 }
 
-// runCommandTurn streams the model's reply as lines and returns how many it sent. A busy model is retried only
-// while no line has gone out: once one has, the app may already be running it, and a retry would repeat or
-// contradict it.
-func (d *Daemon) runCommandTurn(ctx context.Context, req meeting.Request, out commandEventWriter) (int, error) {
+// runCommandTurn streams the model's reply as lines and returns what it measured (lines sent, busy retries, time to
+// the first line). A busy model is retried only while no line has gone out: once one has, the app may already be
+// running it, and a retry would repeat or contradict it.
+func (d *Daemon) runCommandTurn(ctx context.Context, req meeting.Request, out commandEventWriter) (commandRun, error) {
 	provider := localHintProvider{d: d, command: true}
-	lines := 0
+	start := time.Now()
+	var run commandRun
 	emit := func(batch []string) {
 		for _, line := range batch {
+			if run.lines == 0 {
+				run.firstLine = time.Since(start)
+			}
 			out.send("line", line)
-			lines++
+			run.lines++
 		}
 	}
 	var waited time.Duration
@@ -346,22 +360,23 @@ func (d *Daemon) runCommandTurn(ctx context.Context, req meeting.Request, out co
 		if err == nil {
 			// Only a whole reply flushes its last line: a cut-off one could be a half command.
 			emit(split.Flush())
-			return lines, nil
+			return run, nil
 		}
 		se, busy := commandBusy(err)
-		if lines > 0 || ctx.Err() != nil || !busy {
-			return lines, err
+		if run.lines > 0 || ctx.Err() != nil || !busy {
+			return run, err
 		}
 		wait, ok := d.cmd.busyWait(se, attempt, waited)
 		if !ok {
-			return lines, meeting.ErrHintHeld{Reason: "model_busy"}
+			return run, meeting.ErrHintHeld{Reason: "model_busy"}
 		}
 		waited += wait
+		run.retries++
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return lines, ctx.Err()
+			return run, ctx.Err()
 		case <-timer.C:
 		}
 	}

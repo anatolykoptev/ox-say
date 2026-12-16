@@ -65,6 +65,8 @@ struct MainWindowHost {
     var saveFile: (TranscriptFile, @escaping (Bool) -> Void) -> Void
     /// The save panel of the voice cleanup (a sheet on the main window): where the cleaned copy goes; nil when cancelled.
     var chooseCleanOutput: (CleanOutputRequest, @escaping (URL?) -> Void) -> Void
+    /// The daemon's command-mode flag, as just read or saved: the session and its key follow it.
+    var commandModeChanged: (Bool) -> Void
 }
 
 /// Fills the main window with what the app really has and carries out what the window asks. The window holds no timer:
@@ -485,6 +487,14 @@ final class MainWindowSource {
         }
         a.showCueCard = { [weak self] in self?.host.showCueCard() }
         a.setHintsOn = { [weak self] on in self?.host.liveHints.setOn(on) }
+        a.setCommandMode = { [weak self] on in self?.setCommandMode(on) }
+        a.setCommandHook = { [weak self] hook, text in
+            guard let self else { return }
+            switch hook {
+            case .start: CommandModeSettings.setStartHook(text, self.host.defaults)
+            case .end: CommandModeSettings.setEndHook(text, self.host.defaults)
+            }
+        }
         a.setCueCardBackground = { [weak self] value in
             guard let self else { return }
             CueCardStore.setBackground(value, self.host.defaults)
@@ -672,6 +682,8 @@ final class MainWindowSource {
             liveCaptionsDefault: daemon?.liveCaptionsDefault, llmEndpoint: endpoint, notesWriter: NotesWriterState.of(notes),
             fullName: NSFullUserName())
         model.data.meetingSettings = stale ? MeetingSettingsModel.keepingPendingEdit(loaded, current: model.data.meetingSettings) : loaded
+        model.data.command = CommandSettingsValues.load(defaults: host.defaults, daemon: daemon)
+        if let flag = daemon?.commandModeEnabled { host.commandModeChanged(flag) }
         // A settings-only reload (a picked folder, a failed save) asks nothing, so it carries the last answer over.
         applyNotesStatus(notes, reach: keptReach)
         if shown.on, model.data.meetingSettings.llmEndpoint.on {
@@ -964,6 +976,20 @@ final class MainWindowSource {
 
     // MARK: settings
 
+    /// The command-mode switch: the daemon takes it first (turning it on is the owner's call); the page shows the stored
+    /// value again when it did not.
+    private func setCommandMode(_ on: Bool) {
+        Task { @MainActor in
+            let owner = { OwnerToken.read(home: DaemonHome.current()) }
+            if let failure = await CommandSettings.setEnabled(on, client: host.client, ownerToken: owner) {
+                model.data.notice = failure
+                await reloadSettingsAsync()
+                return
+            }
+            host.commandModeChanged(on)
+        }
+    }
+
     /// Saves one edit where it lives. A save that did not go through is said, and the page shows the stored value again.
     private func apply(_ change: MeetingSettingsModel.Change) {
         // Switching meetings off ends the audio at once, whatever the save then says.
@@ -1023,6 +1049,9 @@ final class MainWindowSource {
                                        sound: DictationSettings.sound(host.defaults), pillShown: DictationSettings.showPill(host.defaults), recent: []),
             voices: VoicesValues(voices: [], russianVoice: nil, englishVoice: nil),
             about: AboutValues(version: AboutPanel.appVersion, engineRunning: false, startAtLogin: false),
+            command: CommandSettingsValues(enabled: CommandSettings.enabledCopy(host.defaults), verified: false,
+                                           startHook: CommandModeSettings.startHook(host.defaults),
+                                           endHook: CommandModeSettings.endHook(host.defaults)),
             hintsOn: host.liveHints.isOn)
     }
 }
