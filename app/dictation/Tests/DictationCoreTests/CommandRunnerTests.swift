@@ -11,6 +11,7 @@ final class CommandRunnerTests: XCTestCase {
         var frontmostBundleID: String?
         var focusedIsMessageComposer = false
         var isSecureInputOn = false
+        var focus = FocusSnapshot()
         var language = CommandLanguage.en
 
         struct Fixed: ElementResolver {
@@ -28,6 +29,10 @@ final class CommandRunnerTests: XCTestCase {
             if slowOpen { try? await Task.sleep(nanoseconds: 300_000_000) }
             return true
         }
+        func revalidate(_ e: ResolvedElement) -> String? { nil }
+        func openTarget(_ target: String, app: String?) async -> Bool { true }
+        func pressMenu(path: [String]) -> MenuOutcome { .pressed }
+        func menuStartsAtAppleMenu(_ path: [String]) -> Bool { false }
         func post(_ combo: KeyCombo) { calls.append("post") }
         func type(_ text: String) { calls.append("type") }
         func paste(_ text: String) { calls.append("paste") }
@@ -121,8 +126,8 @@ final class CommandRunnerTests: XCTestCase {
     func testTheResolverFillsTheLabelByIDAndByLabel() {
         let o = observation()
         let resolver = ObservationResolver(current: { o })
-        XCTAssertEqual(resolver.element(forID: "e1"), .found(ResolvedElement(id: "e1", label: "Send")))
-        XCTAssertEqual(resolver.element(forLabel: "Cancel"), .found(ResolvedElement(id: "e2", label: "Cancel")))
+        XCTAssertEqual(resolver.element(forID: "e1"), .found(ResolvedElement(id: "e1", label: "Send", role: "AXButton")))
+        XCTAssertEqual(resolver.element(forLabel: "Cancel"), .found(ResolvedElement(id: "e2", label: "Cancel", role: "AXButton")))
         XCTAssertEqual(resolver.element(forID: "e9"), .missing)
         XCTAssertEqual(resolver.element(forLabel: "Nope"), .missing)
     }

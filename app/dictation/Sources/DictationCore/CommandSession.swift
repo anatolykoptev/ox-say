@@ -7,11 +7,18 @@ public struct CommandObserved: Equatable {
     public var hash: Int
     /// A limit stopped the walk: the hash covers a different prefix of the tree each time, so it proves nothing.
     public var cut: Bool
-    public init(text: String, hash: Int, cut: Bool = false) {
+    /// What survives a cut walk (window title, focused element, top-level count); the stuck check uses it in place of
+    /// `hash` when `cut`. Nil: no fallback, a cut read proves nothing.
+    public var skeleton: Int?
+    public init(text: String, hash: Int, cut: Bool = false, skeleton: Int? = nil) {
         self.text = text
         self.hash = hash
         self.cut = cut
+        self.skeleton = skeleton
     }
+
+    /// The hash the stuck check compares: the full one, or the skeleton of a cut read; nil when neither is reliable.
+    fileprivate var stuckHash: Int? { cut ? skeleton : hash }
 }
 
 /// Where a command session is, for the UI. `failed` carries a reason code, not a sentence: `model_busy`, `dictation`,
@@ -81,6 +88,7 @@ public actor CommandSession {
     private let frontApp: () -> String?
     private let clock: () -> TimeInterval
     private let sleep: (TimeInterval) async -> Void
+    private let events: ScreenEventSource?
 
     private var running = false
     private var stopReason: StopReason?
@@ -111,7 +119,8 @@ public actor CommandSession {
                 trusted: @escaping () -> Bool = { true }, stop: CommandStopControl? = nil,
                 window: CommandExclusiveWindow? = nil, frontApp: @escaping () -> String? = { nil },
                 clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-                sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1e9)) }) {
+                sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1e9)) },
+                events: ScreenEventSource? = nil) {
         (states, emit) = AsyncStream.makeStream(of: SessionState.self, bufferingPolicy: .bufferingNewest(16))
         self.client = client
         self.runner = runner
@@ -123,6 +132,7 @@ public actor CommandSession {
         self.frontApp = frontApp
         self.clock = clock
         self.sleep = sleep
+        self.events = events
         emit.yield(.idle)
     }
 
@@ -280,19 +290,31 @@ public actor CommandSession {
         }
     }
 
-    /// Polls the cheap probe every 150 ms until it has not changed for 700 ms, at most 5 s. No tree walk, and the
-    /// element map of the running turn is untouched: this is what `wait settle` inside a turn calls.
+    /// Waits for the screen to settle, at most 5 s. The cheap probe is polled every 150 ms from the start the whole
+    /// time, and the wait ends at whichever comes first: (a) the probe unchanged for 700 ms, the old rule, or (b) with
+    /// an event source, a 150 ms quiet gap after the last notification. So it is never slower than polling alone, an
+    /// app that posts none or floods them settles as before, and (b) can end the wait while a quiet async load is
+    /// still pending: that is the intended trade, (a) stays the safety net. No tree walk, and the element map of the
+    /// running turn is untouched: this is what `wait settle` inside a turn calls.
     public func waitCalm() async {
-        var seen = await probe()
         let start = clock()
-        var changed = start
-        while stopReason == nil, !Task.isCancelled, !paused {
-            let now = clock()
-            if now - changed >= Self.settleQuiet - 1e-9 || now - start >= Self.settleMax - 1e-9 { break }
-            await sleep(min(Self.settlePoll, Self.settleMax - (now - start)))
-            let next = await probe()
-            if next != seen { changed = clock() }
-            seen = next
+        let signal = SettleSignal()
+        let clock = self.clock
+        let end = events?.begin(onEvent: { signal.mark(clock()) })
+        defer { end?() }
+        let gate = SettleGate(start: start)
+        var seen = await probe()
+        var changed = clock()
+        while true {
+            if clock() - changed >= Self.settleQuiet - 1e-9 { return }
+            switch gate.step(now: clock(), lastEvent: signal.latest, cancelled: stopReason != nil || Task.isCancelled || paused) {
+            case .settled, .cancelled: return
+            case .wait(let d):
+                await sleep(d)
+                let next = await probe()
+                if next != seen { changed = clock() }
+                seen = next
+            }
         }
     }
 
@@ -334,6 +356,7 @@ public actor CommandSession {
         var history: [CommandMessage] = []
         var pending: CommandObserved?
         var unchanged = 0
+        var lastFailure: (key: String, count: Int)?
         var final = SessionState.limit
         clearPause()
         stopControl?.start()
@@ -347,7 +370,7 @@ public actor CommandSession {
             }
             // The start hook runs while the screen is read; a stop or a pause does not wait for it.
             let ready = await window?.turn()
-            emit.yield(.observing)
+            if !paused { emit.yield(.observing) } // a pause that came during the turn call keeps its line
             let before: CommandObserved
             if let pending { before = pending } else { before = await observe() }
             pending = nil
@@ -398,18 +421,29 @@ public actor CommandSession {
             stateLines = []
 
             var acted = lines.count
+            var repeated = false
             switch outcome {
             case .stopped(let reason):
                 final = .stopped(reason)
                 break turns
             case .failed(let line, let error, let notRun):
                 stateLines = ["failed: \(line): \(error)", "not run: \(notRun.count) lines"]
-                acted = max(0, lines.count - notRun.count - 1)
+                // A failed line is an attempt even when it was the first: it counts toward the stuck check.
+                acted = max(1, lines.count - notRun.count - 1)
+                repeated = noteFailure(line: line, error: error, into: &lastFailure, state: &stateLines)
             case .invalid(let line, let error, let notRun):
                 stateLines = ["invalid: \(line): \(error)", "not run: \(notRun.count) lines"]
                 acted = 0
-            case .finished(let events):
+                repeated = noteFailure(line: line, error: error, into: &lastFailure, state: &stateLines)
+            case .finished(var events):
+                lastFailure = nil
                 acted = max(0, lines.count - events.count)
+                if let index = events.firstIndex(where: { if case .done = $0 { return true } else { return false } }),
+                   Self.changesState(before: lines) {
+                    // `done` stands alone: it is not accepted in the reply that acted. Observe again and say so.
+                    events.remove(at: index)
+                    stateLines = [Self.doneIgnored]
+                }
                 var asked: String?
                 for event in events {
                     switch event {
@@ -442,13 +476,16 @@ public actor CommandSession {
             case .none: break
             }
             pending = after
-            unchanged = (acted >= 1 && !after.cut && !before.cut && after.hash == before.hash) ? unchanged + 1 : 0
-            if unchanged >= Self.stuckTurns {
-                guard let answer = await ask(L10nKey.commandStuck.text) else { final = .stopped(stopReason ?? .focusLost); break }
+            let comparable = after.cut == before.cut && after.stuckHash != nil && after.stuckHash == before.stuckHash
+            unchanged = (acted >= 1 && comparable) ? unchanged + 1 : 0
+            if repeated || unchanged >= Self.stuckTurns {
+                let question = repeated ? L10nKey.commandRepeated.text : L10nKey.commandStuck.text
+                guard let answer = await ask(question) else { final = .stopped(stopReason ?? .focusLost); break }
                 requestText = answer
                 stateLines = []
                 pending = nil
                 unchanged = 0
+                lastFailure = nil
             }
         }
 
@@ -476,6 +513,34 @@ public actor CommandSession {
 
     /// Ends the exclusive-model window now (the app quits, or command mode is turned off).
     public func endWindow() async { await window?.closeNow() }
+
+    static let doneIgnored = "done ignored: verify after acting"
+    static let repeatedFailure = "repeated: this failed twice; use a different approach or ask"
+
+    /// Counts consecutive identical failures (same line and error, case and spacing folded). The second adds a state
+    /// line; true on the third, when the session asks the person instead of burning turns.
+    private func noteFailure(line: String, error: String, into last: inout (key: String, count: Int)?,
+                             state: inout [String]) -> Bool {
+        let key = [line, error].map { $0.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+            .joined(separator: "\u{1}")
+        let count = last?.key == key ? last!.count + 1 : 1
+        last = (key, count)
+        if count == 2 { state.append(Self.repeatedFailure) }
+        return count >= 3
+    }
+
+    /// Whether a line before the first `done` changes the screen: anything but `say`, `ask` and `wait`.
+    static func changesState(before lines: [String]) -> Bool {
+        for line in lines {
+            guard case .success(let command) = CommandParser.parse(line.trimmingCharacters(in: .whitespacesAndNewlines)) else { continue }
+            switch command {
+            case .done: return false
+            case .say, .ask, .wait: continue
+            default: return true
+            }
+        }
+        return false
+    }
 
     private func ask(_ question: String) async -> String? {
         guard stopReason == nil else { return nil }

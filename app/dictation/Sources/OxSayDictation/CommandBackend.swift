@@ -9,7 +9,7 @@ import Foundation
 
 /// The latest observation of the frontmost window. The executor resolves ids and labels against it, and it is replaced
 /// only between turns (the session reads the screen at a turn's start and end, never in the middle of one).
-final class CommandScreen: @unchecked Sendable {
+final class CommandScreen: @unchecked Sendable, ScreenTextSource {
     private let lock = NSLock()
     private var current: CommandObservation<AXElementHandle>?
 
@@ -18,6 +18,21 @@ final class CommandScreen: @unchecked Sendable {
     /// One full read of the frontmost window. Runs on the session's executor, never on the main thread.
     func observe() -> CommandObserved {
         guard let app = NSWorkspace.shared.frontmostApplication else { return CommandObserved(text: "frontmost: none", hash: 0) }
+        if ConfirmPolicy.isWithheld(bundleID: app.bundleIdentifier, windowTitle: nil) {
+            lock.lock(); current = nil; lock.unlock()
+            return CommandObserved(text: ConfirmPolicy.withheldLine, hash: 0)
+        }
+        guard let observation = build() else { return CommandObserved(text: "frontmost: none", hash: 0) }
+        lock.lock(); current = observation; lock.unlock()
+        return CommandObserved(text: observation.text, hash: observation.text.hashValue, cut: observation.cut != nil,
+                               skeleton: observation.skeleton)
+    }
+
+    /// The screen as text for `wait until`. The element map of the running turn is left as it is.
+    func text() -> String { build()?.text ?? "" }
+
+    private func build() -> CommandObservation<AXElementHandle>? {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
         let pid = app.processIdentifier
         let root = AXUIElementCreateApplication(pid)
         let identity = AppIdentity.onDisk(bundleID: app.bundleIdentifier, contents: app.bundleURL?.appendingPathComponent("Contents"))
@@ -31,12 +46,11 @@ final class CommandScreen: @unchecked Sendable {
             AXUIElementCopyAttributeValue(focused.element, kAXSelectedTextAttribute as CFString, &selected)
         }
         let clock = { ProcessInfo.processInfo.systemUptime }
-        let observation = CommandObservation.build(
+        return CommandObservation.build(
             source: AXUIElementNodeSource(), appName: app.localizedName ?? "", windows: anchors.windows,
             focusedWindow: anchors.focusedWindow, focusedElement: anchors.focusedElement,
-            selectedText: selected as? String, now: clock)
-        lock.lock(); current = observation; lock.unlock()
-        return CommandObserved(text: observation.text, hash: observation.text.hashValue, cut: observation.cut != nil)
+            selectedText: selected as? String, menuBar: AXUIElementNodeSource.menuBar(pid: pid),
+            bundleID: app.bundleIdentifier, now: clock)
     }
 
     /// The cheap read the settle wait polls: no tree walk, only what moves when a screen changes (the frontmost app,
@@ -104,6 +118,67 @@ struct CommandAX: AXActions {
         return AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString) == .success
     }
 
+    /// Menu bar item by title path: AXMenuBar of the frontmost app, then AXMenuBarItem / AXMenuItem children, which sit
+    /// under an AXMenu child. Pressing works on a closed menu.
+    func pressMenu(path: [String]) -> MenuOutcome {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return .noMenuBar }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.5)
+        guard let bar = Self.element(root, kAXMenuBarAttribute) else { return .noMenuBar }
+        let resolution = MenuPath.resolve(path, roots: Self.children(bar),
+                                          title: { Self.string($0, kAXTitleAttribute) ?? "" },
+                                          children: { Self.children($0).flatMap { Self.string($0, kAXRoleAttribute) == "AXMenu" ? Self.children($0) : [] } })
+        switch resolution {
+        case .missing(let level, let available): return .missing(level: level, available: available)
+        case .found(let item):
+            var enabled: CFTypeRef?
+            if AXUIElementCopyAttributeValue(item, kAXEnabledAttribute as CFString, &enabled) == .success,
+               (enabled as? Bool) == false { return .disabled }
+            return AXUIElementPerformAction(item, kAXPressAction as CFString) == .success ? .pressed : .failed
+        }
+    }
+
+    func menuStartsAtAppleMenu(_ path: [String]) -> Bool {
+        guard let first = path.first, let app = NSWorkspace.shared.frontmostApplication else { return false }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.5)
+        guard let bar = Self.element(root, kAXMenuBarAttribute) else { return false }
+        return MenuPath.startsAtFirstItem(first, roots: Self.children(bar), title: { Self.string($0, kAXTitleAttribute) ?? "" })
+    }
+
+    private static func element(_ parent: AXUIElement, _ name: String) -> AXUIElement? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(parent, name as CFString, &value) == .success, let value,
+              CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    private static func children(_ parent: AXUIElement) -> [AXUIElement] {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(parent, kAXChildrenAttribute as CFString, &value) == .success else { return [] }
+        return value as? [AXUIElement] ?? []
+    }
+
+    private static func string(_ element: AXUIElement, _ name: String) -> String? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+        return value as? String
+    }
+
+    /// The live element against what the model saw: still there, still enabled, still labelled the same. Electron and
+    /// browsers re-render, and an element id can then point at something else.
+    func revalidate(_ e: ResolvedElement) -> String? {
+        guard let element = handle(e) else { return "the element is gone" }
+        guard let node = AXUIElementNodeSource().read(AXElementHandle(element)) else { return "the element is gone" }
+        var enabled: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &enabled) == .success,
+           let enabled = enabled as? Bool, !enabled { return "the element is disabled" }
+        if let seen = e.label, !seen.isEmpty, CommandObservation<AXElementHandle>.printedLabel(of: node) != seen {
+            return "the element changed since it was read; observe again"
+        }
+        return nil
+    }
+
     /// `dy` 0 scrolls the element into view; otherwise by `dy` lines (positive down) through a marked wheel event at
     /// the element's centre.
     func scroll(_ e: ResolvedElement, dy: Int) -> Bool {
@@ -126,18 +201,33 @@ struct CommandAX: AXActions {
 }
 
 struct CommandLauncher: AppLauncher {
-    func open(_ nameOrBundleID: String) async -> Bool {
+    private func appURL(_ nameOrBundleID: String) -> URL? {
         // A name or a bundle id, never a path: the model must not open an arbitrary file.
-        guard !nameOrBundleID.contains("/"), !nameOrBundleID.contains("..") else { return false }
-        let workspace = NSWorkspace.shared
-        let url = workspace.urlForApplication(withBundleIdentifier: nameOrBundleID)
+        guard !nameOrBundleID.contains("/"), !nameOrBundleID.contains("..") else { return nil }
+        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: nameOrBundleID)
             ?? ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities"]
                 .map { URL(fileURLWithPath: "\($0)/\(nameOrBundleID).app") }
                 .first { FileManager.default.fileExists(atPath: $0.path) }
-        guard let url else { return false }
+    }
+
+    func open(_ nameOrBundleID: String) async -> Bool {
+        guard let url = appURL(nameOrBundleID) else { return false }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
-        return (try? await workspace.openApplication(at: url, configuration: configuration)) != nil
+        return (try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration)) != nil
+    }
+
+    func openTarget(_ target: String, app: String?) async -> Bool {
+        guard let url = OpenTarget.url(for: target), !url.isFileURL || FileManager.default.fileExists(atPath: url.path) else {
+            return false
+        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        if let app {
+            guard let appURL = appURL(app) else { return false }
+            return (try? await NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: configuration)) != nil
+        }
+        return (try? await NSWorkspace.shared.open(url, configuration: configuration)) != nil
     }
 }
 
@@ -146,6 +236,31 @@ struct CommandWorld: CommandEnvironment {
     /// Chat and mail apps are covered by the policy's own list; a composer in any other app is not detected yet.
     var focusedIsMessageComposer: Bool { false }
     var isSecureInputOn: Bool { IsSecureEventInputEnabled() }
+    var focus: FocusSnapshot {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return FocusSnapshot() }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.3)
+        func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+        }
+        func element(_ name: String) -> AXUIElement? {
+            guard let value = attribute(root, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+            return (value as! AXUIElement)
+        }
+        var snapshot = FocusSnapshot()
+        if let window = element(kAXFocusedWindowAttribute) {
+            snapshot.windowTitle = attribute(window, kAXTitleAttribute) as? String
+            // Best effort: the flag is not documented and many apps do not set it.
+            snapshot.documentEdited = ["AXEdited", "AXDocumentEdited"].contains { (attribute(window, $0) as? NSNumber)?.boolValue == true }
+        }
+        if let focused = element(kAXFocusedUIElementAttribute) {
+            snapshot.elementRole = attribute(focused, kAXRoleAttribute) as? String
+            snapshot.elementDescription = (attribute(focused, kAXDescriptionAttribute) as? String)
+                ?? (attribute(focused, kAXTitleAttribute) as? String)
+        }
+        return snapshot
+    }
     var language: CommandLanguage { Locale.preferredLanguages.first?.lowercased().hasPrefix("ru") == true ? .ru : .en }
 }
 
@@ -226,7 +341,7 @@ enum CommandBackendFactory {
         let executor = CommandExecutor(
             resolver: ObservationResolver(current: { screen.observation }), ax: CommandAX(screen: screen),
             launcher: CommandLauncher(), keys: CommandInput(release: release, stopped: { stop.halted }, sink: sink),
-            hotkeys: HotkeyTable(source: hotkeys), environment: world, settler: settlerBox, clock: SleepClock(),
+            hotkeys: HotkeyTable(source: hotkeys), environment: world, settler: settlerBox, clock: SleepClock(), screen: screen,
             stopped: { stop.halted },
             focus: CommandFocusGate(ensure: { (try? await focus.ensureFocus()) != nil }, remember: { focus.remember() }),
             confirmGate: { question in await box.session?.confirm(question) ?? false })
@@ -237,7 +352,7 @@ enum CommandBackendFactory {
             window: CommandExclusiveWindow(hooks: {
                 (CommandModeSettings.startHook(defaults), CommandModeSettings.endHook(defaults))
             }),
-            frontApp: { NSWorkspace.shared.frontmostApplication?.localizedName })
+            frontApp: { NSWorkspace.shared.frontmostApplication?.localizedName }, events: AXScreenEvents())
         box.session = session
         settlerBox.inner = session.settler
         return session
