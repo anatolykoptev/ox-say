@@ -144,4 +144,12 @@ final class LookFrameTests: XCTestCase {
         XCTAssertNil(LookWindowPick.pick([cand(1, pid: 10)], frontPID: 10, ownPID: 10))
         XCTAssertNil(LookWindowPick.pick([], frontPID: nil, ownPID: 10))
     }
+
+    func testPickFollowsInputOrderNotWindowId() {
+        // Z-order is the input order; ids carry no meaning.
+        let list = [cand(900, pid: 20), cand(5, pid: 20), cand(7, pid: 30)]
+        XCTAssertEqual(LookWindowPick.pick(list, frontPID: 20, ownPID: 10), 900)
+        XCTAssertEqual(LookWindowPick.pick(list, frontPID: 10, ownPID: 10), 900)
+        XCTAssertEqual(LookWindowPick.pick(list, frontPID: 30, ownPID: 10), 7)
+    }
 }

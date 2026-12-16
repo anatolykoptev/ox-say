@@ -95,7 +95,8 @@ public struct LookWindowCandidate: Equatable {
 }
 
 public enum LookWindowPick {
-    /// `candidates` is front-to-back. The frontmost app's topmost normal window; when OxSay
+    /// `candidates` MUST be in z-order, front to back (CGWindowListCopyWindowInfo order; the
+    /// ScreenCaptureKit window list has no order). The frontmost app's topmost normal window; when OxSay
     /// itself is frontmost (or the app has none), the topmost window of any other app.
     /// Our own windows, menu-bar-level layers and slivers are never chosen.
     public static func pick(_ candidates: [LookWindowCandidate], frontPID: Int32?, ownPID: Int32) -> UInt32? {

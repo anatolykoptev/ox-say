@@ -58,10 +58,7 @@ enum CommandLookCapture {
         } catch {
             return fail(.captureFailed)
         }
-        let candidates = content.windows.map {
-            LookWindowCandidate(id: $0.windowID, pid: $0.owningApplication?.processID, layer: $0.windowLayer,
-                                width: $0.frame.width, height: $0.frame.height)
-        }
+        let candidates = frontToBackWindows()
         guard let id = LookWindowPick.pick(candidates, frontPID: frontPID, ownPID: ownPID),
               let window = content.windows.first(where: { $0.windowID == id }) else { return fail(.noWindow) }
 
@@ -92,6 +89,21 @@ enum CommandLookCapture {
         let marked = frame.cursorInImage(cursor) != nil
         lookLog.info("look captured w=\(w, privacy: .public) h=\(h, privacy: .public) bytes=\(jpeg.count, privacy: .public) marked=\(marked, privacy: .public) ms=\(Int(Date().timeIntervalSince(started) * 1000), privacy: .public)")
         return .frame(Frame(jpeg: jpeg, size: CGSize(width: w, height: h), cursorMarked: marked))
+    }
+
+    /// On-screen windows front to back. SCShareableContent does not promise any order, so the
+    /// z-order comes from the window server; the SCWindow is then looked up by id.
+    private static func frontToBackWindows() -> [LookWindowCandidate] {
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        return info.compactMap { w in
+            guard let id = w[kCGWindowNumber as String] as? UInt32,
+                  let layer = w[kCGWindowLayer as String] as? Int,
+                  let boundsDict = w[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) else { return nil }
+            return LookWindowCandidate(id: id, pid: (w[kCGWindowOwnerPID as String] as? Int32),
+                                       layer: layer, width: bounds.width, height: bounds.height)
+        }
     }
 
     /// `NSEvent.mouseLocation` is bottom-left of the primary display; the geometry is top-left.
