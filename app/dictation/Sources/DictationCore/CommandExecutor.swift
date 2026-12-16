@@ -43,13 +43,24 @@ public protocol AXActions {
     /// Read right before a press: why the element can no longer be pressed (gone, disabled, now something else), nil
     /// when it still is what the model saw. A press on a re-rendered screen must fail, not land elsewhere.
     func revalidate(_ element: ResolvedElement) -> String?
+    /// Whether a menu of the frontmost app is open right now (a menu bar item is selected).
+    func menuIsOpen() -> Bool
+    /// Cancels the open menu through AX (AXCancel). No-op when none is open.
+    func closeMenu()
+}
+
+extension AXActions {
+    public func menuIsOpen() -> Bool { false }
+    public func closeMenu() {}
 }
 
 public protocol AppLauncher {
-    /// Opens the app by name or bundle id and brings it to the front. False: no such app.
-    func open(_ nameOrBundleID: String) async -> Bool
-    /// Opens a URL or file path (`OpenTarget`), in `app` when given, else in the default handler. False: could not.
-    func openTarget(_ target: String, app: String?) async -> Bool
+    /// Opens the app by name or bundle id and asks for it to come to the front (activation is asynchronous: the app
+    /// is not frontmost yet when this returns). The app that was opened; nil: no such app.
+    func open(_ nameOrBundleID: String) async -> FocusApp?
+    /// Opens a URL or file path (`OpenTarget`), in `app` when given, else in the default handler. The app that took it
+    /// (the handler when `app` is nil); nil: could not.
+    func openTarget(_ target: String, app: String?) async -> FocusApp?
 }
 
 /// How a menu bar press ended.
@@ -60,6 +71,8 @@ public enum MenuOutcome: Equatable {
     case missing(level: Int, available: [String])
     case disabled
     case failed
+    /// The final path item opens a submenu instead of acting; `titles` are its children, in order.
+    case submenu(titles: [String])
 }
 
 /// The screen as text, read the cheap way: `probe` moves when the screen does (no tree walk); `text` is one full read
@@ -91,9 +104,13 @@ public protocol CommandClock {
 public struct CommandFocusGate {
     public var ensure: () async -> Bool
     public var remember: () -> Void
-    public init(ensure: @escaping () async -> Bool, remember: @escaping () -> Void) {
+    /// An app the run opened: waits until it is frontmost, then follows it. False when it never comes to the front.
+    public var follow: (FocusApp) async -> Bool
+    public init(ensure: @escaping () async -> Bool, remember: @escaping () -> Void,
+                follow: ((FocusApp) async -> Bool)? = nil) {
         self.ensure = ensure
         self.remember = remember
+        self.follow = follow ?? { _ in remember(); return true }
     }
 }
 
@@ -215,6 +232,13 @@ public final class CommandExecutor {
         return result
     }
 
+    /// The run follows the app it opened only once that app is frontmost: remembering at once would record the app that
+    /// was in front before the (asynchronous) activation, and later keys would pull focus back to it.
+    private func follow(_ opened: FocusApp, label: String) async -> Outcome {
+        guard let focus else { return .ok }
+        return await focus.follow(opened) ? .ok : .error("open \(label): did not come to the front")
+    }
+
     /// `modelQuestion` is the model's own `confirm` text for this command. It is asked only when the policy has no
     /// question of its own for the action: the model's wording comes from the screen and may not describe what runs.
     private func execute(_ command: Command, modelQuestion: String?) async -> Outcome {
@@ -233,31 +257,27 @@ public final class CommandExecutor {
         switch command {
         case .open(let name):
             if let refusal = await gate(command, label: name, modelQuestion: modelQuestion, focus: focus) { return refusal }
-            guard await launcher.open(name) else { return .error("open \(name): no such app") }
-            self.focus?.remember()
-            return .ok
+            guard let opened = await launcher.open(name) else { return .error("open \(name): no such app") }
+            return await follow(opened, label: name)
         case .openTarget(let target, let app):
             if let refusal = await gate(command, label: OpenTarget.resolvedFilePath(target), modelQuestion: modelQuestion, focus: focus) {
                 return refusal
             }
-            guard await launcher.openTarget(target, app: app) else { return .error("open \(target): could not open it") }
-            self.focus?.remember()
-            return .ok
+            guard let opened = await launcher.openTarget(target, app: app) else { return .error("open \(target): could not open it") }
+            return await follow(opened, label: app ?? target)
         case .menu(let path):
             let shown = path.joined(separator: " > ")
             // Anything under the Apple menu is system-level: it asks whatever the item is called.
             let apple: ConfirmReason? = ax.menuStartsAtAppleMenu(path) ? .riskyLabel : nil
             if let refusal = await gate(command, label: path.last, modelQuestion: modelQuestion, focus: focus, also: apple) { return refusal }
             if let lost = await focusLost() { return lost }
-            switch ax.pressMenu(path: path) {
-            case .pressed: return .ok
-            case .noMenuBar: return .error("menu \"\(shown)\": the frontmost app has no menu bar to read")
-            case .disabled: return .error("menu \"\(shown)\": menu item disabled")
-            case .failed: return .error("menu \"\(shown)\": action failed")
-            case .missing(let level, let available):
-                let place = level == 0 ? "the menu bar" : "\"\(path[level - 1])\""
-                return .error("menu \"\(shown)\": no \"\(path[level])\" in \(place); available: \(available.joined(separator: ", "))")
-            }
+            let outcome = ax.pressMenu(path: path)
+            let result = Self.menuResult(outcome, path: path, shown: shown)
+            // A missing menu bar opened nothing. Every other ending may have left a menu open on screen: close it.
+            if outcome == .noMenuBar { return result }
+            let wasOpen = await closeOpenMenu()
+            if wasOpen, result == .ok { return .error("menu \"\(shown)\": the item was pressed but the menu stayed open; it was closed, check the screen before repeating") }
+            return result
         case .hotkey(let name):
             switch hotkeys.resolve(name) {
             case .failure(let error): return .error(error.message)
@@ -320,6 +340,32 @@ public final class CommandExecutor {
         case .done(let text): return .event(.done(text), ends: true)
         case .look: return .event(.look, ends: true)
         }
+    }
+
+    private static let submenuTitlesShown = 12
+
+    private static func menuResult(_ outcome: MenuOutcome, path: [String], shown: String) -> Outcome {
+        switch outcome {
+        case .pressed: return .ok
+        case .noMenuBar: return .error("menu \"\(shown)\": the frontmost app has no menu bar to read")
+        case .disabled: return .error("menu \"\(shown)\": menu item disabled")
+        case .failed: return .error("menu \"\(shown)\": action failed")
+        case .submenu(let titles):
+            let names = titles.filter { !$0.isEmpty }
+            let list = names.prefix(submenuTitlesShown).joined(separator: ", ") + (names.count > submenuTitlesShown ? ", …" : "")
+            return .error("menu \"\(shown)\": \"\(path.last ?? "")\" opens a submenu: \(list) — name one")
+        case .missing(let level, let available):
+            let place = level == 0 ? "the menu bar" : "\"\(path[level - 1])\""
+            return .error("menu \"\(shown)\": no \"\(path[level])\" in \(place); available: \(available.joined(separator: ", "))")
+        }
+    }
+
+    /// Closes a menu the command left open: AXCancel first, Escape when that did not close it. True when one was open.
+    private func closeOpenMenu() async -> Bool {
+        guard ax.menuIsOpen() else { return false }
+        ax.closeMenu()
+        if ax.menuIsOpen() { keys.post(KeyCombo(keyCode: 53)) }
+        return true
     }
 
     /// Polls the screen every `waitPollMilliseconds` with no model turn between: the full read happens at the start and

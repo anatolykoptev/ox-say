@@ -226,6 +226,10 @@ OXSAY_EVAL_URL=http://127.0.0.1:<port>/v1/chat/completions OXSAY_EVAL_MODEL=<id>
 
 `OXSAY_EVAL_FILTER` (a regexp on case ids) narrows the run and `OXSAY_EVAL_RUNS` repeats each case. A busy server (429/503) is waited out, honouring `Retry-After`. The table prints per case: result, first-line and total latency, prompt and output tokens (`-` through the daemon route, which does not see usage) and retries; a failing case also prints why and the reply. Cases hold no real screen text.
 
+### Driving command mode without the pill
+
+`OxSayDictation --command-drive [--daemon http://127.0.0.1:8195] [--timeout 120] [--confirm no|yes] [--trace] "<request>"` runs one request through the app's real command session (same executor, confirm policy, focus gate and takeover stop) with no menu bar, pill or microphone, and prints one JSON line per state to stdout (`{"t_ms","state",...}`; the model's own `said`/`done` text may appear, the screen and the request never do). A confirm prompt is answered with `--confirm` (default `no`); a question from the model ends the run with `{"state":"ask_unanswered"}`. `--trace` (dev only, prints screen text) adds the model's lines (`line`), each runner outcome (`outcome`) and every observation (`observation`). It acts on the real screen: a person's mouse or keyboard input pauses it, as in the app. Exit codes: 0 done, 1 stopped/failed/refused, 2 usage, 3 timeout.
+
 ## Voice cleanup (`POST /v1/audio/clean`)
 An offline file tool, not a dictation route: it never touches meetings or dictation (any path under `<home>/meetings`, including through a symlink or hard link, is 403), and dictation never waits for it. The first request on a Mac without the model starts `fetch-models.sh --clean-only` (one download at a time) and answers 503 `models_downloading`; `/status` `voice_clean` and the `voice_cleanup` row of `GET /v1/models` show the download.
 
