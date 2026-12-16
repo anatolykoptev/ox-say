@@ -49,6 +49,10 @@ public actor CommandSession {
     public static let settleQuiet: TimeInterval = 0.7
     public static let settleMax: TimeInterval = 5
     public static let stuckTurns = 3
+    /// Reason codes carried by `.failed`.
+    enum FailureCode {
+        static let unreachable = "unreachable"
+    }
     static let busyRetries = 3, busyWait: TimeInterval = 2
     static let waitRetries = 10, waitWait: TimeInterval = 1
 
@@ -313,7 +317,7 @@ public actor CommandSession {
             switch await attempt(body) {
             case .ran(let lines, let outcome): return .ran(lines: lines, outcome: outcome)
             case .disabled: return .end(.disabled)
-            case .unreachable: return .end(.failed("unreachable"))
+            case .unreachable: return .end(.failed(FailureCode.unreachable))
             case .error(let code): return .end(.failed(code))
             case .cancelled: return .end(.stopped(stopReason ?? .focusLost))
             case .held(let reason):

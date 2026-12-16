@@ -529,10 +529,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return key
     }
 
-    /// The command session joins the app here. nil until the executor's concrete pieces (accessibility actions, key
-    /// poster, app launcher, event monitor) are wired to a `CommandSession` (T5a): command mode then has nothing to
-    /// drive, so its key stays unregistered.
-    private func makeCommandBackend() -> CommandSessionBackend? { nil }
+    /// The command session with its real pieces (accessibility actions, marked key poster, app launcher, event monitor
+    /// tied to the run).
+    private func makeCommandBackend() -> CommandSessionBackend? { CommandBackendFactory.make() }
 
     /// The daemon's command-mode flag, as read or saved: the session, its key and the pill follow it, and the app keeps
     /// a copy so the key works at the next launch before the daemon answers.
