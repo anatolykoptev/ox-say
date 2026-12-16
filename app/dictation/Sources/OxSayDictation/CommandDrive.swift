@@ -5,7 +5,7 @@ import DictationCore
 // focus gate and takeover detector) without the menu bar, the pill or a microphone. One JSON line per session state
 // goes to stdout; the exit code is 0 done, 1 stopped/failed/refused, 2 usage, 3 timeout. It acts on the real screen,
 // and a real person's input stops the run, as in the app. Usage and trace shape: DictationCore/CommandDriveArgs.swift.
-//   OxSayDictation --command-drive [--daemon http://127.0.0.1:8195] [--timeout 120] [--confirm no|yes] [--trace] "<request>"
+//   OxSayDictation --command-drive [--daemon http://127.0.0.1:8195] [--timeout 120] [--confirm no|yes | --confirm-match TEXT] [--trace] "<request>"
 
 enum CommandDrive {
     /// Never returns: runs the session on the main run loop (AX observers and timers need it) and exits with its status.
@@ -54,7 +54,11 @@ enum CommandDrive {
                     continue
                 }
                 emit(CommandDriveTrace.line(state, tMs: elapsed()))
-                if case .confirming = state { await session.answerConfirm(args.confirm) }
+                if case .confirming(let question) = state {
+                    let approved = args.answers(confirm: question)
+                    emit(CommandDriveTrace.confirmDecision(question: question, approved: approved, tMs: elapsed()))
+                    await session.answerConfirm(approved)
+                }
             }
         }
         let timer = Task {
