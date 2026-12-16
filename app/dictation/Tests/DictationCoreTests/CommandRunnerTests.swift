@@ -11,6 +11,7 @@ final class CommandRunnerTests: XCTestCase {
         var frontmostBundleID: String?
         var focusedIsMessageComposer = false
         var isSecureInputOn = false
+        var focus = FocusSnapshot()
         var language = CommandLanguage.en
 
         struct Fixed: ElementResolver {
@@ -93,8 +94,8 @@ final class CommandRunnerTests: XCTestCase {
     func testTheResolverFillsTheLabelByIDAndByLabel() {
         let o = observation()
         let resolver = ObservationResolver(current: { o })
-        XCTAssertEqual(resolver.element(forID: "e1"), .found(ResolvedElement(id: "e1", label: "Send")))
-        XCTAssertEqual(resolver.element(forLabel: "Cancel"), .found(ResolvedElement(id: "e2", label: "Cancel")))
+        XCTAssertEqual(resolver.element(forID: "e1"), .found(ResolvedElement(id: "e1", label: "Send", role: "AXButton")))
+        XCTAssertEqual(resolver.element(forLabel: "Cancel"), .found(ResolvedElement(id: "e2", label: "Cancel", role: "AXButton")))
         XCTAssertEqual(resolver.element(forID: "e9"), .missing)
         XCTAssertEqual(resolver.element(forLabel: "Nope"), .missing)
     }

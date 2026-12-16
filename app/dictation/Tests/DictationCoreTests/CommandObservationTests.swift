@@ -319,6 +319,49 @@ final class CommandObservationTests: XCTestCase {
         XCTAssertEqual(o.element(forLabel: "Missing"), .missing)
         XCTAssertEqual(o.element(forLabel: ""), .missing)
     }
+    // MARK: Withheld windows
+
+    func testSecretsAppIsNotReadAtAll() {
+        let tree = FakeTree()
+        let button = tree.add("AXButton", "Reveal password")
+        let win = tree.window("Vault", children: [button])
+        let o = CommandObservation.build(source: tree, appName: "1Password", windows: [win], focusedWindow: win,
+                                         focusedElement: nil, selectedText: "secret", bundleID: "com.1password.1password",
+                                         now: { 0 })
+        XCTAssertEqual(o.text, "window withheld: private")
+        XCTAssertEqual(tree.reads, 0, "a secrets app is not read")
+        XCTAssertEqual(o.keptCount, 0)
+        XCTAssertNil(o.element(forID: "e1"))
+        XCTAssertNil(o.role(forID: "e1"))
+    }
+
+    func testPrivateBrowsingWindowReturnsOnlyTheWithheldLine() {
+        let tree = FakeTree()
+        let button = tree.add("AXButton", "Pay")
+        let win = tree.window("Bank - Private Browsing", children: [button])
+        let o = CommandObservation.build(source: tree, appName: "Safari", windows: [win], focusedWindow: win,
+                                         focusedElement: nil, selectedText: "iban", bundleID: "com.apple.Safari", now: { 0 })
+        XCTAssertEqual(o.text, "window withheld: private")
+        XCTAssertEqual(tree.reads, 1, "only the window's title was read")
+        XCTAssertEqual(o.keptCount, 0)
+    }
+
+    func testPrivateTitleIsRedactedInTheHeaderOfAnotherWindow() {
+        let tree = FakeTree()
+        let normal = tree.window("Docs", children: [tree.add("AXButton", "Save")])
+        let privateWindow = tree.window("Частный доступ", children: [])
+        let o = build(tree, windows: [normal, privateWindow], focusedWindow: normal)
+        XCTAssertTrue(o.text.contains("windows: \"Docs\"; \"[private]\""), o.text)
+        XCTAssertFalse(o.text.contains("Частный"))
+    }
+
+    func testRolesAreKeptForTheExecutor() {
+        let tree = FakeTree()
+        let field = tree.add("AXSecureTextField", "Password")
+        let o = build(tree, windows: [tree.window("Login", children: [field])])
+        // AXSecureTextField is not an actionable role but it has a label, so it is kept with its role.
+        XCTAssertEqual(o.role(forID: "e1"), "AXSecureTextField")
+    }
 }
 
 /// The wake that makes a Chromium/Electron app publish its tree before it is read.

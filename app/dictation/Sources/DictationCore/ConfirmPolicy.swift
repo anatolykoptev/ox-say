@@ -10,6 +10,45 @@ public enum ConfirmReason: Equatable {
     case riskyLabel
     case sendKey
     case cardNumber
+    /// Enter (or text that ends a line) in a terminal runs a command.
+    case terminalCommand
+    /// Cmd+Q / Cmd+W while the focused window has unsaved changes.
+    case unsavedDocument
+    /// `open` of an app whose name carries a risk word (an uninstaller, an eraser).
+    case openRisky
+}
+
+/// What the policy needs to know about the screen at the moment an action runs. Read live by the environment;
+/// the empty value means nothing is known, so nothing is withheld on its account (the real environment always fills it).
+public struct FocusSnapshot: Equatable {
+    public var windowTitle: String?
+    /// AX role of the focused element, e.g. `AXSecureTextField`.
+    public var elementRole: String?
+    /// The focused element's title or description (a VS Code terminal says so there).
+    public var elementDescription: String?
+    /// The focused window has unsaved changes.
+    public var documentEdited: Bool
+
+    public init(windowTitle: String? = nil, elementRole: String? = nil, elementDescription: String? = nil,
+                documentEdited: Bool = false) {
+        self.windowTitle = windowTitle
+        self.elementRole = elementRole
+        self.elementDescription = elementDescription
+        self.documentEdited = documentEdited
+    }
+}
+
+/// An action the executor never runs, whatever the model or the user says.
+public enum ActionRefusal: Equatable {
+    case withheld
+    case secureField
+
+    public var message: String {
+        switch self {
+        case .withheld: return ConfirmPolicy.withheldLine
+        case .secureField: return "secure text field: nothing is typed there"
+        }
+    }
 }
 
 /// Decides, in code and independent of the model, which actions need a confirm.
@@ -21,17 +60,67 @@ public enum ConfirmPolicy {
         "org.whispersystems.signal-desktop",
     ]
 
+    static let terminalBundleIDs: Set<String> = [
+        "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "dev.warp.Warp",
+        "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty",
+    ]
+
+    /// Editors with an integrated terminal: Enter there is a command only when the focused element says terminal.
+    static let editorBundleIDs: Set<String> = [
+        "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.visualstudio.code.oss",
+        "com.todesktop.230313mzl4w4u92",
+    ]
+
+    /// Apps whose windows are never observed or acted on: secrets live there.
+    static let withheldBundleIDs: Set<String> = [
+        "com.1password.1password", "com.agilebits.onepassword7", "com.agilebits.onepassword-osx",
+        "com.bitwarden.desktop", "org.keepassxc.keepassxc", "com.dashlane.dashlane",
+        "com.lastpass.lastpassmacdesktop", "com.apple.Passwords", "com.apple.keychainaccess",
+        "com.apple.SecurityAgent", "com.apple.coreauthd", "com.apple.coreautha",
+        "com.apple.LocalAuthentication.UIAgent",
+    ]
+
+    /// A window title with one of these (lowercased) is a private-browsing window.
+    private static let privateTitleMarkers = ["private browsing", "private window", "incognito", "inprivate",
+                                              "частный доступ", "приватное окно", "приватный просмотр", "инкогнито"]
+
+    public static let withheldLine = "window withheld: private"
+
+    /// Observation and actions both stop here: a secrets app, or a private-browsing window.
+    public static func isWithheld(bundleID: String?, windowTitle: String?) -> Bool {
+        if let bundleID, withheldBundleIDs.contains(bundleID) { return true }
+        guard let title = windowTitle?.lowercased() else { return false }
+        return privateTitleMarkers.contains { title.contains($0) }
+    }
+
     /// A label token is risky when it is a stem plus one of these endings: `Send`, `Sending`,
     /// but not `Sender`.
-    private static let englishStems = ["send", "delet", "remov", "pay", "buy", "order", "publish", "post", "submit"]
-    private static let englishEndings: Set<String> = ["", "e", "es", "s", "ing", "ed", "ted"]
+    private static let englishStems = ["send", "delet", "remov", "pay", "buy", "order", "publish", "post", "submit",
+                                        "discard", "eras", "transfer", "install", "uninstall", "checkout", "purchas",
+                                        "subscrib", "payment", "reset", "revok", "logout", "signout"]
+    private static let englishEndings: Set<String> = ["", "e", "es", "s", "ing", "ed", "ted", "ting", "red", "ring"]
+    /// Word sequences, each word exact. `format` alone is a menu, so only a disk-like object after it counts.
+    private static let englishPhrases: [[String]] = [
+        ["empty", "trash"], ["empty", "bin"], ["sign", "out"], ["log", "out"], ["sign", "off"], ["check", "out"],
+        ["format", "disk"], ["format", "drive"], ["format", "volume"], ["format", "usb"],
+    ]
+    /// Russian phrase words match at their start.
+    private static let russianPhrases: [[String]] = [
+        ["выйти", "из", "аккаунт"], ["выход", "из", "аккаунт"], ["выйти", "из", "учетн"], ["выход", "из", "учетн"],
+    ]
+    /// Whole words only: `перевод` is a transfer, `переводчик` is a translator.
+    private static let russianWholeWords: Set<String> = ["стер", "перевод", "перевода", "переводу", "переводы", "переводом",
+                                                         "переводов"]
 
     /// Russian stems match at the START of a word, any ending: `Удалённая работа` matches `удал`,
     /// so it over-asks (one extra yes is the cheaper mistake). Stems avoid known nouns:
     /// `Отправитель` does not match, `Отправить` does.
     private static let russianStems = ["отправь", "отправить", "отправл", "отправк", "удал", "убра", "убер",
                                        "оплат", "оплач", "купи", "заказа", "закажи", "опублик", "запост",
-                                       "подтвер"]
+                                       "подтвер", "стерет", "стерл", "стерт", "очист", "очищ", "корзин",
+                                       "перевест", "переведи", "покупк", "покупае", "покупаю", "покупать",
+                                       "подписк", "подпишис", "подпишит", "установи", "установк", "установл",
+                                       "сброс", "сбрас", "отозв"]
 
     /// Does a pressed element's label carry a risk word? Words are split on anything that is
     /// not a letter or digit (Unicode-aware), so Cyrillic labels work.
@@ -39,10 +128,51 @@ public enum ConfirmPolicy {
         let tokens = label.lowercased().replacingOccurrences(of: "ё", with: "е")
             .split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
         return tokens.contains { token in
-            russianStems.contains { token.hasPrefix($0) }
+            russianWholeWords.contains(token)
+                || russianStems.contains { token.hasPrefix($0) }
                 || englishStems.contains { stem in
                     token.hasPrefix(stem) && englishEndings.contains(String(token.dropFirst(stem.count)))
                 }
+        } || containsPhrase(tokens, englishPhrases, prefix: false) || containsPhrase(tokens, russianPhrases, prefix: true)
+    }
+
+    private static func containsPhrase(_ tokens: [String], _ phrases: [[String]], prefix: Bool) -> Bool {
+        phrases.contains { phrase in
+            guard tokens.count >= phrase.count else { return false }
+            return (0...(tokens.count - phrase.count)).contains { start in
+                phrase.indices.allSatisfy { i in
+                    prefix ? tokens[start + i].hasPrefix(phrase[i]) : tokens[start + i] == phrase[i]
+                }
+            }
+        }
+    }
+
+    private static func isTerminal(bundleID: String?, focus: FocusSnapshot) -> Bool {
+        guard let bundleID else { return false }
+        if terminalBundleIDs.contains(bundleID) { return true }
+        guard editorBundleIDs.contains(bundleID) else { return false }
+        return [focus.elementRole, focus.elementDescription].contains { $0?.lowercased().contains("terminal") == true }
+    }
+
+    /// At most 80 characters on one line, for a question that shows what is about to run.
+    static func capped(_ text: String) -> String {
+        let line = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        return line.count > 80 ? String(line.prefix(80)) + "…" : line
+    }
+
+    /// Whether the executor refuses the command outright. `elementRole` is the role of the element a `set` targets;
+    /// `text` goes to the focused element, so its role comes from `focus`.
+    public static func refusal(for command: Command, elementRole: String?, frontmostBundleID: String?,
+                               focus: FocusSnapshot) -> ActionRefusal? {
+        switch command {
+        case .press, .focus, .set, .text, .key, .hotkey, .scroll:
+            if isWithheld(bundleID: frontmostBundleID, windowTitle: focus.windowTitle) { return .withheld }
+        default: return nil
+        }
+        switch command {
+        case .set where elementRole == "AXSecureTextField": return .secureField
+        case .text where focus.elementRole == "AXSecureTextField": return .secureField
+        default: return nil
         }
     }
 
@@ -83,15 +213,28 @@ public enum ConfirmPolicy {
     /// - Parameters:
     ///   - elementLabel: the label of the element a `press` resolved to.
     ///   - focusedIsComposer: the focused element is a message composer, in any app.
+    ///   - focus: the focused window and element; a `hotkey` is judged as the `key` it resolves to.
     public static func reason(for command: Command, elementLabel: String?, frontmostBundleID: String?,
-                              focusedIsComposer: Bool) -> ConfirmReason? {
+                              focusedIsComposer: Bool, focus: FocusSnapshot = FocusSnapshot()) -> ConfirmReason? {
         switch command {
         case .press:
             if let elementLabel, isRiskyLabel(elementLabel) { return .riskyLabel }
+        case .open(let name):
+            if isRiskyLabel(name) { return .openRisky }
         case .key(let combo):
+            if isTerminal(bundleID: frontmostBundleID, focus: focus),
+               combo.modifiers.isEmpty, combo.keyCode == 36 || combo.keyCode == 76 { return .terminalCommand }
             let chat = frontmostBundleID.map(chatBundleIDs.contains) ?? false
             if (chat || focusedIsComposer), isSendKey(combo) { return .sendKey }
-        case .set(_, let text), .text(let text):
+            if focus.documentEdited, combo.modifiers == .command, combo.keyCode == 12 || combo.keyCode == 13 {
+                return .unsavedDocument
+            }
+        case .text(let text):
+            if isTerminal(bundleID: frontmostBundleID, focus: focus), text.contains(where: { $0 == "\n" || $0 == "\r" }) {
+                return .terminalCommand
+            }
+            if containsCardNumber(text) { return .cardNumber }
+        case .set(_, let text):
             if containsCardNumber(text) { return .cardNumber }
         default: break
         }
@@ -107,6 +250,12 @@ public enum ConfirmPolicy {
         case (.sendKey, .en): return "Send the message?"
         case (.cardNumber, .ru): return "Ввести номер карты?"
         case (.cardNumber, .en): return "Enter a card number?"
+        case (.terminalCommand, .ru): return label.map { "Выполнить в терминале: \(capped($0))?" } ?? "Нажать Enter в терминале?"
+        case (.terminalCommand, .en): return label.map { "Run in the terminal: \(capped($0))?" } ?? "Press Enter in the terminal?"
+        case (.unsavedDocument, .ru): return "Закрыть, в документе есть несохранённые изменения?"
+        case (.unsavedDocument, .en): return "Close? The document has unsaved changes."
+        case (.openRisky, .ru): return "Открыть «\(label ?? "")»?"
+        case (.openRisky, .en): return "Open \"\(label ?? "")\"?"
         }
     }
 }

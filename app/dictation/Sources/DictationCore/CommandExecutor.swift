@@ -2,9 +2,12 @@
 public struct ResolvedElement: Equatable {
     public let id: String
     public let label: String?
-    public init(id: String, label: String?) {
+    /// AX role (`AXSecureTextField`...); nil when unknown.
+    public let role: String?
+    public init(id: String, label: String?, role: String? = nil) {
         self.id = id
         self.label = label
+        self.role = role
     }
 }
 
@@ -56,6 +59,8 @@ public protocol CommandEnvironment {
     var frontmostBundleID: String? { get }
     var focusedIsMessageComposer: Bool { get }
     var isSecureInputOn: Bool { get }
+    /// The focused window and element, read at the moment an action runs.
+    var focus: FocusSnapshot { get }
     var language: CommandLanguage { get }
 }
 
@@ -87,6 +92,8 @@ public final class CommandExecutor {
     public static let maxWaitMilliseconds = 5_000
     /// Longer text goes through the paste path instead of key events.
     public static let pasteThreshold = 200
+    /// How much typed text is kept for a terminal Enter's question.
+    static let typedMemory = 200
 
     private let resolver: ElementResolver
     private let ax: AXActions
@@ -98,6 +105,8 @@ public final class CommandExecutor {
     private let clock: CommandClock
     private let confirmGate: (String) async -> Bool
     private let stopped: () -> Bool
+    /// The text last typed or set, capped: what a terminal Enter is about to run.
+    private var lastTyped: String?
 
     public init(resolver: ElementResolver, ax: AXActions, launcher: AppLauncher, keys: KeyPoster,
                 hotkeys: HotkeyTable, environment: CommandEnvironment, settler: Settler, clock: CommandClock,
@@ -157,13 +166,16 @@ public final class CommandExecutor {
     /// question of its own for the action: the model's wording comes from the screen and may not describe what runs.
     private func execute(_ command: Command, modelQuestion: String?) async -> Outcome {
         if stopped() { return .error("stopped by the user") }
+        if let refusal = refusal(for: command, elementRole: nil) { return .error(refusal.message) }
         switch command {
         case .open(let name):
+            if let refusal = await gate(command, label: name, modelQuestion: modelQuestion) { return refusal }
             return await launcher.open(name) ? .ok : .error("open \(name): no such app")
         case .hotkey(let name):
             switch hotkeys.resolve(name) {
             case .failure(let error): return .error(error.message)
             case .success(let combo):
+                if let refusal = await gate(.key(combo), label: nil, modelQuestion: modelQuestion) { return refusal }
                 keys.post(combo)
                 return .ok
             }
@@ -174,17 +186,22 @@ public final class CommandExecutor {
         case .set(let id, let text):
             guard case .found(let element) = resolver.element(forID: id) else { return .error("set \(id): no such element") }
             if environment.isSecureInputOn { return .error("set \(id): secure input is on") }
+            if let refusal = refusal(for: command, elementRole: element.role) { return .error(refusal.message) }
             if let refusal = await gate(command, label: nil, modelQuestion: modelQuestion) { return refusal }
-            return ax.setValue(element, to: text) ? .ok : .error("set \(id): action failed")
+            guard ax.setValue(element, to: text) else { return .error("set \(id): action failed") }
+            lastTyped = String(text.prefix(Self.typedMemory))
+            return .ok
         case .text(let text):
             if environment.isSecureInputOn { return .error("text: secure input is on") }
-            if let refusal = await gate(command, label: nil, modelQuestion: modelQuestion) { return refusal }
+            if let refusal = await gate(command, label: text, modelQuestion: modelQuestion) { return refusal }
             if text.count > Self.pasteThreshold { keys.paste(text) } else { keys.type(text) }
+            lastTyped = String(text.prefix(Self.typedMemory))
             return .ok
         case .key(let combo):
             if environment.isSecureInputOn { return .error("key: secure input is on") }
-            if let refusal = await gate(command, label: nil, modelQuestion: modelQuestion) { return refusal }
+            if let refusal = await gate(command, label: lastTyped, modelQuestion: modelQuestion) { return refusal }
             keys.post(combo)
+            lastTyped = nil
             return .ok
         case .scroll(let id, let dy):
             return withElement(id: id, verb: "scroll") { ax.scroll($0, dy: dy) ? .ok : .error("scroll \(id): action failed") }
@@ -196,7 +213,7 @@ public final class CommandExecutor {
             return .ok
         case .confirm(let question, let inner):
             switch inner {
-            case .press, .set, .text, .key:
+            case .press, .set, .text, .key, .open, .hotkey:
                 return await execute(inner, modelQuestion: question)
             default:
                 guard await confirmGate(question) else { return .error("confirm declined by the user") }
@@ -226,6 +243,14 @@ public final class CommandExecutor {
         return ax.press(element) ? .ok : .error("press \(shown): action failed")
     }
 
+    /// A refusal for the command, looking through a model `confirm`: a withheld window is never asked about.
+    private func refusal(for command: Command, elementRole: String?) -> ActionRefusal? {
+        var inner = command
+        if case .confirm(_, let then) = command { inner = then }
+        return ConfirmPolicy.refusal(for: inner, elementRole: elementRole, frontmostBundleID: environment.frontmostBundleID,
+                                     focus: environment.focus)
+    }
+
     private func withElement(id: String, verb: String, _ action: (ResolvedElement) -> Outcome) -> Outcome {
         switch resolver.element(forID: id) {
         case .found(let element): return action(element)
@@ -240,7 +265,8 @@ public final class CommandExecutor {
         let question: String
         if let reason = ConfirmPolicy.reason(for: command, elementLabel: label,
                                              frontmostBundleID: environment.frontmostBundleID,
-                                             focusedIsComposer: environment.focusedIsMessageComposer) {
+                                             focusedIsComposer: environment.focusedIsMessageComposer,
+                                             focus: environment.focus) {
             question = ConfirmPolicy.question(for: reason, label: label, language: environment.language)
         } else if let modelQuestion {
             question = modelQuestion
