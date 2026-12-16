@@ -249,8 +249,8 @@ public enum ConfirmPolicy {
         case .menu(let path):
             if let last = path.last, isRiskyLabel(last) || isSystemMenuItem(last) { return .riskyLabel }
         case .openTarget(let target, _):
-            // A file may be a script, an app or an installer: every path asks, links do not.
-            if OpenTarget.url(for: target)?.isFileURL == true { return .openFile }
+            // A file may be a script, an app or an installer: every path asks, links and plain folders do not.
+            if let url = OpenTarget.url(for: target), url.isFileURL, !OpenTarget.isPlainFolder(url) { return .openFile }
         case .key(let combo):
             if isTerminal(bundleID: frontmostBundleID, focus: focus),
                runsLine(combo) { return .terminalCommand }
