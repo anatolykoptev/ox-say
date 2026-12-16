@@ -43,6 +43,15 @@ public protocol AXActions {
     /// Read right before a press: why the element can no longer be pressed (gone, disabled, now something else), nil
     /// when it still is what the model saw. A press on a re-rendered screen must fail, not land elsewhere.
     func revalidate(_ element: ResolvedElement) -> String?
+    /// Whether a menu of the frontmost app is open right now (a menu bar item is selected).
+    func menuIsOpen() -> Bool
+    /// Cancels the open menu through AX (AXCancel). No-op when none is open.
+    func closeMenu()
+}
+
+extension AXActions {
+    public func menuIsOpen() -> Bool { false }
+    public func closeMenu() {}
 }
 
 public protocol AppLauncher {
@@ -60,6 +69,8 @@ public enum MenuOutcome: Equatable {
     case missing(level: Int, available: [String])
     case disabled
     case failed
+    /// The final path item opens a submenu instead of acting; `titles` are its children, in order.
+    case submenu(titles: [String])
 }
 
 /// The screen as text, read the cheap way: `probe` moves when the screen does (no tree walk); `text` is one full read
@@ -249,15 +260,13 @@ public final class CommandExecutor {
             let apple: ConfirmReason? = ax.menuStartsAtAppleMenu(path) ? .riskyLabel : nil
             if let refusal = await gate(command, label: path.last, modelQuestion: modelQuestion, focus: focus, also: apple) { return refusal }
             if let lost = await focusLost() { return lost }
-            switch ax.pressMenu(path: path) {
-            case .pressed: return .ok
-            case .noMenuBar: return .error("menu \"\(shown)\": the frontmost app has no menu bar to read")
-            case .disabled: return .error("menu \"\(shown)\": menu item disabled")
-            case .failed: return .error("menu \"\(shown)\": action failed")
-            case .missing(let level, let available):
-                let place = level == 0 ? "the menu bar" : "\"\(path[level - 1])\""
-                return .error("menu \"\(shown)\": no \"\(path[level])\" in \(place); available: \(available.joined(separator: ", "))")
-            }
+            let outcome = ax.pressMenu(path: path)
+            let result = Self.menuResult(outcome, path: path, shown: shown)
+            // A missing menu bar opened nothing. Every other ending may have left a menu open on screen: close it.
+            if outcome == .noMenuBar { return result }
+            let wasOpen = await closeOpenMenu()
+            if wasOpen, result == .ok { return .error("menu \"\(shown)\": the item was pressed but the menu stayed open; it was closed, check the screen before repeating") }
+            return result
         case .hotkey(let name):
             switch hotkeys.resolve(name) {
             case .failure(let error): return .error(error.message)
@@ -320,6 +329,32 @@ public final class CommandExecutor {
         case .done(let text): return .event(.done(text), ends: true)
         case .look: return .event(.look, ends: true)
         }
+    }
+
+    private static let submenuTitlesShown = 12
+
+    private static func menuResult(_ outcome: MenuOutcome, path: [String], shown: String) -> Outcome {
+        switch outcome {
+        case .pressed: return .ok
+        case .noMenuBar: return .error("menu \"\(shown)\": the frontmost app has no menu bar to read")
+        case .disabled: return .error("menu \"\(shown)\": menu item disabled")
+        case .failed: return .error("menu \"\(shown)\": action failed")
+        case .submenu(let titles):
+            let names = titles.filter { !$0.isEmpty }
+            let list = names.prefix(submenuTitlesShown).joined(separator: ", ") + (names.count > submenuTitlesShown ? ", …" : "")
+            return .error("menu \"\(shown)\": \"\(path.last ?? "")\" opens a submenu: \(list) — name one")
+        case .missing(let level, let available):
+            let place = level == 0 ? "the menu bar" : "\"\(path[level - 1])\""
+            return .error("menu \"\(shown)\": no \"\(path[level])\" in \(place); available: \(available.joined(separator: ", "))")
+        }
+    }
+
+    /// Closes a menu the command left open: AXCancel first, Escape when that did not close it. True when one was open.
+    private func closeOpenMenu() async -> Bool {
+        guard ax.menuIsOpen() else { return false }
+        ax.closeMenu()
+        if ax.menuIsOpen() { keys.post(KeyCombo(keyCode: 53)) }
+        return true
     }
 
     /// Polls the screen every `waitPollMilliseconds` with no model turn between: the full read happens at the start and
