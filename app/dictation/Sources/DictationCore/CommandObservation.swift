@@ -11,9 +11,12 @@ public struct AXNodeRead<Element> {
     /// Screen frame; nil when position or size is missing.
     public var frame: CGRect?
     public var children: [Element]
+    /// AXSubrole (e.g. AXDocumentArticle); nil when absent.
+    public var subrole: String?
 
     public init(role: String?, title: String?, description: String?, value: String?,
-                frame: CGRect?, children: [Element]) {
+                frame: CGRect?, children: [Element], subrole: String? = nil) {
+        self.subrole = subrole
         self.role = role
         self.title = title
         self.description = description
@@ -82,6 +85,8 @@ public struct CommandObservation<Element: Equatable> {
     public let seenCount: Int
     /// Set when a limit stopped the walk; the tree is then partial.
     public let cut: CommandObservationCut?
+    /// Agent chats and editor tabs seen by the same walk (no second traversal).
+    public let agent: AgentChatScan<Element>
     private let elements: [Element]
     private let labels: [String]
     private let byLabel: [String: [Int]]
@@ -149,6 +154,7 @@ public struct CommandObservation<Element: Equatable> {
         var parent: Int?
         var inFocus: Bool
         var isRoot: Bool
+        var agent: AgentChatContext<Element>
     }
 
     /// Reads the walked window (the focused one, else the first) and builds the text.
@@ -171,11 +177,12 @@ public struct CommandObservation<Element: Equatable> {
         var seen = 0
         var cut: CommandObservationCut?
         var candidates: [Candidate] = []
+        var collector = AgentChatCollector<Element>(focusedElement: focusedElement)
         var windowFrame: CGRect?
         let started = now()
         var stack: [Pending] = []
         if let root = focusedWindow ?? windows.first {
-            stack.append(Pending(element: root, parent: nil, inFocus: false, isRoot: true))
+            stack.append(Pending(element: root, parent: nil, inFocus: false, isRoot: true, agent: .init()))
         }
         while let item = stack.popLast() {
             if seen >= limits.nodes { cut = .nodeLimit; break }
@@ -183,6 +190,7 @@ public struct CommandObservation<Element: Equatable> {
             seen += 1
             guard let node = item.isRoot ? rootRead : source.read(item.element) else { continue }
             let inFocus = item.inFocus || item.element == focusedElement
+            let agent = collector.visit(element: item.element, node: node, inherited: item.agent, isRoot: item.isRoot)
             var parent = item.parent
             if item.isRoot {
                 windowFrame = node.frame
@@ -192,13 +200,14 @@ public struct CommandObservation<Element: Equatable> {
                 parent = candidates.count - 1
             }
             // A container wholly outside the window (scrolled away) has nothing to show: its children are not read.
-            if !item.isRoot, !inFocus, let window = windowFrame, window.width > 0, window.height > 0,
+            // Inside a titled chat panel the walk goes on: a background chat is off-window and still has to be found.
+            if !item.isRoot, !inFocus, agent.panel == nil, let window = windowFrame, window.width > 0, window.height > 0,
                let frame = node.frame, frame.width > 0, frame.height > 0 {
                 let overlap = window.intersection(frame)
                 if overlap.isNull || overlap.width <= 0 || overlap.height <= 0 { continue }
             }
             for child in node.children.reversed() {
-                stack.append(Pending(element: child, parent: parent, inFocus: inFocus, isRoot: false))
+                stack.append(Pending(element: child, parent: parent, inFocus: inFocus, isRoot: false, agent: agent))
             }
         }
         let kept = select(candidates)
@@ -230,7 +239,11 @@ public struct CommandObservation<Element: Equatable> {
             "tree:",
         ]
         return CommandObservation(text: (header + lines).joined(separator: "\n"), keptCount: lines.count,
-                                  seenCount: seen, cut: cut, elements: elements, labels: labels, byLabel: byLabel)
+                                  seenCount: seen, cut: cut,
+                                  agent: collector.finish(idOf: { e in
+                                      elements.firstIndex(of: e).map { "e\($0 + 1)" }
+                                  }),
+                                  elements: elements, labels: labels, byLabel: byLabel)
     }
 
     private static func labelOf(_ node: AXNodeRead<Element>) -> String {
