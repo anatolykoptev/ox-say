@@ -1049,6 +1049,7 @@ public enum L10nKey: String, CaseIterable {
     case commandEntryPlaceholder = "command.entry.placeholder"
     case commandCorrectionPlaceholder = "command.entry.correction"
     case commandReplyPlaceholder = "command.reply.placeholder"
+    case commandVoiceConfirmHint = "command.voice.confirm_hint"
     case commandYes = "command.yes"
     case commandNo = "command.no"
     case commandStop = "command.stop"
