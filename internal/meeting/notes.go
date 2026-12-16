@@ -479,7 +479,12 @@ type Request struct {
 	// Assistant and Then continue the exchange: the model's own earlier answer to System and User, and a second user
 	// message after it. Both empty is the single exchange.
 	Assistant, Then string
+	// History is the earlier turns of a longer exchange, placed between System and User in order. Empty is none.
+	History []Message
 }
+
+// Message is one earlier turn of a chat exchange: Role is "user" or "assistant".
+type Message struct{ Role, Content string }
 
 // ErrNoNotes: the model failed on every chunk.
 var ErrNoNotes = errors.New("meeting: the notes model failed on every part of the transcript")
