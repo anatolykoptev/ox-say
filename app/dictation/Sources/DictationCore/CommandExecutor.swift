@@ -406,11 +406,12 @@ public final class CommandExecutor {
         return .error("could not return focus to the app the run started in")
     }
 
-    /// `text` is keystrokes: into a list they act as type-to-select. A field that opens just after an action (a rename
-    /// editor) may not hold focus yet, so poll for it up to `editableFocusMilliseconds`.
+    /// `text` is keystrokes: into a list they act as type-to-select. When the focus is a known non-text container, a
+    /// field opening just after an action (a rename editor) may not hold it yet, so poll up to `editableFocusMilliseconds`.
+    /// An unreadable focus is unknown: type at once, as before.
     private func focusIsEditable() async -> Bool {
         var waited = 0
-        while !environment.focus.isEditable {
+        while environment.focus.blocksTyping {
             if waited >= Self.editableFocusMilliseconds || stopped() { return false }
             await clock.sleep(milliseconds: Self.editableFocusPollMilliseconds)
             waited += Self.editableFocusPollMilliseconds

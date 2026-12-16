@@ -194,7 +194,7 @@ final class CommandExecutorTests: XCTestCase {
     /// still opening -> RED.
     func testTextWaitsForAnEditableFocusThatAppearsLate() async {
         let w = World()
-        w.focus = FocusSnapshot(elementRole: "AXOutline")
+        w.focus = FocusSnapshot(elementRole: "AXList")
         w.onSleep = { w, slept in if slept >= 300 { w.focus = FocusSnapshot(elementRole: "AXTextField") } }
         let result = await w.executor().run(lines: ["text : test-folder"])
         XCTAssertNil(result.failure)
@@ -204,7 +204,7 @@ final class CommandExecutorTests: XCTestCase {
     /// Mutation: typing anyway when nothing editable ever shows up -> RED.
     func testTextWithNoEditableFocusErrorsAfterOneSecondAndTypesNothing() async {
         let w = World()
-        w.focus = FocusSnapshot(elementRole: "AXOutline")
+        w.focus = FocusSnapshot(elementRole: "AXList")
         let result = await w.executor().run(lines: ["text : test-folder", "key enter"])
         XCTAssertEqual(result.failure?.error, "text: nothing editable has keyboard focus; click or focus the field first")
         XCTAssertEqual(result.failure?.notRun, ["key enter"])
@@ -212,13 +212,25 @@ final class CommandExecutorTests: XCTestCase {
         XCTAssertFalse(w.calls.contains { $0.hasPrefix("type") || $0.hasPrefix("paste") })
     }
 
-    func testEditableMeansATextRoleOrAFlaggedElement() {
-        for role in ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXWebArea"] {
-            XCTAssertTrue(FocusSnapshot(elementRole: role).isEditable, role)
+    /// Mutation: failing closed on an unread focus (nil role) -> text errors where it used to type -> RED.
+    func testTextTypesAtOnceWhenTheFocusCannotBeRead() async {
+        let w = World()
+        w.focus = FocusSnapshot()
+        let result = await w.executor().run(lines: ["text : hi"])
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(w.calls, ["type hi"])
+    }
+
+    func testOnlyAReadNonTextContainerBlocksTyping() {
+        for role in ["AXList", "AXOutline", "AXTable", "AXBrowser", "AXScrollArea", "AXGroup", "AXWindow",
+                     "AXSplitGroup", "AXCell", "AXRow"] {
+            XCTAssertTrue(FocusSnapshot(elementRole: role).blocksTyping, role)
+            XCTAssertFalse(FocusSnapshot(elementRole: role, acceptsText: true).blocksTyping, role)
         }
-        XCTAssertTrue(FocusSnapshot(elementRole: "AXGroup", acceptsText: true).isEditable)
-        XCTAssertFalse(FocusSnapshot(elementRole: "AXOutline").isEditable)
-        XCTAssertFalse(FocusSnapshot().isEditable)
+        for role in ["AXTextField", "AXTextArea", "AXWebArea", "AXButton", "AXStaticText"] {
+            XCTAssertFalse(FocusSnapshot(elementRole: role).blocksTyping, role)
+        }
+        XCTAssertFalse(FocusSnapshot().blocksTyping)
     }
 
     func testLongTextGoesThroughThePastePath() async {
