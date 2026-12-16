@@ -249,6 +249,8 @@ private final class SlowFirstBackend: CommandSessionBackend {
     }
     func answer(_ text: String) async -> Bool { true }
     func answerConfirm(_ yes: Bool) async {}
+    func resume() async {}
+    func correct(_ text: String) async -> Bool { await correct(text, replacing: false) }
     func stop(_ reason: StopReason) async { lock.lock(); _stops += 1; lock.unlock(); finish() }
     func finish() { lock.lock(); let c = release; release = nil; lock.unlock(); c?.resume() }
     func correct(_ text: String, replacing: Bool) async -> Bool {

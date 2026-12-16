@@ -816,9 +816,9 @@ final class CommandSessionTests: XCTestCase {
         try? await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertFalse(r.states.all.contains { if case .stopped = $0 { return true } else { return false } }, "the run goes on")
         XCTAssertEqual(r.client.all.count, 1, "no second turn")
-        await session.stop(.userTookControl)
+        await session.stop(.userStopped)
         let final = await run.value
-        XCTAssertEqual(final, .stopped(.userTookControl))
+        XCTAssertEqual(final, .stopped(.userStopped))
     }
 
     func testACorrectionWhileAskingIsTheAnswerAndOutsideARunItIsRefused() async {
