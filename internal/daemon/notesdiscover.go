@@ -136,6 +136,35 @@ func (d *Daemon) notesPinnedExternal() *notesExternal {
 		Key: notesPinnedKey(d.Cfg.NotesKeyFile)}
 }
 
+// commandSeparate reports whether command turns have a model server of their own: OX_SAY_COMMAND_URL is set and is
+// not the notes server itself. Only then are they free of the notes model's local holds and slot — a command model
+// that is the notes model (unset, or the same URL) shares its memory and its one request slot.
+func (d *Daemon) commandSeparate() bool {
+	return d.Cfg.CommandURL != "" && d.Cfg.CommandURL != d.Cfg.NotesURL
+}
+
+// commandModels is OX_SAY_COMMAND_MODEL_ID as an ordered fallback list (comma-separated); blanks are dropped.
+func (d *Daemon) commandModels() []string {
+	var out []string
+	for _, m := range strings.Split(d.Cfg.CommandModelID, ",") {
+		if m = strings.TrimSpace(m); m != "" {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// commandPinnedExternal is the server OX_SAY_COMMAND_URL pins with its idx-th model of the fallback list, or nil
+// when command turns use the notes model.
+func (d *Daemon) commandPinnedExternal(idx int) *notesExternal {
+	models := d.commandModels()
+	if !d.commandSeparate() || idx >= len(models) {
+		return nil
+	}
+	return &notesExternal{Base: d.Cfg.CommandURL, Model: models[idx], How: notesHowConfig,
+		Key: notesPinnedKey(d.Cfg.CommandKeyFile)}
+}
+
 // notesExternalServer is the notes model server a notes call goes to without spawning a child: the pinned
 // OX_SAY_NOTES_URL, else a running oMLX discovered on this Mac, else nil — the daemon's own child. A memoised
 // discovery is re-read through /api/status here: the memo covers the process scan, never the model choice, so a
