@@ -4,238 +4,263 @@ import XCTest
 /// The words are the keys themselves, so an assertion names the string a user would read.
 private let words: (L10nKey) -> String = { $0.rawValue }
 
-@MainActor
-private final class FakeSession: CommandSessionDriving {
-    var onChange: ((CommandSnapshot) -> Void)?
-    var calls: [String] = []
-    func submit(_ text: String) { calls.append("submit:\(text)") }
-    func answer(_ answer: CommandAnswer) { calls.append("answer:\(answer)") }
-    func stop() { calls.append("stop") }
-    func emit(_ snapshot: CommandSnapshot) { onChange?(snapshot) }
+private final class FakeBackend: CommandSessionBackend {
+    let states: AsyncStream<SessionState>
+    let emit: AsyncStream<SessionState>.Continuation
+    private let lock = NSLock()
+    private var _calls: [String] = []
+    private var release: CheckedContinuation<Void, Never>?
+    var calls: [String] { lock.lock(); defer { lock.unlock() }; return _calls }
+
+    init() { (states, emit) = AsyncStream.makeStream(of: SessionState.self) }
+
+    private func note(_ call: String) { lock.lock(); _calls.append(call); lock.unlock() }
+
+    /// A run lasts until `stop` or `finish`.
+    func run(request: String) async -> SessionState {
+        note("run:\(request)")
+        await withCheckedContinuation { c in lock.lock(); release = c; lock.unlock() }
+        return .done(nil)
+    }
+    func answer(_ text: String) async -> Bool { note("answer:\(text)"); return true }
+    func answerConfirm(_ yes: Bool) async { note("confirm:\(yes)") }
+    func stop(_ reason: StopReason) async {
+        note("stop:\(reason.rawValue)")
+        emit.yield(.stopped(reason))
+        finish()
+    }
+    func finish() { lock.lock(); let c = release; release = nil; lock.unlock(); c?.resume() }
 }
 
 private final class KeyToken {}
 
 @MainActor
 private final class Rig {
-    var session: FakeSession? = FakeSession()
-    var presses: (() -> Void)?
+    let backend = FakeBackend()
+    var press: (() -> Void)?
     weak var token: KeyToken?
     var registered = 0
-    var shown: [CommandPillContent?] = []
-    var events: [String] = []
-    lazy var controller: CommandModeController = {
-        let c = CommandModeController(makeSession: { [unowned self] in self.session },
-                                      registerKey: { [unowned self] press in
-                                          self.registered += 1
-                                          self.presses = press
-                                          let t = KeyToken()
-                                          self.token = t
-                                          return t
-                                      }, text: words)
-        c.onChange = { [unowned self] content in
-            self.shown.append(content)
-            self.events.append("pill:\(content?.kind == nil ? "down" : "up")")
-        }
-        return c
-    }()
+    var changes = 0
+    private(set) var controller: CommandModeController?
+
+    func open() {
+        let controller = CommandModeController(driver: CommandSessionDriver(backend: backend), registerKey: { press in
+            self.registered += 1
+            self.press = press
+            let t = KeyToken()
+            self.token = t
+            return t
+        }, text: words)
+        controller.onChange = { [unowned self] in changes += 1 }
+        self.controller = controller
+    }
+
+    /// The controller is let go of, as the app does when the flag goes off.
+    func close() {
+        controller?.close()
+        controller = nil
+        press = nil
+    }
+
+    func send(_ state: SessionState) async {
+        let before = changes
+        backend.emit.yield(state)
+        await until("the state arrives") { self.changes > before }
+    }
+
+    func until(_ what: String, _ condition: @escaping () -> Bool) async {
+        for _ in 0..<300 where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(condition(), what)
+    }
 }
 
 @MainActor
 final class CommandModeControllerTests: XCTestCase {
     // MARK: the key follows the flag
 
-    /// Mutation: CommandModeController.setEnabled, register the key without checking `enabled` -> RED.
-    func testTheKeyAndTheSessionExistOnlyWhileTheFlagIsOn() {
+    /// Mutation: CommandModeController.init, drop the registerKey call -> RED.
+    func testTheKeyExistsOnlyWhileTheControllerDoes() {
         let rig = Rig()
         XCTAssertEqual(rig.registered, 0, "off by default: nothing registered")
-        rig.controller.setEnabled(true)
-        rig.controller.setEnabled(true)
-        XCTAssertEqual(rig.registered, 1, "one registration however often the flag is read")
+        rig.open()
+        XCTAssertEqual(rig.registered, 1)
         XCTAssertNotNil(rig.token)
-        XCTAssertTrue(rig.controller.enabled)
-        rig.controller.setEnabled(false)
-        XCTAssertNil(rig.token, "the registration is dropped with the flag")
-        XCTAssertFalse(rig.controller.enabled)
-        rig.controller.keyPressed()
-        XCTAssertNil(rig.controller.content, "a press after it is off opens nothing")
-        rig.controller.setEnabled(true)
-        XCTAssertEqual(rig.registered, 2)
+        rig.close()
+        XCTAssertNil(rig.token, "the registration is dropped with the controller")
     }
 
-    func testWithNoSessionToDriveTheKeyStaysOff() {
+    func testTurningItOffStopsARunThatIsGoing() async {
         let rig = Rig()
-        rig.session = nil
-        rig.controller.setEnabled(true)
-        XCTAssertEqual(rig.registered, 0)
-        XCTAssertFalse(rig.controller.enabled)
-    }
-
-    func testTurningItOffStopsARunThatIsGoing() {
-        let rig = Rig()
-        let session = rig.session!
-        rig.controller.setEnabled(true)
-        session.emit(CommandSnapshot(state: .acting))
-        rig.controller.setEnabled(false)
-        XCTAssertEqual(session.calls, ["stop"])
-        XCTAssertNil(rig.controller.content, "the pill goes down with it")
-        session.emit(CommandSnapshot(state: .acting))
-        XCTAssertNil(rig.controller.content, "a torn-down session is not listened to")
+        rig.open()
+        rig.controller?.keyPressed()
+        rig.controller?.submit("open Calculator")
+        await rig.until("run") { rig.backend.calls == ["run:open Calculator"] }
+        await rig.send(.running(0))
+        rig.close()
+        await rig.until("stop") { rig.backend.calls.contains("stop:userTookControl") }
     }
 
     // MARK: the entry field
 
     func testThePressOpensTheFieldAndEscClosesIt() {
         let rig = Rig()
-        rig.controller.setEnabled(true)
-        rig.presses?()
-        XCTAssertEqual(rig.controller.content?.kind, .entry)
-        XCTAssertEqual(rig.controller.content?.title, "command.entry.placeholder")
-        XCTAssertTrue(rig.controller.entryOpen)
-        rig.controller.closeEntry()
-        XCTAssertNil(rig.controller.content)
-        XCTAssertFalse(rig.controller.entryOpen)
+        rig.open()
+        rig.press?()
+        XCTAssertEqual(rig.controller?.content?.kind, .entry)
+        XCTAssertEqual(rig.controller?.content?.title, "command.entry.placeholder")
+        rig.controller?.closeEntry()
+        XCTAssertNil(rig.controller?.content)
+        XCTAssertEqual(rig.changes, 2)
     }
 
-    /// The pill must be down before the run looks at the screen. Mutation: submit hands the text over before refresh -> RED.
-    func testEnterTakesThePillDownThenHandsTheTextOver() {
+    /// The pill must be down before the run looks at the screen. Mutation: submit hands the text over before changed() -> RED.
+    func testEnterTakesThePillDownThenHandsTheTextOver() async {
         let rig = Rig()
-        let session = rig.session!
-        rig.controller.setEnabled(true)
-        rig.presses?()
-        session.calls = []
-        rig.controller.onChange = { content in session.calls.append("pill:\(content == nil ? "down" : "up")") }
-        rig.controller.submit("  Open Calculator  ")
-        XCTAssertEqual(session.calls, ["pill:down", "submit:Open Calculator"])
-        XCTAssertFalse(rig.controller.entryOpen)
+        rig.open()
+        rig.press?()
+        var contentAtSubmit: CommandPillContent?? = .none
+        rig.controller?.onChange = { [unowned rig] in contentAtSubmit = .some(rig.controller?.content) }
+        rig.controller?.submit("  Open Calculator  ")
+        XCTAssertEqual(contentAtSubmit, .some(nil), "the pill is down when the task goes out")
+        await rig.until("task") { rig.backend.calls == ["run:Open Calculator"] }
     }
 
-    func testAnEmptyEntryIsNotSubmittedAndAnClosedOneNeitherHolds() {
+    func testAnEmptyEntryIsNotSubmittedAndAClosedOneNeitherHolds() async {
         let rig = Rig()
-        let session = rig.session!
-        rig.controller.setEnabled(true)
-        rig.controller.submit("hello")
-        XCTAssertTrue(session.calls.isEmpty, "no field open: nothing to submit")
-        rig.presses?()
-        rig.controller.submit("   ")
-        XCTAssertTrue(session.calls.isEmpty)
-        XCTAssertTrue(rig.controller.entryOpen, "the field stays for a real task")
+        rig.open()
+        rig.controller?.submit("hello")
+        rig.press?()
+        rig.controller?.submit("   ")
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(rig.backend.calls.isEmpty)
+        XCTAssertEqual(rig.controller?.entryOpen, true, "the field stays for a real task")
     }
 
     /// The press during a run opens the field for a correction; it does not stop the run.
-    func testThePressDuringARunOpensTheFieldForACorrection() {
+    func testThePressDuringARunOpensTheFieldForACorrection() async {
         let rig = Rig()
-        let session = rig.session!
-        rig.controller.setEnabled(true)
-        session.emit(CommandSnapshot(state: .acting, say: "Opening it"))
-        rig.presses?()
-        XCTAssertEqual(rig.controller.content?.kind, .entry)
-        XCTAssertEqual(rig.controller.content?.title, "command.entry.correction")
-        XCTAssertFalse(session.calls.contains("stop"))
-        rig.controller.submit("in the other window")
-        XCTAssertEqual(session.calls, ["submit:in the other window"])
+        rig.open()
+        rig.press?()
+        rig.controller?.submit("open Calculator")
+        await rig.until("run") { rig.backend.calls == ["run:open Calculator"] }
+        await rig.send(.running(0))
+        rig.press?()
+        XCTAssertEqual(rig.controller?.content?.kind, .entry)
+        XCTAssertEqual(rig.controller?.content?.title, "command.entry.correction")
+        XCTAssertEqual(rig.backend.calls, ["run:open Calculator"], "the press alone stops nothing")
+        rig.controller?.submit("and add 2 and 3")
+        await rig.until("restart") { rig.backend.calls.count == 3 }
+        XCTAssertEqual(rig.backend.calls, ["run:open Calculator", "stop:userTookControl", "run:open Calculator\nand add 2 and 3"])
+        rig.backend.finish()
     }
 
-    func testThePressWhileAQuestionWaitsOpensNothing() {
+    func testThePressWhileAQuestionWaitsOpensNothing() async {
         let rig = Rig()
-        let session = rig.session!
-        rig.controller.setEnabled(true)
-        session.emit(CommandSnapshot(state: .waiting, question: CommandQuestion(kind: .confirm, text: "Send it?")))
-        rig.presses?()
-        XCTAssertEqual(rig.controller.content?.kind, .confirm)
-        XCTAssertFalse(rig.controller.entryOpen)
+        rig.open()
+        await rig.send(.confirming("Send it?"))
+        rig.press?()
+        XCTAssertEqual(rig.controller?.content?.kind, .confirm)
+        XCTAssertEqual(rig.controller?.entryOpen, false)
     }
 
     // MARK: confirm and ask
 
     /// Mutation: CommandModeController.answer, pass an answer of the wrong kind through -> RED.
-    func testAnswersGoBackToTheSessionAsAskedFor() {
+    func testAnswersGoBackToTheSessionAsAskedFor() async {
         let rig = Rig()
-        let session = rig.session!
-        rig.controller.setEnabled(true)
-        rig.controller.answer(.confirm(true))
-        XCTAssertTrue(session.calls.isEmpty, "no question, no answer")
-        session.emit(CommandSnapshot(state: .waiting, question: CommandQuestion(kind: .confirm, text: "Delete it?")))
-        rig.controller.answer(.reply("yes please"))
-        XCTAssertTrue(session.calls.isEmpty, "a confirm is answered Yes or No, not with text")
-        rig.controller.answer(.confirm(false))
-        XCTAssertEqual(session.calls, ["answer:confirm(false)"])
-        session.calls = []
-        session.emit(CommandSnapshot(state: .waiting, question: CommandQuestion(kind: .ask, text: "Which one?")))
-        XCTAssertEqual(rig.controller.content?.kind, .ask)
-        rig.controller.answer(.confirm(true))
-        rig.controller.answer(.reply("   "))
-        XCTAssertTrue(session.calls.isEmpty)
-        rig.controller.answer(.reply(" the second "))
-        XCTAssertEqual(session.calls, ["answer:reply(\"the second\")"])
+        rig.open()
+        rig.controller?.answer(.confirm(true))
+        await rig.send(.confirming("Delete it?"))
+        rig.controller?.answer(.reply("yes please"))
+        rig.controller?.answer(.confirm(false))
+        await rig.until("confirm") { rig.backend.calls == ["confirm:false"] }
+        await rig.send(.asking("Which one?"))
+        XCTAssertEqual(rig.controller?.content?.kind, .ask)
+        rig.controller?.answer(.confirm(true))
+        rig.controller?.answer(.reply("   "))
+        rig.controller?.answer(.reply(" the second "))
+        await rig.until("reply") { rig.backend.calls.count == 2 }
+        XCTAssertEqual(rig.backend.calls, ["confirm:false", "answer:the second"])
     }
 
-    func testStopGoesToTheSession() {
+    func testTheStopButtonStopsForGood() async {
         let rig = Rig()
-        let session = rig.session!
-        rig.controller.setEnabled(true)
-        session.emit(CommandSnapshot(state: .thinking))
-        XCTAssertEqual(rig.controller.content?.showsStop, true)
-        rig.controller.stop()
-        XCTAssertEqual(session.calls, ["stop"])
+        rig.open()
+        rig.press?()
+        rig.controller?.submit("task")
+        await rig.until("run") { rig.backend.calls == ["run:task"] }
+        await rig.send(.thinking)
+        XCTAssertEqual(rig.controller?.content?.showsStop, true)
+        rig.controller?.stop()
+        await rig.until("stopped") { rig.controller?.content?.title == "command.state.stopped_took_control" }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(rig.backend.calls, ["run:task", "stop:userTookControl"], "no new run follows a stop")
     }
 
-    // MARK: a finished run
+    // MARK: what the pill shows
 
-    func testAFinishedRunsPillGoesAwayWhenDismissedAndComesBackWithTheNextRun() {
+    func testAFinishedRunsPillGoesAwayWhenDismissedAndComesBackWithTheNextRun() async {
         let rig = Rig()
-        let session = rig.session!
-        rig.controller.setEnabled(true)
-        session.emit(CommandSnapshot(state: .done, say: "Result is 408"))
-        XCTAssertEqual(rig.controller.content?.finished, true)
-        XCTAssertEqual(rig.controller.content?.detail, "Result is 408")
-        rig.controller.dismissFinished()
-        XCTAssertNil(rig.controller.content)
-        session.emit(CommandSnapshot(state: .thinking))
-        XCTAssertEqual(rig.controller.content?.title, "command.state.thinking")
+        rig.open()
+        await rig.send(.said("Result is 408"))
+        await rig.send(.done(nil))
+        XCTAssertEqual(rig.controller?.content?.finished, true)
+        XCTAssertEqual(rig.controller?.content?.detail, "Result is 408")
+        rig.controller?.dismissFinished()
+        XCTAssertNil(rig.controller?.content)
+        await rig.send(.observing)
+        XCTAssertEqual(rig.controller?.content?.title, "command.state.thinking")
+        XCTAssertNil(rig.controller?.content?.detail, "a new run starts without the last run's line")
     }
-}
 
-final class CommandPillContentTests: XCTestCase {
-    private func title(_ state: CommandRunState) -> String? {
-        CommandPillContent.of(CommandSnapshot(state: state), entryOpen: false, dismissed: false, text: words)?.title
+    func testASaysLineStaysUpWhileTheStateMoves() async {
+        let rig = Rig()
+        rig.open()
+        await rig.send(.running(0))
+        await rig.send(.said("Opening"))
+        XCTAssertEqual(rig.controller?.content?.title, "command.state.acting")
+        XCTAssertEqual(rig.controller?.content?.detail, "Opening")
+        await rig.send(.thinking)
+        XCTAssertEqual(rig.controller?.content?.detail, "Opening")
+    }
+
+    private func title(_ state: SessionState) -> String? {
+        CommandPillContent.of(state: state, say: nil, entryOpen: false, dismissed: false, text: words)?.title
     }
 
     func testEveryStateHasItsOwnLine() {
         XCTAssertNil(title(.idle))
+        XCTAssertEqual(title(.observing), "command.state.thinking")
         XCTAssertEqual(title(.thinking), "command.state.thinking")
-        XCTAssertEqual(title(.acting), "command.state.acting")
-        XCTAssertEqual(title(.waiting), "command.state.waiting")
-        XCTAssertEqual(title(.done), "command.state.done")
-    }
-
-    func testStopReasonsAreNamed() {
-        XCTAssertEqual(title(.stopped("userTookControl")), "command.state.stopped_took_control")
-        XCTAssertEqual(title(.stopped("focusLost")), "command.state.stopped_focus")
-        XCTAssertEqual(title(.stopped("disabled")), "command.state.stopped_off")
-        XCTAssertEqual(title(.stopped("something new")), "command.state.stopped", "an unknown reason reads as a plain stop")
+        XCTAssertEqual(title(.running(2)), "command.state.acting")
+        XCTAssertEqual(title(.busy), "command.state.waiting")
+        XCTAssertEqual(title(.done("x")), "command.state.done")
+        XCTAssertEqual(title(.stopped(.userTookControl)), "command.state.stopped_took_control")
+        XCTAssertEqual(title(.stopped(.focusLost)), "command.state.stopped_focus")
+        XCTAssertEqual(title(.disabled), "command.state.stopped_off")
+        XCTAssertEqual(title(.limit), "command.state.stopped")
     }
 
     func testHeldReasonsAreNamed() {
-        XCTAssertEqual(title(.held("model_busy")), "command.state.held_busy")
-        XCTAssertEqual(title(.held("notes")), "command.state.held_busy")
-        XCTAssertEqual(title(.held("memory")), "command.state.held_memory")
-        XCTAssertEqual(title(.held("dictation")), "command.state.held_dictation")
-        XCTAssertEqual(title(.held("not_installed")), "command.state.held_not_installed")
-        XCTAssertEqual(title(.held("other")), "command.state.held_other")
+        XCTAssertEqual(title(.failed("model_busy")), "command.state.held_busy")
+        XCTAssertEqual(title(.failed("notes")), "command.state.held_busy")
+        XCTAssertEqual(title(.failed("dictation")), "command.state.held_dictation")
+        XCTAssertEqual(title(.failed("truncated")), "command.state.stopped")
+        XCTAssertEqual(title(.modelUnavailable(words(.commandModelLowMemory))), "command.state.held_memory")
+        XCTAssertEqual(title(.modelUnavailable(words(.commandModelNotInstalled))), "command.state.held_not_installed")
+        XCTAssertEqual(title(.modelUnavailable("x")), "command.state.held_other")
     }
 
     func testOnlyARunningStateOffersStop() {
-        func stop(_ state: CommandRunState) -> Bool? {
-            CommandPillContent.of(CommandSnapshot(state: state), entryOpen: false, dismissed: false, text: words)?.showsStop
+        func stop(_ state: SessionState) -> Bool? {
+            CommandPillContent.of(state: state, say: nil, entryOpen: false, dismissed: false, text: words)?.showsStop
         }
-        XCTAssertEqual([stop(.thinking), stop(.acting), stop(.waiting)], [true, true, true])
-        XCTAssertEqual([stop(.done), stop(.stopped("x")), stop(.held("memory"))], [false, false, false])
+        XCTAssertEqual([stop(.thinking), stop(.running(0)), stop(.busy)], [true, true, true])
+        XCTAssertEqual([stop(.done(nil)), stop(.stopped(.focusLost)), stop(.failed("memory"))], [false, false, false])
     }
 
-    func testAQuestionWinsOverTheStateAndAnEmptySayIsNotShown() {
-        let confirm = CommandSnapshot(state: .waiting, say: "", question: CommandQuestion(kind: .confirm, text: "Pay now?"))
-        let content = CommandPillContent.of(confirm, entryOpen: true, dismissed: false, text: words)
+    func testAQuestionWinsOverTheEntryAndAnEmptySayIsNotShown() {
+        let content = CommandPillContent.of(state: .confirming("Pay now?"), say: "", entryOpen: true, dismissed: false, text: words)
         XCTAssertEqual(content?.kind, .confirm)
         XCTAssertEqual(content?.title, "Pay now?")
         XCTAssertNil(content?.detail)
@@ -319,118 +344,14 @@ final class CommandFlagClientTests: XCTestCase {
 
     func testTheHooksAndTheFlagCopyAreKeptInDefaults() {
         let d = UserDefaults(suiteName: "cmd-\(UUID().uuidString)")!
-        XCTAssertEqual(CommandSettings.hook(.start, d), "")
+        XCTAssertEqual(CommandModeSettings.startHook(d), "")
         XCTAssertFalse(CommandSettings.enabledCopy(d))
-        CommandSettings.setHook(.start, "say hi", d)
-        CommandSettings.setHook(.end, "say bye", d)
+        CommandModeSettings.setStartHook("say hi", d)
+        CommandModeSettings.setEndHook("say bye", d)
         CommandSettings.setEnabledCopy(true, d)
-        XCTAssertEqual([CommandSettings.hook(.start, d), CommandSettings.hook(.end, d)], ["say hi", "say bye"])
+        XCTAssertEqual([CommandModeSettings.startHook(d), CommandModeSettings.endHook(d)], ["say hi", "say bye"])
         XCTAssertTrue(CommandSettings.enabledCopy(d))
         XCTAssertEqual(d.string(forKey: "commandModeStartHook"), "say hi")
     }
 }
 
-// MARK: the session driver
-
-private final class FakeBackend: CommandSessionBackend {
-    let states: AsyncStream<SessionState>
-    let emit: AsyncStream<SessionState>.Continuation
-    private let lock = NSLock()
-    private var _calls: [String] = []
-    private var release: CheckedContinuation<Void, Never>?
-    var calls: [String] { lock.lock(); defer { lock.unlock() }; return _calls }
-
-    init() { (states, emit) = AsyncStream.makeStream(of: SessionState.self) }
-
-    private func note(_ call: String) { lock.lock(); _calls.append(call); lock.unlock() }
-
-    /// A run lasts until `stop` or `finish`.
-    func run(request: String) async -> SessionState {
-        note("run:\(request)")
-        await withCheckedContinuation { c in lock.lock(); release = c; lock.unlock() }
-        return .done(nil)
-    }
-    func answer(_ text: String) async -> Bool { note("answer:\(text)"); return true }
-    func answerConfirm(_ yes: Bool) async { note("confirm:\(yes)") }
-    func stop(_ reason: StopReason) async {
-        note("stop:\(reason.rawValue)")
-        emit.yield(.stopped(reason))
-        finish()
-    }
-    func finish() { lock.lock(); let c = release; release = nil; lock.unlock(); c?.resume() }
-}
-
-@MainActor
-final class CommandSessionDriverTests: XCTestCase {
-    private func wait(_ what: String, _ condition: @escaping () -> Bool) async {
-        for _ in 0..<200 where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertTrue(condition(), what)
-    }
-
-    private func snapshot(after states: [SessionState], user: Bool = false) -> CommandSnapshot {
-        states.reduce(CommandSnapshot()) { CommandSessionDriver.snapshot(after: $0, state: $1, userStopped: user) }
-    }
-
-    func testStatesMapToWhatThePillShows() {
-        XCTAssertEqual(snapshot(after: [.observing]).state, .thinking)
-        XCTAssertEqual(snapshot(after: [.thinking, .running(0)]).state, .acting)
-        XCTAssertEqual(snapshot(after: [.busy]).state, .waiting)
-        XCTAssertEqual(snapshot(after: [.running(0), .said("Opening")]), CommandSnapshot(state: .acting, say: "Opening"))
-        XCTAssertEqual(snapshot(after: [.confirming("Send?")]).question, CommandQuestion(kind: .confirm, text: "Send?"))
-        XCTAssertEqual(snapshot(after: [.asking("Which?")]).question, CommandQuestion(kind: .ask, text: "Which?"))
-        XCTAssertNil(snapshot(after: [.asking("Which?"), .observing]).question, "the next state clears the question")
-        XCTAssertEqual(snapshot(after: [.done("408")]), CommandSnapshot(state: .done, say: "408"))
-        XCTAssertEqual(snapshot(after: [.said("Opening"), .done(nil)]).say, "Opening", "the last say stays")
-        XCTAssertEqual(snapshot(after: [.done("408"), .observing]).say, nil, "a new run starts without the last run's line")
-    }
-
-    func testEndsAndHeldReasonsAreCarriedAsCodes() {
-        XCTAssertEqual(snapshot(after: [.stopped(.focusLost)]).state, .stopped("focusLost"))
-        XCTAssertEqual(snapshot(after: [.stopped(.userTookControl)], user: true).state, .stopped("user"))
-        XCTAssertEqual(snapshot(after: [.failed("model_busy")]).state, .held("model_busy"))
-        XCTAssertEqual(snapshot(after: [.failed("dictation")]).state, .held("dictation"))
-        XCTAssertEqual(snapshot(after: [.failed("truncated")]).state, .stopped("truncated"))
-        XCTAssertEqual(snapshot(after: [.modelUnavailable(L10nKey.commandModelLowMemory.text)]).state, .held("memory"))
-        XCTAssertEqual(snapshot(after: [.modelUnavailable(L10nKey.commandModelNotInstalled.text)]).state, .held("not_installed"))
-        XCTAssertEqual(snapshot(after: [.modelUnavailable("x")]).state, .held("other"))
-        XCTAssertEqual(snapshot(after: [.disabled]).state, .stopped("disabled"))
-    }
-
-    /// Mutation: submit, start a second run instead of stopping the first -> RED.
-    func testATypedLineDuringARunStopsItAndStartsOneWithTheCorrection() async {
-        let backend = FakeBackend()
-        let driver = CommandSessionDriver(backend: backend)
-        var seen: [CommandSnapshot] = []
-        driver.onChange = { seen.append($0) }
-        driver.submit("open Calculator")
-        await wait("first run") { backend.calls == ["run:open Calculator"] }
-        backend.emit.yield(.running(0))
-        driver.submit("and add 2 and 3")
-        await wait("restart") { backend.calls.count == 3 }
-        XCTAssertEqual(backend.calls, ["run:open Calculator", "stop:userTookControl", "run:open Calculator\nand add 2 and 3"])
-        XCTAssertFalse(seen.contains { $0.state == .stopped("userTookControl") }, "the stop that makes room is not shown")
-        backend.finish()
-    }
-
-    func testTheStopButtonStopsForGoodAndReadsAsTheUsersOwn() async {
-        let backend = FakeBackend()
-        let driver = CommandSessionDriver(backend: backend)
-        var seen: [CommandSnapshot] = []
-        driver.onChange = { seen.append($0) }
-        driver.submit("task")
-        await wait("run") { backend.calls == ["run:task"] }
-        driver.stop()
-        await wait("stopped") { seen.last?.state == .stopped("user") }
-        try? await Task.sleep(nanoseconds: 100_000_000)
-        XCTAssertEqual(backend.calls, ["run:task", "stop:userTookControl"], "no new run follows a stop")
-    }
-
-    func testAnswersReachTheSession() async {
-        let backend = FakeBackend()
-        let driver = CommandSessionDriver(backend: backend)
-        driver.answer(.confirm(true))
-        driver.answer(.reply("the second"))
-        await wait("answers") { backend.calls.count == 2 }
-        XCTAssertEqual(Set(backend.calls), ["confirm:true", "answer:the second"])
-    }
-}

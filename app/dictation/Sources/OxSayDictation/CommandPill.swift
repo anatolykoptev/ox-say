@@ -2,20 +2,8 @@ import AppKit
 import DictationCore
 import SwiftUI
 
-/// What the pill's SwiftUI view reads and calls; the presenter owns it.
-@MainActor
-final class CommandPillModel: ObservableObject {
-    @Published var content: CommandPillContent?
-    /// Bumped at every show of a field, so the field takes focus again even when the content is the same.
-    @Published var focusSerial = 0
-    var onSubmit: (String) -> Void = { _ in }
-    var onCloseEntry: () -> Void = {}
-    var onAnswer: (CommandAnswer) -> Void = { _ in }
-    var onStop: () -> Void = {}
-}
-
 private struct CommandPillView: View {
-    @ObservedObject var model: CommandPillModel
+    @ObservedObject var model: CommandModeController
     @State private var typed = ""
     @FocusState private var focused: Bool
 
@@ -24,14 +12,14 @@ private struct CommandPillView: View {
             VStack(alignment: .leading, spacing: 6) {
                 switch content.kind {
                 case .entry:
-                    field(content.title) { model.onSubmit($0) }
+                    field(content.title) { model.submit($0) }
                 case .status:
                     row(content.title, stop: content.showsStop, confirm: false)
                 case .confirm:
                     row(content.title, stop: true, confirm: true)
                 case .ask:
                     row(content.title, stop: true, confirm: false)
-                    field(L10nKey.commandReplyPlaceholder.text) { model.onAnswer(.reply($0)) }
+                    field(L10nKey.commandReplyPlaceholder.text) { model.answer(.reply($0)) }
                 }
                 if let detail = content.detail {
                     Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(3)
@@ -39,7 +27,6 @@ private struct CommandPillView: View {
             }
             .padding(.horizontal, 16).padding(.vertical, 10)
             .frame(width: 420, alignment: .leading)
-            .onChange(of: model.focusSerial) { typed = ""; focused = true }
         }
     }
 
@@ -48,10 +35,10 @@ private struct CommandPillView: View {
             Text(title).font(.system(size: 13, weight: .medium)).lineLimit(3)
             Spacer(minLength: 8)
             if confirm {
-                Button(L10nKey.commandYes.text) { model.onAnswer(.confirm(true)) }
-                Button(L10nKey.commandNo.text) { model.onAnswer(.confirm(false)) }
+                Button(L10nKey.commandYes.text) { model.answer(.confirm(true)) }
+                Button(L10nKey.commandNo.text) { model.answer(.confirm(false)) }
             }
-            if stop { Button(L10nKey.commandStop.text) { model.onStop() } }
+            if stop { Button(L10nKey.commandStop.text) { model.stop() } }
         }
     }
 
@@ -61,7 +48,7 @@ private struct CommandPillView: View {
             .font(.system(size: 14))
             .focused($focused)
             .onSubmit { let text = typed; typed = ""; send(text) }
-            .onExitCommand { typed = ""; model.onCloseEntry() }
+            .onExitCommand { typed = ""; model.closeEntry() }
             .onAppear { focused = true }
     }
 }
@@ -78,7 +65,6 @@ private final class CommandPillPanel: NSPanel {
 /// finds it.
 @MainActor
 final class CommandPillPresenter {
-    private let model = CommandPillModel()
     private let panel: CommandPillPanel
     private let host: NSHostingView<CommandPillView>
     private var finishTimer: Timer?
@@ -86,7 +72,7 @@ final class CommandPillPresenter {
     private static let finishedSeconds: TimeInterval = 8
 
     init(controller: CommandModeController) {
-        host = NSHostingView(rootView: CommandPillView(model: model))
+        host = NSHostingView(rootView: CommandPillView(model: controller))
         panel = CommandPillPanel(contentRect: NSRect(x: 0, y: 0, width: 420, height: 48),
                                  styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         PlateWindowSpec.apply(to: panel, extra: .ignoresCycle)
@@ -110,19 +96,14 @@ final class CommandPillPresenter {
         ])
         panel.contentView = material
 
-        model.onSubmit = { [weak controller] in controller?.submit($0) }
-        model.onCloseEntry = { [weak controller] in controller?.closeEntry() }
-        model.onAnswer = { [weak controller] in controller?.answer($0) }
-        model.onStop = { [weak controller] in controller?.stop() }
-        controller.onChange = { [weak self, weak controller] content in self?.show(content, controller: controller) }
+        controller.onChange = { [weak self, weak controller] in self?.show(controller) }
     }
 
-    private func show(_ content: CommandPillContent?, controller: CommandModeController?) {
+    /// Puts the pill up, redraws it or takes it down, as `controller.content` says.
+    private func show(_ controller: CommandModeController?) {
         finishTimer?.invalidate()
         finishTimer = nil
-        let wasEntry = model.content?.kind == .entry || model.content?.kind == .ask
-        model.content = content
-        guard let content else {
+        guard let content = controller?.content else {
             panel.orderOut(nil)
             return
         }
@@ -134,17 +115,22 @@ final class CommandPillPresenter {
         // The hosting view lays out on the next turn: size the panel to it once it has.
         DispatchQueue.main.async { [weak self] in
             // A newer show (or the takedown) may have come in since: only the pill still wanted is put up.
-            guard let self, self.model.content == content else { return }
+            guard let self, controller?.content == content else { return }
             let fit = self.host.fittingSize
             let screen = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? .zero
             self.panel.setFrame(NSRect(x: screen.midX - 210, y: screen.minY + 72, width: 420, height: max(fit.height, 40)), display: true)
-            let takesTyping = content.kind == .entry || content.kind == .ask
-            if takesTyping {
+            if content.kind == .entry || content.kind == .ask {
                 self.panel.makeKeyAndOrderFront(nil)
-                if !wasEntry || content.kind == .entry { self.model.focusSerial += 1 }
             } else {
                 self.panel.orderFrontRegardless()
             }
         }
+    }
+
+    /// The mode went off: the timer stops and the panel goes; the presenter is let go of after this.
+    func close() {
+        finishTimer?.invalidate()
+        finishTimer = nil
+        panel.orderOut(nil)
     }
 }

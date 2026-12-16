@@ -490,7 +490,10 @@ final class MainWindowSource {
         a.setCommandMode = { [weak self] on in self?.setCommandMode(on) }
         a.setCommandHook = { [weak self] hook, text in
             guard let self else { return }
-            CommandSettings.setHook(hook, text, self.host.defaults)
+            switch hook {
+            case .start: CommandModeSettings.setStartHook(text, self.host.defaults)
+            case .end: CommandModeSettings.setEndHook(text, self.host.defaults)
+            }
         }
         a.setCueCardBackground = { [weak self] value in
             guard let self else { return }
@@ -1048,7 +1051,7 @@ final class MainWindowSource {
             about: AboutValues(version: AboutPanel.appVersion, engineRunning: false, startAtLogin: false),
             hintsOn: host.liveHints.isOn,
             command: CommandSettingsValues(enabled: CommandSettings.enabledCopy(host.defaults), verified: false,
-                                           startHook: CommandSettings.hook(.start, host.defaults),
-                                           endHook: CommandSettings.hook(.end, host.defaults)))
+                                           startHook: CommandModeSettings.startHook(host.defaults),
+                                           endHook: CommandModeSettings.endHook(host.defaults)))
     }
 }

@@ -1,0 +1,290 @@
+import Combine
+import Foundation
+
+/// The part of `CommandSession` the driver uses; the actor conforms below, a test supplies its own.
+public protocol CommandSessionBackend: AnyObject {
+    var states: AsyncStream<SessionState> { get }
+    func run(request: String) async -> SessionState
+    func answer(_ text: String) async -> Bool
+    func answerConfirm(_ yes: Bool) async
+    func stop(_ reason: StopReason) async
+}
+
+extension CommandSession: CommandSessionBackend {}
+
+/// What the pill says of the session, read straight from its states: the last state that is not a `say`, and the last
+/// `say` line. A task starts a run; a typed line during a run is a correction: the run is stopped and a new one starts
+/// at once with the task and the correction together (the session has no call for a correction yet).
+@MainActor
+public final class CommandSessionDriver {
+    /// The last state other than `said`.
+    public private(set) var state = SessionState.idle
+    /// The last `say` line of the run on screen.
+    public private(set) var say: String?
+    /// Something above changed.
+    public var onChange: (() -> Void)?
+
+    private let backend: CommandSessionBackend
+    private var running = false
+    private var task = ""
+    /// A correction waits here for the stopped run to end.
+    private var nextRequest: String?
+    /// Stops made only to make room for a correction, still to arrive on the state stream (not shown).
+    private var hiddenStops = 0
+    private var listener: Task<Void, Never>?
+
+    public init(backend: CommandSessionBackend) {
+        self.backend = backend
+        let states = backend.states
+        listener = Task { [weak self] in
+            for await state in states { self?.received(state) }
+        }
+    }
+
+    /// Ends the listening; call before letting go of the driver.
+    public func close() {
+        listener?.cancel()
+        listener = nil
+        onChange = nil
+    }
+
+    public var isRunning: Bool { state.isRunning }
+
+    public func submit(_ text: String) {
+        if running {
+            task += "\n" + text
+            nextRequest = task
+            hiddenStops += 1
+            Task { [backend] in await backend.stop(.userTookControl) }
+        } else {
+            task = text
+            start(text)
+        }
+    }
+
+    public func answer(_ answer: CommandAnswer) {
+        Task { [backend] in
+            switch answer {
+            case .confirm(let yes): await backend.answerConfirm(yes)
+            case .reply(let text): _ = await backend.answer(text)
+            }
+        }
+    }
+
+    public func stop() {
+        nextRequest = nil
+        Task { [backend] in await backend.stop(.userTookControl) }
+    }
+
+    private func start(_ request: String) {
+        running = true
+        Task { [weak self, backend] in
+            _ = await backend.run(request: request)
+            self?.runEnded()
+        }
+    }
+
+    private func runEnded() {
+        running = false
+        if let next = nextRequest {
+            nextRequest = nil
+            start(next)
+        }
+    }
+
+    private func received(_ new: SessionState) {
+        if case .stopped = new, hiddenStops > 0 {
+            hiddenStops -= 1
+            return
+        }
+        if case .observing = new {
+            hiddenStops = 0
+            if state.isFinished { say = nil }
+        }
+        if case .said(let text) = new {
+            say = text
+        } else {
+            state = new
+            if case .done(let result) = new, let result, !result.isEmpty { say = result }
+        }
+        onChange?()
+    }
+}
+
+public enum CommandAnswer: Equatable {
+    case confirm(Bool)
+    case reply(String)
+}
+
+extension SessionState {
+    /// A turn is going: the pill offers Stop.
+    var isRunning: Bool {
+        switch self {
+        case .observing, .thinking, .running, .busy, .said, .asking, .confirming: return true
+        default: return false
+        }
+    }
+
+    /// The run is over, for whatever reason.
+    var isFinished: Bool {
+        switch self {
+        case .done, .stopped, .failed, .modelUnavailable, .disabled, .limit: return true
+        default: return false
+        }
+    }
+}
+
+public struct CommandPillContent: Equatable {
+    public enum Kind: Equatable { case entry, status, confirm, ask }
+    public var kind: Kind
+    /// The state line, the question, or the field's placeholder.
+    public var title: String
+    /// The last `say` line.
+    public var detail: String?
+    public var showsStop: Bool
+    /// The run is over: the pill goes away by itself.
+    public var finished: Bool
+
+    static func of(state: SessionState, say: String?, entryOpen: Bool, dismissed: Bool,
+                   text: (L10nKey) -> String) -> CommandPillContent? {
+        let say = say.flatMap { $0.isEmpty ? nil : $0 }
+        switch state {
+        case .asking(let question):
+            return CommandPillContent(kind: .ask, title: question, detail: say, showsStop: true, finished: false)
+        case .confirming(let question):
+            return CommandPillContent(kind: .confirm, title: question, detail: say, showsStop: true, finished: false)
+        default: break
+        }
+        if entryOpen {
+            let key: L10nKey = state.isRunning ? .commandCorrectionPlaceholder : .commandEntryPlaceholder
+            return CommandPillContent(kind: .entry, title: text(key), detail: nil, showsStop: false, finished: false)
+        }
+        if state.isFinished, dismissed { return nil }
+        guard let title = title(state, text: text) else { return nil }
+        return CommandPillContent(kind: .status, title: title, detail: say, showsStop: state.isRunning, finished: state.isFinished)
+    }
+
+    private static func title(_ state: SessionState, text: (L10nKey) -> String) -> String? {
+        switch state {
+        case .idle: return nil
+        case .observing, .thinking, .said: return text(.commandThinking)
+        case .running: return text(.commandActing)
+        case .busy, .asking, .confirming: return text(.commandWaiting)
+        case .done: return text(.commandDone)
+        case .stopped(let reason): return text(reason == .focusLost ? .commandStoppedFocusLost : .commandStoppedTookControl)
+        case .failed(let code):
+            switch code {
+            case "model_busy", "notes", "command": return text(.commandHeldBusy)
+            case "dictation": return text(.commandHeldDictation)
+            default: return text(.commandStopped)
+            }
+        case .modelUnavailable(let reason):
+            if reason == text(.commandModelLowMemory) { return text(.commandHeldMemory) }
+            if reason == text(.commandModelNotInstalled) { return text(.commandHeldNotInstalled) }
+            return text(.commandHeldOther)
+        case .disabled: return text(.commandStoppedOff)
+        case .limit: return text(.commandStopped)
+        }
+    }
+}
+
+/// Command mode as the app sees it, alive only while the daemon's flag is on: the command key is registered with it and
+/// let go with it. The key opens the typed-entry field, the field's text goes to the driver, and the pill's view reads
+/// `content` from here.
+@MainActor
+public final class CommandModeController: ObservableObject {
+    /// Registers the command key and returns what keeps it registered (nil when refused); the handler is the press.
+    public typealias KeyRegistrar = (@escaping () -> Void) -> AnyObject?
+
+    private let driver: CommandSessionDriver
+    private let text: (L10nKey) -> String
+    private var key: AnyObject?
+    private var dismissed = false
+
+    /// The typed-entry field is open.
+    public private(set) var entryOpen = false
+    /// What the pill shows now (nil: no pill). Not stored: it follows the driver's state.
+    public var content: CommandPillContent? {
+        CommandPillContent.of(state: driver.state, say: driver.say, entryOpen: entryOpen, dismissed: dismissed, text: text)
+    }
+
+    /// The pill must be put up, redrawn or taken down.
+    public var onChange: (() -> Void)?
+
+    public init(driver: CommandSessionDriver, registerKey: KeyRegistrar, text: @escaping (L10nKey) -> String = { $0.text }) {
+        self.driver = driver
+        self.text = text
+        driver.onChange = { [weak self] in self?.dismissed = false; self?.changed() }
+        key = registerKey { [weak self] in self?.keyPressed() }
+    }
+
+    /// The flag went off: the key is let go, a run that is going is stopped, the driver stops listening.
+    public func close() {
+        key = nil
+        onChange = nil
+        if driver.isRunning { driver.stop() }
+        driver.close()
+    }
+
+    /// The command key. While a question waits, its own buttons or field are the way in.
+    public func keyPressed() {
+        if case .asking = driver.state { return }
+        if case .confirming = driver.state { return }
+        guard !entryOpen else { return }
+        entryOpen = true
+        changed()
+    }
+
+    public func closeEntry() {
+        guard entryOpen else { return }
+        entryOpen = false
+        changed()
+    }
+
+    /// Enter in the field. The pill is taken down first, so the run's first look at the screen does not find it.
+    public func submit(_ typed: String) {
+        let task = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard entryOpen, !task.isEmpty else { return }
+        entryOpen = false
+        dismissed = false
+        changed()
+        driver.submit(task)
+    }
+
+    /// Yes or No on a confirm, the reply to an ask; an answer of the other kind, or an empty reply, goes nowhere.
+    public func answer(_ answer: CommandAnswer) {
+        switch (driver.state, answer) {
+        case (.confirming, .confirm):
+            driver.answer(answer)
+        case (.asking, .reply(let reply)):
+            let trimmed = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { driver.answer(.reply(trimmed)) }
+        default:
+            break
+        }
+    }
+
+    public func stop() { driver.stop() }
+
+    /// A finished run's pill has been up long enough.
+    public func dismissFinished() {
+        guard driver.state.isFinished, !dismissed else { return }
+        dismissed = true
+        changed()
+    }
+
+    private func changed() {
+        if entryOpen, driver.state.isAsking { entryOpen = false }
+        objectWillChange.send()
+        onChange?()
+    }
+}
+
+extension SessionState {
+    fileprivate var isAsking: Bool {
+        switch self {
+        case .asking, .confirming: return true
+        default: return false
+        }
+    }
+}

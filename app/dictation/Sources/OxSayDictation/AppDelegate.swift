@@ -189,11 +189,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         try await self.studioClient.liveCaptions(id: id, after: after, hintsAfter: hintsAfter)
     })
     private var cueCardKey: HotKey?
-    /// Command mode: a session and the ⌃⇧Space key while the daemon's flag is on; the pill shows the run. The session
-    /// is created in `makeCommandSession` (the one place the command session joins the app).
-    private lazy var commandMode = CommandModeController(
-        makeSession: { [unowned self] in self.makeCommandSession() },
-        registerKey: { [unowned self] press in self.registerCommandKey(press) })
+    /// Command mode, alive only while the daemon's flag is on: the controller (it registers ⌃⇧Space and lets it go with
+    /// it) and the pill panel are made when it turns on and released when it turns off.
+    private var commandMode: CommandModeController?
     private var commandPill: CommandPillPresenter?
     /// The status menu's «Шпаргалка» row: shows and hides the card.
     private let cueCardItem = NSMenuItem(title: L10nKey.menuCueCard.text,
@@ -393,7 +391,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         registerShortcut(shortcutPlan())
         registerSpeakShortcut(speakShortcutPlan())
         registerCueCardKey()
-        if CommandSettings.enabledCopy(.standard) { applyCommandMode(true) }
+        // The app's copy of the flag brings the key up at once; the daemon's answer (one read, only when the copy is on) wins.
+        if CommandSettings.enabledCopy(.standard) {
+            applyCommandMode(true)
+            Task { @MainActor in
+                if let flag = try? await studioClient.meetingDaemonSettings().commandModeEnabled, !flag { applyCommandMode(false) }
+            }
+        }
         show(.idle)
         refreshServiceStatus()
         // A wake is the other moment the app and the daemon can split, e.g.
@@ -525,16 +529,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return key
     }
 
-    /// The command session joins the app here. nil until the session lands (feat/command-session): command mode then
-    /// has nothing to drive, so its key stays unregistered.
-    private func makeCommandSession() -> CommandSessionDriving? { nil }
+    /// The command session joins the app here. nil until the executor's concrete pieces (accessibility actions, key
+    /// poster, app launcher, event monitor) are wired to a `CommandSession` (T5a): command mode then has nothing to
+    /// drive, so its key stays unregistered.
+    private func makeCommandBackend() -> CommandSessionBackend? { nil }
 
     /// The daemon's command-mode flag, as read or saved: the session, its key and the pill follow it, and the app keeps
     /// a copy so the key works at the next launch before the daemon answers.
     private func applyCommandMode(_ on: Bool) {
         CommandSettings.setEnabledCopy(on, .standard)
-        if commandPill == nil { commandPill = CommandPillPresenter(controller: commandMode) }
-        commandMode.setEnabled(on)
+        if on, commandMode == nil {
+            guard let backend = makeCommandBackend() else { return }
+            let controller = CommandModeController(driver: CommandSessionDriver(backend: backend),
+                                                   registerKey: { [unowned self] press in self.registerCommandKey(press) })
+            commandPill = CommandPillPresenter(controller: controller)
+            commandMode = controller
+        } else if !on, let controller = commandMode {
+            controller.close()
+            commandPill?.close()
+            commandPill = nil
+            commandMode = nil
+        }
     }
 
     private func applySpeakShortcutItems(_ rows: [ShortcutMenu.Item]) {
@@ -691,7 +706,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         studio.statusChanged(status)
         meetings?.daemonStatusChanged()
         runVersionHandshake()
-        if status != nil, let flag = try? await studioClient.meetingDaemonSettings().commandModeEnabled { applyCommandMode(flag) }
     }
 
     /// The installed bundle's version (~/Applications, else the running copy),
