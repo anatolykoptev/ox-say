@@ -82,6 +82,8 @@ public struct CommandObservation<Element: Equatable> {
     public let seenCount: Int
     /// Set when a limit stopped the walk; the tree is then partial.
     public let cut: CommandObservationCut?
+    /// Agent chats and editor tabs seen by the same walk (no second traversal).
+    public let agent: AgentChatScan<Element>
     private let elements: [Element]
     private let byLabel: [String: [Element]]
 
@@ -133,6 +135,7 @@ public struct CommandObservation<Element: Equatable> {
         var parent: Int?
         var inFocus: Bool
         var isRoot: Bool
+        var agent: AgentChatContext<Element>
     }
 
     /// Reads the walked window (the focused one, else the first) and builds the text.
@@ -152,11 +155,12 @@ public struct CommandObservation<Element: Equatable> {
         var seen = 0
         var cut: CommandObservationCut?
         var candidates: [Candidate] = []
+        var collector = AgentChatCollector<Element>(focusedElement: focusedElement)
         var windowFrame: CGRect?
         let started = now()
         var stack: [Pending] = []
         if let root = focusedWindow ?? windows.first {
-            stack.append(Pending(element: root, parent: nil, inFocus: false, isRoot: true))
+            stack.append(Pending(element: root, parent: nil, inFocus: false, isRoot: true, agent: .init()))
         }
         while let item = stack.popLast() {
             if seen >= limits.nodes { cut = .nodeLimit; break }
@@ -164,6 +168,7 @@ public struct CommandObservation<Element: Equatable> {
             seen += 1
             guard let node = source.read(item.element) else { continue }
             let inFocus = item.inFocus || item.element == focusedElement
+            let agent = collector.visit(element: item.element, node: node, inherited: item.agent, isRoot: item.isRoot)
             var parent = item.parent
             if item.isRoot {
                 windowFrame = node.frame
@@ -173,7 +178,7 @@ public struct CommandObservation<Element: Equatable> {
                 parent = candidates.count - 1
             }
             for child in node.children.reversed() {
-                stack.append(Pending(element: child, parent: parent, inFocus: inFocus, isRoot: false))
+                stack.append(Pending(element: child, parent: parent, inFocus: inFocus, isRoot: false, agent: agent))
             }
         }
         let kept = select(candidates)
@@ -203,7 +208,11 @@ public struct CommandObservation<Element: Equatable> {
             "tree:",
         ]
         return CommandObservation(text: (header + lines).joined(separator: "\n"), keptCount: lines.count,
-                                  seenCount: seen, cut: cut, elements: elements, byLabel: byLabel)
+                                  seenCount: seen, cut: cut,
+                                  agent: collector.finish(idOf: { e in
+                                      elements.firstIndex(of: e).map { "e\($0 + 1)" }
+                                  }),
+                                  elements: elements, byLabel: byLabel)
     }
 
     private static func labelOf(_ node: AXNodeRead<Element>) -> String {

@@ -35,9 +35,28 @@ final class AgentChatTests: XCTestCase {
         }
     }
 
-    private func locate(_ t: FakeTree, root: Int, focused: Int? = nil) -> [AgentChat<Int>] {
+    private func scan(_ t: FakeTree, root: Int, focused: Int? = nil) -> AgentChatScan<Int> {
         AgentChatLocator.locate(source: t, root: root, focusedElement: focused,
                                 idOf: { "e\($0)" }, now: { 0 })
+    }
+
+    private func locate(_ t: FakeTree, root: Int, focused: Int? = nil) -> [AgentChat<Int>] {
+        scan(t, root: root, focused: focused).chats
+    }
+
+    /// The live VS Code shape: an AXGroup described with the chat title holds an AXWebArea
+    /// with no label of its own, which holds the picker and the input.
+    private func liveChat(_ t: FakeTree, _ title: String, visible: Bool = true) -> (group: Int, input: Int) {
+        let frame = visible ? CGRect(x: 10, y: 10, width: 50, height: 20) : CGRect(x: 5000, y: 5000, width: 50, height: 20)
+        let field = t.add("AXTextArea", description: "Message input", frame: frame)
+        let picker = t.add("AXComboBox", description: "Switch model or effort", frame: frame)
+        let web = t.add("AXWebArea", frame: frame, children: [picker, field])
+        return (t.add("AXGroup", description: title, frame: frame, children: [web]), field)
+    }
+
+    private func tab(_ t: FakeTree, _ description: String, visible: Bool = true) -> Int {
+        t.add("AXRadioButton", description: description,
+              frame: visible ? CGRect(x: 20, y: 0, width: 60, height: 10) : CGRect(x: 5000, y: 0, width: 60, height: 10))
     }
 
     /// 4 chats in 3 tabs: two chats share the tab "alpha-svc"; one more is hidden.
@@ -75,7 +94,7 @@ final class AgentChatTests: XCTestCase {
         XCTAssertTrue(locate(t, root: root).isEmpty)
         let table = AgentChatPattern.standard + [AgentChatPattern(role: "AXTextField", label: "Ask the agent", kind: .generic)]
         let chats = AgentChatLocator.locate(source: t, root: root, focusedElement: nil, patterns: table,
-                                            idOf: { "e\($0)" }, now: { 0 })
+                                            idOf: { "e\($0)" }, now: { 0 }).chats
         XCTAssertEqual(chats.map(\.kind), [.generic])
         XCTAssertEqual(chats.map(\.title), ["helper"])
     }
@@ -193,5 +212,144 @@ final class AgentChatTests: XCTestCase {
     func testEmptyTaskHasNoPlan() {
         let (t, root, _) = fourChats()
         XCTAssertNil(AgentChatLocator.handoffPlan(chat: locate(t, root: root)[0], task: " \n "))
+    }
+
+    // MARK: escaping, live shape, matching rules
+
+    func testConfirmQuestionNeutralisesQuoteAndTrailingBackslash() {
+        let t = FakeTree()
+        let c = t.chat("say \"hi\"\\")
+        let root = t.window(children: [c.panel])
+        let plan = AgentChatLocator.handoffPlan(chat: locate(t, root: root)[0], task: "go")
+        XCTAssertEqual(plan?[2], "confirm \"Отправить задачу агенту «say 'hi'/»?\" ; key enter")
+    }
+
+    func testLiveShapeTitleComesFromTheGroupDescription() {
+        let t = FakeTree()
+        let a = liveChat(t, "ox-say")
+        let b = liveChat(t, "alpha-svc")
+        let root = t.window(children: [a.group, b.group])
+        let chats = locate(t, root: root)
+        XCTAssertEqual(chats.map(\.title), ["ox-say", "alpha-svc"])
+        XCTAssertEqual(chats.map(\.element), [a.input, b.input])
+    }
+
+    func testNameThatFoldsToNothingIsMissing() {
+        let (t, root, _) = fourChats()
+        for spoken in ["", "  ", " - _ "] {
+            XCTAssertEqual(AgentChatLocator.match(name: spoken, in: locate(t, root: root)), .missing, spoken)
+        }
+    }
+
+    func testVisibleChatWinsOverHiddenOneWithTheSameTitle() {
+        let t = FakeTree()
+        let shown = liveChat(t, "ox-say")
+        let hidden = liveChat(t, "ox-say", visible: false)
+        let root = t.window(children: [hidden.group, shown.group])
+        guard case .found(let chat) = AgentChatLocator.match(name: "ox say", in: locate(t, root: root)) else {
+            return XCTFail("visible one should win")
+        }
+        XCTAssertEqual(chat.element, shown.input)
+    }
+
+    func testTwoHiddenChatsWithTheSameTitleStayAmbiguous() {
+        let t = FakeTree()
+        let a = liveChat(t, "ox-say", visible: false)
+        let b = liveChat(t, "ox-say", visible: false)
+        let root = t.window(children: [a.group, b.group])
+        XCTAssertEqual(AgentChatLocator.match(name: "ox-say", in: locate(t, root: root)),
+                       .ambiguous(["ox-say", "ox-say"]))
+    }
+
+    // MARK: bringing a background chat to front
+
+    func testHiddenChatIsRevealedThroughItsEditorTab() {
+        let t = FakeTree()
+        let shown = liveChat(t, "alpha-svc")
+        let hidden = liveChat(t, "ox-say", visible: false)
+        let otherTab = tab(t, "ox-say-api, Editor Group 1")
+        let wanted = tab(t, "ox-say, Editor Group 2")
+        let root = t.window(children: [otherTab, wanted, shown.group, hidden.group])
+        let s = scan(t, root: root)
+        let chat = s.chats[1]
+        XCTAssertFalse(chat.isVisible)
+        XCTAssertEqual(AgentChatLocator.handoff(chat: chat, task: "go", tabs: s.tabs),
+                       .reveal(press: "press e\(wanted)", settle: AgentChatLocator.settleSeconds))
+    }
+
+    func testRevealNeedsAMatchingVisibleTab() {
+        let t = FakeTree()
+        let hidden = liveChat(t, "ox-say", visible: false)
+        let lookalike = tab(t, "ox-say-api, Editor Group 1")
+        let offscreen = tab(t, "ox-say, Editor Group 1", visible: false)
+        let root = t.window(children: [lookalike, offscreen, hidden.group])
+        let s = scan(t, root: root)
+        XCTAssertEqual(AgentChatLocator.handoff(chat: s.chats[0], task: "go", tabs: s.tabs), .unreachable)
+        XCTAssertEqual(AgentChatLocator.handoff(chat: s.chats[0], task: "go", tabs: []), .unreachable)
+    }
+
+    func testVisibleChatIsSentDirectlyAndEmptyTaskIsUnreachable() {
+        let t = FakeTree()
+        let c = liveChat(t, "ox-say")
+        let root = t.window(children: [c.group])
+        let s = scan(t, root: root)
+        XCTAssertEqual(AgentChatLocator.handoff(chat: s.chats[0], task: "go", tabs: s.tabs),
+                       .send(AgentChatLocator.handoffPlan(chat: s.chats[0], task: "go") ?? []))
+        XCTAssertEqual(AgentChatLocator.handoff(chat: s.chats[0], task: " ", tabs: s.tabs), .unreachable)
+    }
+
+    // MARK: one walk
+
+    func testObservationWalkAlreadyCarriesTheChats() {
+        let t = FakeTree()
+        let a = liveChat(t, "ox-say")
+        let b = liveChat(t, "alpha-svc", visible: false)
+        let wanted = tab(t, "alpha-svc, Editor Group 1")
+        let root = t.window(children: [wanted, a.group, b.group])
+        let o = CommandObservation.build(source: t, appName: "Editor", windows: [root], focusedWindow: root,
+                                         focusedElement: a.input, selectedText: nil, now: { 0 })
+        XCTAssertEqual(o.agent.chats.map(\.title), ["ox-say", "alpha-svc"])
+        XCTAssertEqual(o.agent.chats.map(\.isFocused), [true, false])
+        XCTAssertEqual(o.agent.chats[0].inputID.flatMap { o.element(forID: $0) }, a.input)
+        XCTAssertNil(o.agent.chats[1].inputID)
+        XCTAssertEqual(o.agent.tabs.first?.inputID.flatMap { o.element(forID: $0) }, wanted)
+    }
+
+    // MARK: reading the reply back
+
+    /// A chat whose panel holds two message blocks and the input.
+    private func replyChat(_ t: FakeTree, last: [String], typed: String = "draft") -> (root: Int, chat: AgentChat<Int>) {
+        func block(_ texts: [String]) -> Int {
+            t.add("AXGroup", children: texts.map { t.add("AXStaticText", value: $0) })
+        }
+        let input = t.add("AXTextArea", description: "Message input", value: typed)
+        let panel = t.add("AXGroup", description: "ox-say", children: [block(["old reply"]), block(last), input])
+        let root = t.window(children: [panel])
+        return (root, locate(t, root: root)[0])
+    }
+
+    func testReadReplyReturnsTheLastBlockWithoutTheInput() {
+        let t = FakeTree()
+        let (_, chat) = replyChat(t, last: ["line one", "line  two"])
+        let reply = AgentChatLocator.readReply(source: t, chat: chat, now: { 0 })
+        XCTAssertEqual(reply, AgentReply(text: "line one\nline two", truncated: false))
+    }
+
+    func testReadReplyIsCapped() {
+        let t = FakeTree()
+        let (_, chat) = replyChat(t, last: [String(repeating: "x", count: 50)])
+        let reply = AgentChatLocator.readReply(source: t, chat: chat, maxCharacters: 10, now: { 0 })
+        XCTAssertEqual(reply, AgentReply(text: String(repeating: "x", count: 10), truncated: true))
+    }
+
+    func testReadReplyIsNilWithoutTextOrPanel() {
+        let t = FakeTree()
+        let c = t.chat("ox-say")
+        let root = t.window(children: [c.panel])
+        let chat = locate(t, root: root)[0]
+        XCTAssertNil(AgentChatLocator.readReply(source: t, chat: chat, now: { 0 }))
+        var detached = chat
+        detached.panel = nil
+        XCTAssertNil(AgentChatLocator.readReply(source: t, chat: detached, now: { 0 }))
     }
 }

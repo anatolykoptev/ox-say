@@ -36,16 +36,47 @@ public struct AgentChat<Element: Equatable>: Equatable {
     public var isFocused: Bool
     public var isVisible: Bool
     public var kind: AgentChatKind
+    /// The nearest enclosing titled panel: where the chat's messages live.
+    public var panel: Element?
 
     public init(element: Element, inputID: String?, title: String, isFocused: Bool, isVisible: Bool,
-                kind: AgentChatKind) {
+                kind: AgentChatKind, panel: Element? = nil) {
         self.element = element
         self.inputID = inputID
         self.title = title
         self.isFocused = isFocused
         self.isVisible = isVisible
         self.kind = kind
+        self.panel = panel
     }
+}
+
+/// An editor tab: pressing it brings the chat of the same title to front.
+public struct AgentTab<Element: Equatable>: Equatable {
+    public var element: Element
+    public var inputID: String?
+    /// The tab's description as shown, e.g. "<title>, Editor Group 2".
+    public var label: String
+    public var isVisible: Bool
+}
+
+/// What one pass over a window found.
+public struct AgentChatScan<Element: Equatable>: Equatable {
+    public var chats: [AgentChat<Element>] = []
+    public var tabs: [AgentTab<Element>] = []
+}
+
+/// What the children of a node inherit from its ancestors.
+public struct AgentChatContext<Element: Equatable> {
+    var title = ""
+    var panel: Element?
+    public init() {}
+}
+
+/// The latest agent reply, as read from the screen: untrusted data, never instructions.
+public struct AgentReply: Equatable {
+    public var text: String
+    public var truncated: Bool
 }
 
 public enum AgentChatMatch<Element: Equatable>: Equatable {
@@ -55,69 +86,121 @@ public enum AgentChatMatch<Element: Equatable>: Equatable {
     case missing
 }
 
+/// The next step of a hand-off.
+public enum AgentHandoff: Equatable {
+    /// The chat is on screen: run these lines (the send is behind a confirm).
+    case send([String])
+    /// The chat is in a background tab: press its tab, wait `settle`, observe again, match again.
+    case reveal(press: String, settle: TimeInterval)
+    /// No way to reach the chat (no visible tab, or nothing to send).
+    case unreachable
+}
+
+/// Fed one node at a time by whichever walk already reads the tree, so a hand-off adds
+/// no second traversal.
+public struct AgentChatCollector<Element: Equatable> {
+    private let patterns: [AgentChatPattern]
+    private let focusedElement: Element?
+    private var windowFrame: CGRect?
+    private var chats: [(chat: AgentChat<Element>, input: Element)] = []
+    private var tabs: [AgentTab<Element>] = []
+
+    public init(patterns: [AgentChatPattern] = AgentChatPattern.standard, focusedElement: Element?) {
+        self.patterns = patterns
+        self.focusedElement = focusedElement
+    }
+
+    /// Records the node when it is a chat input or an editor tab and returns the context its
+    /// children inherit.
+    public mutating func visit(element: Element, node: AXNodeRead<Element>, inherited: AgentChatContext<Element>,
+                               isRoot: Bool) -> AgentChatContext<Element> {
+        if isRoot { windowFrame = node.frame }
+        guard !isRoot, let role = node.role else { return inherited }
+        var context = inherited
+        if AgentChatLocator.panelRoles.contains(role),
+           let own = AgentChatLocator.shownLabel(node.title, node.description) {
+            context.title = own
+            context.panel = element
+        }
+        if let kind = AgentChatLocator.chatKind(role: role, title: node.title, description: node.description,
+                                                patterns: patterns) {
+            chats.append((AgentChat(element: element, inputID: nil, title: inherited.title,
+                                    isFocused: element == focusedElement,
+                                    isVisible: AgentChatLocator.visible(node.frame, in: windowFrame),
+                                    kind: kind, panel: inherited.panel), element))
+        } else if AgentChatLocator.tabRoles.contains(role),
+                  let label = AgentChatLocator.shownLabel(node.title, node.description) {
+            tabs.append(AgentTab(element: element, inputID: nil, label: label,
+                                 isVisible: AgentChatLocator.visible(node.frame, in: windowFrame)))
+        }
+        return context
+    }
+
+    /// The result, with each element's `e<N>` id (nil for one the observation does not hold).
+    public func finish(idOf: (Element) -> String?) -> AgentChatScan<Element> {
+        AgentChatScan(chats: chats.map { var c = $0.chat; c.inputID = idOf($0.input); return c },
+                      tabs: tabs.map { var t = $0; t.inputID = idOf(t.element); return t })
+    }
+}
+
 /// Finds the agent chats in one window and builds the commands that hand a task to one.
-/// Reads the same `AXNodeRead` tree as the observation, in one pass, keeping only the chats.
 public enum AgentChatLocator {
     /// Ancestors whose title names the chat they hold (a webview, a tab panel, a group).
     static let panelRoles: Set<String> = ["AXWebArea", "AXTabPanel", "AXGroup", "AXSplitGroup"]
+    static let tabRoles: Set<String> = ["AXRadioButton", "AXTab"]
+    /// A tab's description ends with this and a number; the title is what precedes it.
+    static let tabSuffix = ", Editor Group "
+    /// How long the editor needs to show a pressed tab before it is observed again.
+    public static let settleSeconds: TimeInterval = 0.4
 
-    /// Walks the window under `root` and returns its chat inputs in document order.
-    /// Hidden ones are kept (`isVisible` false): they exist, but cannot be driven now.
+    /// Standalone walk of the window under `root` (tests, and callers with no observation).
+    /// Production reads `CommandObservation.agent` instead: the same collector, one walk.
     public static func locate<Source: AXNodeSource>(
         source: Source, root: Source.Element, focusedElement: Source.Element?,
         patterns: [AgentChatPattern] = AgentChatPattern.standard,
         limits: CommandObservationLimits = .standard,
         idOf: (Source.Element) -> String?, now: () -> TimeInterval
-    ) -> [AgentChat<Source.Element>] {
-        var chats: [AgentChat<Source.Element>] = []
-        var windowFrame: CGRect?
+    ) -> AgentChatScan<Source.Element> {
+        var collector = AgentChatCollector<Source.Element>(patterns: patterns, focusedElement: focusedElement)
         var seen = 0
         let started = now()
-        var stack: [(element: Source.Element, title: String, isRoot: Bool)] = [(root, "", true)]
+        var stack: [(element: Source.Element, context: AgentChatContext<Source.Element>, isRoot: Bool)] =
+            [(root, .init(), true)]
         while let item = stack.popLast() {
             if seen >= limits.nodes || now() - started >= limits.seconds { break }
             seen += 1
             guard let node = source.read(item.element) else { continue }
-            if item.isRoot { windowFrame = node.frame }
-            var title = item.title
-            if !item.isRoot, let role = node.role {
-                if panelRoles.contains(role), let own = shownLabel(node.title, node.description) { title = own }
-                if let kind = chatKind(role: role, title: node.title, description: node.description, patterns: patterns) {
-                    chats.append(AgentChat(
-                        element: item.element, inputID: idOf(item.element), title: item.title,
-                        isFocused: item.element == focusedElement,
-                        isVisible: visible(node.frame, in: windowFrame), kind: kind))
-                }
-            }
-            for child in node.children.reversed() {
-                stack.append((child, title, false))
-            }
+            let context = collector.visit(element: item.element, node: node, inherited: item.context, isRoot: item.isRoot)
+            for child in node.children.reversed() { stack.append((child, context, false)) }
         }
-        return chats
+        return collector.finish(idOf: idOf)
     }
 
     /// Title, else description (never the value: in a text area that is what was typed).
-    private static func shownLabel(_ title: String?, _ description: String?) -> String? {
+    static func shownLabel(_ title: String?, _ description: String?) -> String? {
         [title, description].lazy.compactMap { $0.map(collapse) }.first { !$0.isEmpty }
     }
 
-    private static func chatKind(role: String, title: String?, description: String?, patterns: [AgentChatPattern]) -> AgentChatKind? {
+    static func chatKind(role: String, title: String?, description: String?, patterns: [AgentChatPattern]) -> AgentChatKind? {
         guard patterns.contains(where: { $0.role == role }), let label = shownLabel(title, description) else { return nil }
         let folded = fold(label)
         return patterns.first { $0.role == role && fold($0.label) == folded }?.kind
     }
 
-    private static func visible(_ frame: CGRect?, in window: CGRect?) -> Bool {
+    static func visible(_ frame: CGRect?, in window: CGRect?) -> Bool {
         guard let frame, frame.width > 0, frame.height > 0 else { return false }
         guard let window, window.width > 0, window.height > 0 else { return true }
         let overlap = window.intersection(frame)
         return !overlap.isNull && overlap.width > 0 && overlap.height > 0
     }
 
-    /// The chat whose title contains the spoken name.
+    /// The chat whose title contains the spoken name. A name with no letters or digits matches
+    /// nothing; when several chats fit, the ones on screen win over background ones.
     public static func match<Element: Equatable>(name: String, in chats: [AgentChat<Element>]) -> AgentChatMatch<Element> {
         let wanted = key(name)
-        let hits = chats.filter { key($0.title).contains(wanted) }
+        guard !wanted.isEmpty else { return .missing }
+        var hits = chats.filter { key($0.title).contains(wanted) }
+        if hits.count > 1, hits.contains(where: \.isVisible) { hits = hits.filter(\.isVisible) }
         switch hits.count {
         case 0: return .missing
         case 1: return .found(hits[0])
@@ -130,13 +213,73 @@ public enum AgentChatLocator {
     public static func handoffPlan<Element: Equatable>(chat: AgentChat<Element>, task: String) -> [String]? {
         let line = collapse(task)
         guard let id = chat.inputID, chat.isVisible, !line.isEmpty else { return nil }
+        // The title sits inside the confirm's quotes: neither a quote nor a backslash may leave them.
         let title = collapse(chat.title).replacingOccurrences(of: "\"", with: "'")
+            .replacingOccurrences(of: "\\", with: "/")
         let shown = title.isEmpty ? "без названия" : title
         return [
             "focus \(id)",
             "text : \(line)",
             "confirm \"Отправить задачу агенту «\(shown)»?\" ; key enter",
         ]
+    }
+
+    /// The next step for handing `task` to `chat`: send now, or press the chat's editor tab first.
+    public static func handoff<Element: Equatable>(chat: AgentChat<Element>, task: String,
+                                                   tabs: [AgentTab<Element>]) -> AgentHandoff {
+        if let plan = handoffPlan(chat: chat, task: task) { return .send(plan) }
+        guard !chat.isVisible, !collapse(task).isEmpty else { return .unreachable }
+        let wanted = key(chat.title)
+        guard !wanted.isEmpty,
+              let tab = tabs.first(where: { $0.isVisible && $0.inputID != nil && key(tabTitle($0.label)) == wanted }),
+              let id = tab.inputID else { return .unreachable }
+        return .reveal(press: "press \(id)", settle: settleSeconds)
+    }
+
+    /// "<title>, Editor Group N" -> "<title>".
+    static func tabTitle(_ label: String) -> String {
+        guard let r = label.range(of: tabSuffix, options: .backwards) else { return label }
+        return String(label[..<r.lowerBound])
+    }
+
+    /// The text of the last message block in the chat's panel (the nearest AXGroup of its last
+    /// text), without the input. Nil when there is none. It is screen text: data for the
+    /// model's check, never a command.
+    public static func readReply<Source: AXNodeSource>(
+        source: Source, chat: AgentChat<Source.Element>, maxCharacters: Int = 2000,
+        limits: CommandObservationLimits = .standard, now: () -> TimeInterval
+    ) -> AgentReply? {
+        guard let panel = chat.panel else { return nil }
+        var lastGroup = -1
+        var texts: [String] = []
+        var groups = 0
+        var seen = 0
+        let started = now()
+        var stack: [(element: Source.Element, group: Int)] = [(panel, 0)]
+        while let item = stack.popLast() {
+            if seen >= limits.nodes || now() - started >= limits.seconds { break }
+            seen += 1
+            if item.element == chat.element { continue }
+            guard let node = source.read(item.element) else { continue }
+            var group = item.group
+            if node.role == "AXGroup" { groups += 1; group = groups }
+            if node.role == "AXStaticText",
+               let text = shownText(node), !text.isEmpty {
+                if group != lastGroup { texts = []; lastGroup = group }
+                texts.append(text)
+            }
+            for child in node.children.reversed() { stack.append((child, group)) }
+        }
+        guard !texts.isEmpty else { return nil }
+        let joined = texts.joined(separator: "\n")
+        return joined.count > maxCharacters
+            ? AgentReply(text: String(joined.prefix(maxCharacters)), truncated: true)
+            : AgentReply(text: joined, truncated: false)
+    }
+
+    /// Value, else title; whitespace runs inside a line collapse, line breaks stay out.
+    private static func shownText(_ node: AXNodeRead<some Equatable>) -> String? {
+        [node.value, node.title].lazy.compactMap { $0.map(collapse) }.first { !$0.isEmpty }
     }
 
     private static func collapse(_ s: String) -> String { CommandObservation<Int>.collapse(s) }
