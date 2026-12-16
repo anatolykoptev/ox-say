@@ -412,6 +412,40 @@ final class CommandSessionTests: XCTestCase {
         _ = await run.value
     }
 
+    // MARK: correction
+
+    /// A correction mid-run drops what was queued, keeps what ran, and reaches the model in the next turn without a
+    /// restart. Mutation: not cancelling the runner (lines keep running) or not adding the text to the request -> RED.
+    func testACorrectionMidRunReachesTheNextTurnAndKeepsTheHistory() async {
+        let r = rig([.hang(["press e1"]), lines("done")], [.finished([.done(nil)])], hang: true)
+        let session = r.session
+        let run = Task { await session.run(request: "write a mail") }
+        await r.states.until { $0.contains(.running(0)) }
+        let taken = await session.correct("to Anna, not Bob")
+        XCTAssertTrue(taken)
+        let final = await run.value
+        XCTAssertEqual(final, .done(nil))
+        XCTAssertEqual(r.client.all.count, 2)
+        XCTAssertEqual(r.client.all[1].request, "write a mail\ncorrection: to Anna, not Bob")
+        XCTAssertEqual(r.client.all[1].history, [user("write a mail"), assistant("press e1")])
+        XCTAssertEqual(r.client.all[1].state, ["corrected: lines still queued were dropped"])
+        XCTAssertEqual(r.observer.count, 2, "one observation per turn, none extra for the correction")
+        XCTAssertEqual(r.stop.counts.with { $0.start }, 1, "no restart")
+    }
+
+    func testACorrectionWhileAskingIsTheAnswerAndOutsideARunItIsRefused() async {
+        let r = rig([lines("ask : q"), lines("done")], [.finished([.ask("q")]), .finished([.done(nil)])])
+        let none = await r.session.correct("x")
+        XCTAssertFalse(none)
+        let session = r.session
+        let run = Task { await session.run(request: "go") }
+        await r.states.until { $0.contains(.asking("q")) }
+        let taken = await session.correct("the first")
+        XCTAssertTrue(taken)
+        _ = await run.value
+        XCTAssertEqual(r.client.all[1].request, "the first")
+    }
+
     // MARK: the exclusive window
 
     private final class HookLog: HookRunner, @unchecked Sendable {

@@ -69,6 +69,7 @@ public actor CommandSession {
     private var running = false
     private var stopReason: StopReason?
     private var carriedState: [String] = []
+    private var correction: String?
     private var turnTask: Task<Attempt, Never>?
     private var runnerTask: Task<RunOutcome, Never>?
     private var answerWaiter: CheckedContinuation<String?, Never>?
@@ -122,6 +123,21 @@ public actor CommandSession {
         guard let waiter = confirmWaiter else { return }
         confirmWaiter = nil
         waiter.resume(returning: yes)
+    }
+
+    /// The person types or says something while the run goes: lines not yet run are dropped (lines already run stay
+    /// run), and the text reaches the model in the NEXT turn as a correction of the task. No restart, and no
+    /// observation beyond that turn's own. While a question is open it is simply the answer. False when nothing runs.
+    @discardableResult
+    public func correct(_ text: String) -> Bool {
+        guard running, stopReason == nil else { return false }
+        if answer(text) { return true }
+        correction = (correction.map { $0 + "\n" } ?? "") + text
+        turnTask?.cancel()
+        runnerTask?.cancel()
+        confirmWaiter?.resume(returning: false)
+        confirmWaiter = nil
+        return true
     }
 
     /// Ends the run with `reason` (wire it to the stop layer's `onStop`). Ignored when nothing runs.
@@ -202,6 +218,8 @@ public actor CommandSession {
             pending = nil
             if let reason = stopReason { final = .stopped(reason); break }
 
+            // A correction that came between turns (during the settle) joins this turn's request.
+            if let text = correction { correction = nil; requestText += "\ncorrection: " + text }
             let body = CommandTurnRequest(request: requestText, observation: before.text, history: history, state: stateLines)
             let end = await turn(body)
             let lines: [String], outcome: RunOutcome
@@ -210,6 +228,18 @@ public actor CommandSession {
             case .ran(let l, let o): (lines, outcome) = (l, o)
             }
             if let reason = stopReason { final = .stopped(reason); break }
+
+            if let text = correction {
+                // The unrun lines are gone; the model hears the person next turn, with what already ran in its history.
+                correction = nil
+                history.append(CommandMessage(role: "user", content: (stateLines + [requestText]).joined(separator: "\n")))
+                history.append(CommandMessage(role: "assistant", content: lines.joined(separator: "\n")))
+                requestText += "\ncorrection: " + text
+                stateLines = ["corrected: lines still queued were dropped"]
+                pending = nil
+                unchanged = 0
+                continue turns
+            }
 
             history.append(CommandMessage(role: "user", content: (stateLines + [requestText]).joined(separator: "\n")))
             history.append(CommandMessage(role: "assistant", content: lines.joined(separator: "\n")))
@@ -342,11 +372,13 @@ public actor CommandSession {
         } catch {
             lineSink.finish()
             _ = await runnerTask?.value
-            return Task.isCancelled ? .cancelled : .unreachable
+            return (stopReason != nil || (Task.isCancelled && correction == nil)) ? .cancelled : .unreachable
         }
         lineSink.finish()
         let outcome = await runnerTask?.value
-        if Task.isCancelled || stopReason != nil { return .cancelled }
+        if stopReason != nil { return .cancelled }
+        if correction != nil { return .ran(lines: sent, outcome: outcome ?? .finished([])) }
+        if Task.isCancelled { return .cancelled }
         switch closing {
         case .held(let reason) where sent.isEmpty: return .held(reason)
         case .error(let code): return .error(code)
