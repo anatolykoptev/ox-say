@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -50,6 +52,8 @@ var ErrUnenforcedSchema = errors.New("meeting: the notes model did not enforce t
 type StatusError struct {
 	Code   int
 	Detail string
+	// RetryAfter is the server's Retry-After header in whole seconds; 0 when absent or not a number of seconds.
+	RetryAfter time.Duration
 }
 
 func (e *StatusError) Error() string {
@@ -97,7 +101,7 @@ const jsonSchemaFormat = "json_schema"
 // newChatBody is the wire body of one completion request.
 func newChatBody(r Request, model string) chatBody {
 	body := chatBody{
-		Messages:     []chatMessage{{"system", r.System}, {"user", r.User}},
+		Messages:     []chatMessage{{"system", r.System}},
 		Model:        model,
 		Temperature:  0.3,
 		TopP:         0.9,
@@ -105,6 +109,10 @@ func newChatBody(r Request, model string) chatBody {
 		MaxTokens:    r.MaxTokens,
 		TemplateArgs: ThinkingOffTemplateArgs(),
 	}
+	for _, m := range r.History {
+		body.Messages = append(body.Messages, chatMessage(m))
+	}
+	body.Messages = append(body.Messages, chatMessage{"user", r.User})
 	if r.Then != "" { // a continued exchange: the earlier messages stay byte-identical, so the prefix cache hits
 		body.Messages = append(body.Messages, chatMessage{"assistant", r.Assistant}, chatMessage{"user", r.Then})
 	}
@@ -197,7 +205,12 @@ func (h HTTPChat) send(ctx context.Context, r Request, raw []byte) (*http.Respon
 		if err != nil {
 			return nil, err
 		}
-		return nil, classifyStatus(resp.StatusCode, data)
+		err = classifyStatus(resp.StatusCode, data)
+		var se *StatusError
+		if secs, convErr := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); convErr == nil && secs > 0 && errors.As(err, &se) {
+			se.RetryAfter = time.Duration(secs) * time.Second
+		}
+		return nil, err
 	}
 	return resp, nil
 }

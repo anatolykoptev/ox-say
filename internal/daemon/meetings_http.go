@@ -420,6 +420,8 @@ type meetingSettingsAnswer struct {
 	LLMEndpointCtxEffective int    `json:"llm_endpoint_ctx_effective"`
 	LLMEndpointMaxS         int    `json:"llm_endpoint_max_s"`
 	LLMEndpointURL          string `json:"llm_endpoint_url"`
+	// CommandModeEnabled is command_mode_enabled: whether POST /v1/command/turn answers (off when never set).
+	CommandModeEnabled bool `json:"command_mode_enabled"`
 }
 
 func (d *Daemon) settingsAnswer() meetingSettingsAnswer {
@@ -443,6 +445,7 @@ func (d *Daemon) settingsAnswer() meetingSettingsAnswer {
 		LLMEndpointCtxEffective: d.notesCtxEffective(),
 		LLMEndpointMaxS:         st.LLMEndpointMaxSeconds(),
 		LLMEndpointURL:          d.llmEndpointURL(),
+		CommandModeEnabled:      st.CommandModeEnabled,
 	}
 }
 
@@ -484,6 +487,8 @@ type meetingSettingsIn struct {
 	LLMEndpoint       *string   `json:"llm_endpoint"`
 	LLMEndpointCtx    *int      `json:"llm_endpoint_ctx"`
 	LLMEndpointMaxS   *int      `json:"llm_endpoint_max_s"`
+	// CommandModeEnabled lets the app drive the Mac from a spoken request; turning it on is owner-only.
+	CommandModeEnabled *bool `json:"command_mode_enabled"`
 	// What GET answers beside the settings: a client that sends the answer back is not refused as long as it
 	// changes nothing the owner guards (changesOwnerFields). Read, never stored.
 	LiveCaptionsDefault     *bool   `json:"live_captions_default"`
@@ -494,7 +499,8 @@ type meetingSettingsIn struct {
 func (in *meetingSettingsIn) empty() bool {
 	return in.RetentionDays == nil && !in.LiveCaptions.set && in.AEC == nil && in.CodeVocabulary == nil &&
 		in.NotesModelSources == nil &&
-		in.LLMEndpoint == nil && in.LLMEndpointCtx == nil && in.LLMEndpointMaxS == nil
+		in.LLMEndpoint == nil && in.LLMEndpointCtx == nil && in.LLMEndpointMaxS == nil &&
+		in.CommandModeEnabled == nil
 }
 
 // errOwnerRequired is a settings change that only the owner may make.
@@ -508,6 +514,7 @@ func (in *meetingSettingsIn) changesOwnerFields(cur meeting.Settings) bool {
 	return (in.LLMEndpoint != nil && *in.LLMEndpoint == meeting.LLMEndpointOn && !cur.LLMEndpointEnabled()) ||
 		(in.LLMEndpointCtx != nil && *in.LLMEndpointCtx != cur.LLMEndpointCtxTokens()) ||
 		(in.LLMEndpointMaxS != nil && *in.LLMEndpointMaxS != cur.LLMEndpointMaxSeconds()) ||
+		(in.CommandModeEnabled != nil && *in.CommandModeEnabled && !cur.CommandModeEnabled) ||
 		(in.NotesModelSources != nil && !slices.Equal(cleanNotesSources(*in.NotesModelSources), cur.NotesModelSources))
 }
 
@@ -598,6 +605,9 @@ func (in *meetingSettingsIn) applyTo(cur meeting.Settings) meeting.Settings {
 	if in.LLMEndpointMaxS != nil {
 		cur.LLMEndpointMaxS = *in.LLMEndpointMaxS
 	}
+	if in.CommandModeEnabled != nil {
+		cur.CommandModeEnabled = *in.CommandModeEnabled
+	}
 	return cur
 }
 
@@ -609,7 +619,7 @@ func (d *Daemon) handleMeetingSettingsSet(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if in.empty() {
-		writeErr(w, http.StatusBadRequest, "retention_days, live_captions, meeting_aec, code_vocabulary, notes_model_sources, llm_endpoint, llm_endpoint_ctx or llm_endpoint_max_s is required")
+		writeErr(w, http.StatusBadRequest, "retention_days, live_captions, meeting_aec, code_vocabulary, notes_model_sources, llm_endpoint, llm_endpoint_ctx, llm_endpoint_max_s or command_mode_enabled is required")
 		return
 	}
 	if msg := in.validate(); msg != "" {
