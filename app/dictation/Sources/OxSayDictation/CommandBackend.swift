@@ -18,6 +18,10 @@ final class CommandScreen: @unchecked Sendable {
     /// One full read of the frontmost window. Runs on the session's executor, never on the main thread.
     func observe() -> CommandObserved {
         guard let app = NSWorkspace.shared.frontmostApplication else { return CommandObserved(text: "frontmost: none", hash: 0) }
+        if ConfirmPolicy.isWithheld(bundleID: app.bundleIdentifier, windowTitle: nil) {
+            lock.lock(); current = nil; lock.unlock()
+            return CommandObserved(text: ConfirmPolicy.withheldLine, hash: 0)
+        }
         let pid = app.processIdentifier
         let root = AXUIElementCreateApplication(pid)
         let identity = AppIdentity.onDisk(bundleID: app.bundleIdentifier, contents: app.bundleURL?.appendingPathComponent("Contents"))
@@ -34,7 +38,8 @@ final class CommandScreen: @unchecked Sendable {
         let observation = CommandObservation.build(
             source: AXUIElementNodeSource(), appName: app.localizedName ?? "", windows: anchors.windows,
             focusedWindow: anchors.focusedWindow, focusedElement: anchors.focusedElement,
-            selectedText: selected as? String, menuBar: AXUIElementNodeSource.menuBar(pid: pid), now: clock)
+            selectedText: selected as? String, menuBar: AXUIElementNodeSource.menuBar(pid: pid),
+            bundleID: app.bundleIdentifier, now: clock)
         lock.lock(); current = observation; lock.unlock()
         return CommandObserved(text: observation.text, hash: observation.text.hashValue, cut: observation.cut != nil)
     }
@@ -146,6 +151,31 @@ struct CommandWorld: CommandEnvironment {
     /// Chat and mail apps are covered by the policy's own list; a composer in any other app is not detected yet.
     var focusedIsMessageComposer: Bool { false }
     var isSecureInputOn: Bool { IsSecureEventInputEnabled() }
+    var focus: FocusSnapshot {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return FocusSnapshot() }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.3)
+        func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+        }
+        func element(_ name: String) -> AXUIElement? {
+            guard let value = attribute(root, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+            return (value as! AXUIElement)
+        }
+        var snapshot = FocusSnapshot()
+        if let window = element(kAXFocusedWindowAttribute) {
+            snapshot.windowTitle = attribute(window, kAXTitleAttribute) as? String
+            // Best effort: the flag is not documented and many apps do not set it.
+            snapshot.documentEdited = ["AXEdited", "AXDocumentEdited"].contains { (attribute(window, $0) as? NSNumber)?.boolValue == true }
+        }
+        if let focused = element(kAXFocusedUIElementAttribute) {
+            snapshot.elementRole = attribute(focused, kAXRoleAttribute) as? String
+            snapshot.elementDescription = (attribute(focused, kAXDescriptionAttribute) as? String)
+                ?? (attribute(focused, kAXTitleAttribute) as? String)
+        }
+        return snapshot
+    }
     var language: CommandLanguage { Locale.preferredLanguages.first?.lowercased().hasPrefix("ru") == true ? .ru : .en }
 }
 

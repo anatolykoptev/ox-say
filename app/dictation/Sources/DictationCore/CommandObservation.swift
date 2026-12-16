@@ -110,6 +110,7 @@ public struct CommandObservation<Element: Equatable> {
     public let agent: AgentChatScan<Element>
     private let elements: [Element]
     private let labels: [String]
+    private let roles: [String]
     private let byLabel: [String: [Int]]
 
     /// `e<N>` as printed in the text; nil for an unknown id.
@@ -121,6 +122,11 @@ public struct CommandObservation<Element: Equatable> {
     /// The label printed for `e<N>` (empty when the node has none); nil for an unknown id.
     public func label(forID id: String) -> String? {
         element(forID: id).map { _ in labels[Int(id.dropFirst())! - 1] }
+    }
+
+    /// The AX role printed for `e<N>`; nil for an unknown id.
+    public func role(forID id: String) -> String? {
+        element(forID: id).map { _ in roles[Int(id.dropFirst())! - 1] }
     }
 
     /// The `e<N>` of the one kept node whose label is exactly `label`; a clash or a miss is a result the executor reports.
@@ -190,14 +196,18 @@ public struct CommandObservation<Element: Equatable> {
     ///   - now: a monotonic clock in seconds; the time limit is measured on it.
     public static func build<Source: AXNodeSource>(
         source: Source, appName: String, windows: [Element], focusedWindow: Element?,
-        focusedElement: Element?, selectedText: String?, menuBar: Element? = nil,
+        focusedElement: Element?, selectedText: String?, menuBar: Element? = nil, bundleID: String? = nil,
         limits: CommandObservationLimits = .standard, now: () -> TimeInterval
     ) -> CommandObservation where Source.Element == Element {
+        // A secrets app is not read at all; a private window is read only for its title.
+        if ConfirmPolicy.isWithheld(bundleID: bundleID, windowTitle: nil) { return withheld() }
         let rootElement = focusedWindow ?? windows.first
         // The walked window is read once: the header and the walk share it.
         let rootRead = rootElement.flatMap { source.read($0) }
+        if ConfirmPolicy.isWithheld(bundleID: bundleID, windowTitle: rootRead.map(labelOf)) { return withheld() }
         let titles = windows.prefix(maxWindows).map { w in
-            quoted(clean((w == rootElement ? rootRead : source.read(w)).map(labelOf) ?? ""))
+            let title = clean((w == rootElement ? rootRead : source.read(w)).map(labelOf) ?? "")
+            return ConfirmPolicy.isWithheld(bundleID: nil, windowTitle: title) ? "\"[private]\"" : quoted(title)
         }
         var seen = 0
         var cut: CommandObservationCut?
@@ -242,6 +252,7 @@ public struct CommandObservation<Element: Equatable> {
         var lines: [String] = []
         var elements: [Element] = []
         var labels: [String] = []
+        var roles: [String] = []
         var byLabel: [String: [Int]] = [:]
         var focusedID = "none"
         var idBySequence: [Int: String] = [:]
@@ -253,6 +264,7 @@ public struct CommandObservation<Element: Equatable> {
             depth[index] = d
             elements.append(c.element)
             labels.append(c.label)
+            roles.append(c.role)
             let id = "e\(elements.count)"
             idBySequence[c.sequence] = id
             if let f = focusedElement, c.element == f { focusedID = id }
@@ -269,7 +281,7 @@ public struct CommandObservation<Element: Equatable> {
         return CommandObservation(text: (header + lines).joined(separator: "\n"), keptCount: lines.count,
                                   seenCount: seen, cut: cut,
                                   agent: collector.finish(idOf: { _, sequence in idBySequence[sequence] }),
-                                  elements: elements, labels: labels, byLabel: byLabel)
+                                  elements: elements, labels: labels, roles: roles, byLabel: byLabel)
     }
 
     /// `menus: File, Edit, ...`: the top-level menu titles only (no submenu is read), so the model knows menus
@@ -284,6 +296,12 @@ public struct CommandObservation<Element: Equatable> {
             if case let t = clean(item.title ?? item.description ?? ""), !t.isEmpty { titles.append(t) }
         }
         return titles.isEmpty ? [] : ["menus: " + titles.joined(separator: ", ")]
+    }
+
+    /// The whole observation of a window that must not be read: one line, no elements.
+    private static func withheld() -> CommandObservation {
+        CommandObservation(text: ConfirmPolicy.withheldLine, keptCount: 0, seenCount: 0, cut: nil, agent: AgentChatScan(),
+                           elements: [], labels: [], roles: [], byLabel: [:])
     }
 
     private static func isSecure(_ node: AXNodeRead<Element>) -> Bool {
