@@ -209,7 +209,7 @@ public enum ConfirmPolicy {
     /// and ctrl+o (readline accept-line).
     private static func runsLine(_ combo: KeyCombo) -> Bool {
         if combo.keyCode == 36 || combo.keyCode == 76 { return true }
-        return combo.modifiers == .control && [46, 38, 31].contains(combo.keyCode)
+        return combo.modifiers.contains(.control) && [46, 38, 31].contains(combo.keyCode)
     }
 
     private static func isSendKey(_ combo: KeyCombo) -> Bool {

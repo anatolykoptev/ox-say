@@ -200,7 +200,9 @@ final class ConfirmPolicyTests: XCTestCase {
     func testTerminalKeysThatRunALine() {
         let runs: [KeyCombo] = [KeyCombo(modifiers: .shift, keyCode: 36), KeyCombo(modifiers: .control, keyCode: 36),
                                 KeyCombo(modifiers: .option, keyCode: 76), KeyCombo(modifiers: .control, keyCode: 46),
-                                KeyCombo(modifiers: .control, keyCode: 38), KeyCombo(modifiers: .control, keyCode: 31)]
+                                KeyCombo(modifiers: .control, keyCode: 38), KeyCombo(modifiers: .control, keyCode: 31),
+                                KeyCombo(modifiers: [.control, .shift], keyCode: 46), KeyCombo(modifiers: [.control, .option], keyCode: 38),
+                                KeyCombo(modifiers: [.command, .control], keyCode: 31)]
         for combo in runs {
             XCTAssertEqual(reason(.key(combo), app: "com.googlecode.iterm2", focus: FocusSnapshot()), .terminalCommand, "\(combo)")
         }
