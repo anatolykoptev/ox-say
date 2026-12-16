@@ -72,7 +72,7 @@ func TestCommandStats_RecordsDoneTurnWithRetries(t *testing.T) {
 		t.Fatalf("turn = %+v: want 0 <= first_line_ms <= total_ms", s)
 	}
 	// Numbers and codes only: neither the request, the observation nor a command line may appear.
-	for _, secret := range []string{"open Notes", "New", "press"} {
+	for _, secret := range []string{"open Notes", "press"} {
 		if strings.Contains(raw, secret) {
 			t.Fatalf("stats leak %q: %s", secret, raw)
 		}

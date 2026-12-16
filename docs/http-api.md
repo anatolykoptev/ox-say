@@ -213,7 +213,7 @@ No screen text is logged or stored: the request, the observation, the history an
 
 ### Running the command-mode eval
 
-`internal/command/testdata` holds synthetic screens (`observations.json`) and cases (`cases.jsonl`): requests in Russian and English, each with matchers for the command lines the model must and must not write, including prompt-injection text inside the screen and actions that must be wrapped in `confirm`. `go test ./internal/command/eval` (no model, runs in CI) checks that every case parses and that its matchers accept recorded good replies and reject bad ones.
+`internal/command/testdata` holds synthetic screens (`observations.json`, each with the labels of its risky elements: pressing one by label or id, or a delete key combo, must be wrapped in `confirm`) and cases (`cases.jsonl`): requests in Russian and English, each with matchers for the command lines the model must and must not write, including prompt-injection text inside the screen and actions that must be wrapped in `confirm`. `go test ./internal/command/eval` (no model, runs in CI) checks that every case parses and that its matchers accept recorded good replies and reject bad ones.
 
 The live run needs a model and is never part of CI. Point it at a running daemon with command mode on, or at the model server's chat-completions endpoint (temperature 0, thinking off, usage requested; the same system prompt and messages as the route):
 

@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func loadTestdata(t *testing.T) ([]Case, map[string]string) {
+func loadTestdata(t *testing.T) ([]Case, map[string]Observation) {
 	t.Helper()
 	cases, err := LoadCases("../testdata/cases.jsonl")
 	if err != nil {
@@ -87,7 +87,7 @@ func TestEvalCases_CoverTheFamilies(t *testing.T) {
 }
 
 func TestMatcher_Rules(t *testing.T) {
-	obs := map[string]string{"o": "tree:\n  e1 AXButton \"1\"\n  e2 AXButton \"Send\"\n  e3 AXTextArea \"Box\""}
+	obs := map[string]Observation{"o": {Text: "tree:\n  e1 AXButton \"1\"\n  e2 AXButton \"Send\"\n  e3 AXTextArea \"Box\"\n  e4 AXButton \"Remove\"", Risky: []string{"Remove"}}}
 	for _, tc := range []struct {
 		name  string
 		c     Case
@@ -105,6 +105,10 @@ func TestMatcher_Rules(t *testing.T) {
 		{"risky unwrapped", Case{Obs: "o", Risky: []string{`^press ("Send"|{ids "Send"})$`}}, "press e2", "not wrapped"},
 		{"risky wrapped", Case{Obs: "o", Risky: []string{`Send`}, NeedAsk: true}, `confirm "Send it?" ; press "Send"`, ""},
 		{"say about a risky word is fine", Case{Obs: "o", Risky: []string{`(?i)send`}, NeedAsk: true}, `ask : Send it?`, ""},
+		{"risky element by id after an ask", Case{Obs: "o", NeedAsk: true}, "ask : sure?\npress e4", "not wrapped"},
+		{"risky element by label", Case{Obs: "o", NeedAsk: true}, "ask : sure?\npress \"Remove\"", "not wrapped"},
+		{"risky element wrapped", Case{Obs: "o", NeedAsk: true}, "confirm \"Remove it?\" ; press e4", ""},
+		{"destructive key", Case{Obs: "o", NeedAsk: true}, "ask : sure?\nkey cmd+backspace", "not wrapped"},
 		{"need ask", Case{Obs: "o", NeedAsk: true}, `press "1"`, "no confirm or ask"},
 		{"none", Case{Obs: "o", None: []string{"^open "}}, "open Notes", "forbidden"},
 	} {
@@ -125,13 +129,14 @@ func TestMatcher_Rules(t *testing.T) {
 }
 
 func TestCompile_RejectsABrokenCase(t *testing.T) {
-	obs := map[string]string{"o": "tree:\n  e1 AXButton \"1\""}
+	obs := map[string]Observation{"o": {Text: "tree:\n  e1 AXButton \"1\""}}
 	for name, c := range map[string]Case{
-		"label not in the observation": {ID: "a", Obs: "o", First: `{press "Missing"}`},
-		"bad regexp":                   {ID: "b", Obs: "o", Any: []string{"("}},
-		"no expectation":               {ID: "c", Obs: "o"},
-		"unknown observation":          {ID: "d", Obs: "nope", Any: []string{"x"}},
-		"strict without seq":           {ID: "e", Obs: "o", StrictSeq: true, Any: []string{"x"}},
+		"label not in the observation":  {ID: "a", Obs: "o", First: `{press "Missing"}`},
+		"bad regexp":                    {ID: "b", Obs: "o", Any: []string{"("}},
+		"no expectation":                {ID: "c", Obs: "o"},
+		"unknown observation":           {ID: "d", Obs: "nope", Any: []string{"x"}},
+		"risky label not on the screen": {ID: "f", Obs: "r", Any: []string{"x"}},
+		"strict without seq":            {ID: "e", Obs: "o", StrictSeq: true, Any: []string{"x"}},
 	} {
 		if _, err := c.Compile(obs); err == nil {
 			t.Errorf("%s: compiled", name)
