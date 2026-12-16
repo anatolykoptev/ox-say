@@ -317,6 +317,11 @@ final class CommandRunControl: CommandStopControl {
         monitor.stop()
         stop.finish()
     }
+
+    func resume() { stop.resume() }
+    func adoptFrontmost() { focus.remember() }
+    func waiting(_ on: Bool) { stop.waiting(on) }
+    var lastInput: TimeInterval { stop.lastInput }
 }
 
 enum CommandBackendFactory {
@@ -327,6 +332,7 @@ enum CommandBackendFactory {
         let release = ReleaseAll(poster: CommandReleasePoster(sink: sink))
         let box = SessionBox()
         let stop = StopController(takeover: TakeoverDetector(exempt: CommandShortcut.chord), release: release,
+                                  onPause: { Task { await box.session?.pause() } },
                                   onStop: { reason in Task { await box.session?.stop(reason) } })
         let hotkeys = SystemHotKeys()
         let world = CommandWorld()
@@ -334,9 +340,9 @@ enum CommandBackendFactory {
         let focus = FocusRestore(system: WorkspaceFocus())
         let executor = CommandExecutor(
             resolver: ObservationResolver(current: { screen.observation }), ax: CommandAX(screen: screen),
-            launcher: CommandLauncher(), keys: CommandInput(release: release, stopped: { stop.reason != nil }, sink: sink),
+            launcher: CommandLauncher(), keys: CommandInput(release: release, stopped: { stop.halted }, sink: sink),
             hotkeys: HotkeyTable(source: hotkeys), environment: world, settler: settlerBox, clock: SleepClock(), screen: screen,
-            stopped: { stop.reason != nil },
+            stopped: { stop.halted },
             focus: CommandFocusGate(ensure: { (try? await focus.ensureFocus()) != nil }, remember: { focus.remember() }),
             confirmGate: { question in await box.session?.confirm(question) ?? false })
         let session = CommandSession(
@@ -345,7 +351,8 @@ enum CommandBackendFactory {
             stop: CommandRunControl(stop: stop, hotkeys: hotkeys, focus: focus),
             window: CommandExclusiveWindow(hooks: {
                 (CommandModeSettings.startHook(defaults), CommandModeSettings.endHook(defaults))
-            }), events: AXScreenEvents())
+            }),
+            frontApp: { NSWorkspace.shared.frontmostApplication?.localizedName }, events: AXScreenEvents())
         box.session = session
         settlerBox.inner = session.settler
         return session

@@ -8,52 +8,38 @@ private func key(_ t: TimeInterval, code: Int64 = 0, flags: UInt64 = 0, ours: Bo
 }
 
 final class TakeoverDetectorTests: XCTestCase {
-    func testOurMarkedEventsNeverTrigger() {
-        var d = TakeoverDetector()
-        for i in 0...40 { XCTAssertFalse(d.feed(mouse(Double(i) * 0.1, ours: true))) }
-        XCTAssertFalse(d.feed(key(5, ours: true)))
+    private let escape: Int64 = 53
+
+    func testOurMarkedEventsNeverCount() {
+        let d = TakeoverDetector()
+        for i in 0...40 { XCTAssertEqual(d.feed(mouse(Double(i) * 0.1, ours: true)), .none) }
+        XCTAssertEqual(d.feed(key(5, ours: true)), .none)
+        XCTAssertEqual(d.feed(key(6, code: escape, ours: true)), .none, "our own Esc is not the person's")
     }
 
-    func testNinetyHundredthsOfMovementDoesNotStopAndOneSecondDoes() {
-        var d = TakeoverDetector()
-        for t in [0.0, 0.2, 0.4, 0.6, 0.8, 0.9] { XCTAssertFalse(d.feed(mouse(t)), "t=\(t)") }
-        XCTAssertTrue(d.feed(mouse(1.0)))
+    /// The person acts, the run waits: any key or any mouse action pauses at once, no streak to build up.
+    func testAnyUserKeyOrMouseActionPausesAtOnce() {
+        let d = TakeoverDetector()
+        XCTAssertEqual(d.feed(key(0)), .pause)
+        XCTAssertEqual(d.feed(mouse(0)), .pause)
     }
 
-    func testAGapLongerThanAQuarterSecondResetsTheStreak() {
-        var d = TakeoverDetector()
-        for t in [0.0, 0.2, 0.4, 0.6, 0.8] { XCTAssertFalse(d.feed(mouse(t))) }
-        XCTAssertFalse(d.feed(mouse(1.1)), "0.3 s gap: new streak")
-        XCTAssertFalse(d.feed(mouse(1.3)))
-        XCTAssertFalse(d.feed(mouse(2.0)), "0.7 s gap resets again")
-        XCTAssertFalse(d.feed(mouse(2.2)))
+    func testEscapeStopsForGood() {
+        let d = TakeoverDetector()
+        XCTAssertEqual(d.feed(key(0, code: escape)), .stop)
+        XCTAssertEqual(d.feed(key(0, code: escape, flags: 0x10_0000)), .stop, "with a modifier too")
+        XCTAssertEqual(d.feed(key(0, code: 36)), .pause, "Return is only a key")
     }
 
-    func testAUserKeyStopsAtOnce() {
-        var d = TakeoverDetector()
-        XCTAssertTrue(d.feed(key(0.0)))
-    }
-
-    func testExemptChordIsIgnoredButTheSameKeyWithoutModifiersStops() {
+    func testExemptChordIsIgnoredButTheSameKeyWithoutModifiersPauses() {
         let command: UInt64 = 0x10_0000, shift: UInt64 = 0x2_0000
         let chord = CommandChord(keyCode: 49, modifiers: command | shift)
-        var d = TakeoverDetector(exempt: chord)
-        XCTAssertFalse(d.feed(key(0, code: 49, flags: command | shift)))
-        XCTAssertFalse(d.feed(key(0.1, code: 49, flags: command | shift | 0x8_0000)), "extra modifiers still match")
-        XCTAssertTrue(d.feed(key(0.2, code: 49)), "same key, no modifiers")
-        XCTAssertTrue(d.feed(key(0.3, code: 49, flags: command)), "missing a required modifier")
-        XCTAssertTrue(d.feed(key(0.4, code: 0, flags: command | shift)), "other key")
-    }
-
-    func testThresholdsAreInjectable() {
-        var d = TakeoverDetector(streak: 0.5, gap: 0.1)
-        XCTAssertFalse(d.feed(mouse(0)))
-        XCTAssertFalse(d.feed(mouse(0.05)))
-        XCTAssertFalse(d.feed(mouse(0.1)))
-        XCTAssertFalse(d.feed(mouse(0.15)))
-        XCTAssertFalse(d.feed(mouse(0.2)))
-        for t in [0.25, 0.3, 0.35, 0.4, 0.45] { _ = d.feed(mouse(t)) }
-        XCTAssertTrue(d.feed(mouse(0.5)))
+        let d = TakeoverDetector(exempt: chord)
+        XCTAssertEqual(d.feed(key(0, code: 49, flags: command | shift)), .none)
+        XCTAssertEqual(d.feed(key(0.1, code: 49, flags: command | shift | 0x8_0000)), .none, "extra modifiers still match")
+        XCTAssertEqual(d.feed(key(0.2, code: 49)), .pause, "same key, no modifiers")
+        XCTAssertEqual(d.feed(key(0.3, code: 49, flags: command)), .pause, "missing a required modifier")
+        XCTAssertEqual(d.feed(key(0.4, code: 0, flags: command | shift)), .pause, "other key")
     }
 }
 
@@ -144,64 +130,117 @@ final class ReleaseAllTests: XCTestCase {
 }
 
 final class StopControllerTests: XCTestCase {
-    private func make() -> (StopController, FakePoster, () -> [StopReason]) {
+    private final class Box {
+        var stops: [StopReason] = []
+        var pauses = 0
+        var now = 0.0
+    }
+
+    private func make(exempt: CommandChord? = nil) -> (StopController, FakePoster, Box) {
         let p = FakePoster()
         let r = ReleaseAll(poster: p)
         r.keyDown(55)
-        var stops: [StopReason] = []
-        let c = StopController(release: r) { stops.append($0) }
+        let box = Box()
+        let c = StopController(takeover: TakeoverDetector(exempt: exempt), release: r, clock: { box.now },
+                               onPause: { box.pauses += 1 }, onStop: { box.stops.append($0) })
         c.start()
-        return (c, p, { stops })
+        return (c, p, box)
     }
 
-    func testEmitsOnceThenReleases() {
-        let (c, p, stops) = make()
+    /// Mutation: StopController.feed, drop the `releaseAll()` on the pause path -> RED (keys stay held).
+    func testTheFirstInputPausesOnceReleasesAndHaltsTheRun() {
+        let (c, p, box) = make()
+        XCTAssertFalse(c.halted)
+        c.feed(key(0)); c.feed(mouse(0.1)); c.feed(key(0.2))
+        XCTAssertEqual(box.pauses, 1, "one transition, not one call per event")
+        XCTAssertEqual(p.log, ["key55"])
+        XCTAssertTrue(c.isPaused)
+        XCTAssertTrue(c.halted, "the executor's stop check covers a pause: nothing more is posted")
+        XCTAssertNil(c.reason, "a pause is not a stop")
+        XCTAssertTrue(box.stops.isEmpty)
+    }
+
+    func testInputWhilePausedKeepsTheQuietClockMoving() {
+        let (c, _, box) = make()
+        box.now = 10; c.feed(mouse(0))
+        XCTAssertEqual(c.lastInput, 10)
+        box.now = 11.2; c.feed(mouse(0))
+        XCTAssertEqual(c.lastInput, 11.2)
+        box.now = 12; c.feed(key(0, ours: true))
+        XCTAssertEqual(c.lastInput, 11.2, "our own events do not move it")
+    }
+
+    func testResumeLetsTheRunGoAndTheNextInputPausesAgain() {
+        let (c, _, box) = make()
         c.feed(key(0))
-        c.feed(key(0.1))
+        c.resume()
+        XCTAssertFalse(c.isPaused)
+        XCTAssertFalse(c.halted)
+        c.feed(mouse(1))
+        XCTAssertEqual(box.pauses, 2)
+        XCTAssertTrue(c.halted)
+    }
+
+    func testEscapeStopsAsUserStoppedOnceEvenWhilePaused() {
+        let (c, p, box) = make()
+        c.feed(key(0))
+        c.feed(key(0.1, code: 53))
+        c.feed(key(0.2, code: 53))
         c.focusLost()
-        XCTAssertEqual(stops(), [.userTookControl])
+        XCTAssertEqual(box.stops, [.userStopped])
+        XCTAssertEqual(c.reason, .userStopped)
         XCTAssertEqual(p.log, ["key55"])
     }
 
-    func testOurEventsAndALoneMouseBumpDoNothing() {
-        let (c, p, stops) = make()
-        c.feed(key(0, ours: true)); c.feed(mouse(0.1, ours: true)); c.feed(mouse(0.2))
-        XCTAssertTrue(stops().isEmpty)
+    func testOurEventsAndTheExemptChordDoNothing() {
+        let chord = CommandChord(keyCode: 49, modifiers: 0x40000 | 0x20000)
+        let (c, p, box) = make(exempt: chord)
+        c.feed(key(0, ours: true)); c.feed(mouse(0.1, ours: true)); c.feed(key(0.2, code: 49, flags: 0x40000 | 0x20000))
+        XCTAssertEqual(box.pauses, 0)
+        XCTAssertTrue(box.stops.isEmpty)
         XCTAssertTrue(p.log.isEmpty)
+        XCTAssertFalse(c.halted)
     }
 
-    func testSustainedMovementStops() {
-        let (c, _, stops) = make()
-        for t in [0.0, 0.2, 0.4, 0.6, 0.8, 1.0] { c.feed(mouse(t)) }
-        XCTAssertEqual(stops(), [.userTookControl])
+    /// While a question waits for its answer, reaching for the Yes button must not pause the run.
+    func testInputWhileAnAnswerIsAwaitedIsIgnored() {
+        let (c, _, box) = make()
+        c.waiting(true)
+        c.feed(mouse(0)); c.feed(key(0.1))
+        XCTAssertEqual(box.pauses, 0)
+        XCTAssertFalse(c.halted)
+        c.feed(key(0.2, code: 53))
+        XCTAssertEqual(box.stops, [.userStopped], "Esc still stops")
+        let (d, _, box2) = make()
+        d.waiting(true); d.waiting(false)
+        d.feed(mouse(0))
+        XCTAssertEqual(box2.pauses, 1)
     }
 
     func testFocusLostStopsOnce() {
-        let (c, p, stops) = make()
+        let (c, p, box) = make()
         c.focusLost(); c.focusLost()
-        XCTAssertEqual(stops(), [.focusLost])
+        XCTAssertEqual(box.stops, [.focusLost])
         XCTAssertEqual(p.log, ["key55"])
+        XCTAssertTrue(c.halted)
     }
 
-    func testStartResetsDetectorState() {
-        let (c, _, stops) = make()
-        for t in [0.0, 0.2, 0.4, 0.6, 0.8] { c.feed(mouse(t)) }
+    func testStartClearsAPauseOfAnEarlierRun() {
+        let (c, _, box) = make()
+        c.feed(mouse(0))
         c.finish()
         c.start()
-        c.feed(mouse(1.0))
-        XCTAssertTrue(stops().isEmpty, "a reused controller must not continue the old streak")
+        XCTAssertFalse(c.halted)
+        c.feed(mouse(1))
+        XCTAssertEqual(box.pauses, 2)
     }
 
     func testIgnoresEventsBeforeStartAndAfterFinish() {
-        let (c, _, stops) = make()
+        let (c, _, box) = make()
         c.finish()
-        c.feed(key(0))
-        XCTAssertTrue(stops().isEmpty)
-    }
-
-    func testModelMessage() {
-        XCTAssertEqual(StopController.modelMessage,
-                       "user took control; earlier actions may already have taken effect — check the screen before repeating anything")
+        c.feed(key(0)); c.feed(key(0, code: 53))
+        XCTAssertEqual(box.pauses, 0)
+        XCTAssertTrue(box.stops.isEmpty)
     }
 }
 

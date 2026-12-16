@@ -1047,7 +1047,10 @@
 "command.state.waiting" = "Waiting…";
 "command.state.done" = "Done";
 "command.state.stopped" = "Stopped";
-"command.state.stopped_took_control" = "Stopped: you took control";
+"command.state.stopped_pause_timeout" = "Stopped: paused too long";
+"command.state.paused" = "Paused — I'll continue when you let go";
+"command.resume" = "Continue now";
+"command.pause.ask_app" = "Continue in “%@”?";
 "command.state.stopped_focus" = "Stopped: the window lost focus";
 "command.state.stopped_off" = "Command mode is off";
 "command.state.held_busy" = "The model is busy, try again in a moment";

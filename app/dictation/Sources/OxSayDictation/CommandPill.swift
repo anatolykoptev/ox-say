@@ -14,7 +14,7 @@ private struct CommandPillView: View {
                 case .entry:
                     field(content.title) { model.submit($0) }
                 case .status:
-                    row(content.title, stop: content.showsStop, confirm: false)
+                    row(content.title, stop: content.showsStop, confirm: false, resume: content.showsResume)
                 case .confirm:
                     row(content.title, stop: true, confirm: true)
                 case .ask:
@@ -36,7 +36,7 @@ private struct CommandPillView: View {
         }
     }
 
-    private func row(_ title: String, stop: Bool, confirm: Bool) -> some View {
+    private func row(_ title: String, stop: Bool, confirm: Bool, resume: Bool = false) -> some View {
         HStack(spacing: 8) {
             Text(title).font(.system(size: 13, weight: .medium)).lineLimit(3)
             Spacer(minLength: 8)
@@ -44,6 +44,7 @@ private struct CommandPillView: View {
                 Button(L10nKey.commandYes.text) { model.answer(.confirm(true)) }
                 Button(L10nKey.commandNo.text) { model.answer(.confirm(false)) }
             }
+            if resume { Button(L10nKey.commandResume.text) { model.resume() } }
             if stop { Button(L10nKey.commandStop.text) { model.stop() } }
         }
     }
