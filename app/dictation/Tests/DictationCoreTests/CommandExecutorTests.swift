@@ -47,10 +47,13 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
     func focus(_ e: ResolvedElement) -> Bool { calls.append("focus \(e.id)"); return !axFails }
     func setValue(_ e: ResolvedElement, to text: String) -> Bool { calls.append("set \(e.id) \(text)"); return !axFails }
     func scroll(_ e: ResolvedElement, dy: Int) -> Bool { calls.append("scroll \(e.id) \(dy)"); return !axFails }
-    func open(_ nameOrBundleID: String) async -> Bool { calls.append("open \(nameOrBundleID)"); return !openFails }
-    func openTarget(_ target: String, app: String?) async -> Bool {
+    func open(_ nameOrBundleID: String) async -> FocusApp? {
+        calls.append("open \(nameOrBundleID)")
+        return openFails ? nil : FocusApp(pid: 900, bundleID: nil, name: nameOrBundleID)
+    }
+    func openTarget(_ target: String, app: String?) async -> FocusApp? {
         calls.append("openTarget \(target)|\(app ?? "-")")
-        return !openTargetFails
+        return openTargetFails ? nil : FocusApp(pid: 901, bundleID: nil, name: app ?? "handler")
     }
     func menuStartsAtAppleMenu(_ path: [String]) -> Bool { appleMenu }
     func pressMenu(path: [String]) -> MenuOutcome { calls.append("menu \(path.joined(separator: ">"))"); return menuOutcome }
@@ -287,6 +290,44 @@ final class CommandExecutorTests: XCTestCase {
         let result = await w.executor(focus: gate).run(lines: ["key cmd+n", "text : hi", "hotkey spotlight_window", "press e1"])
         XCTAssertEqual(result.failure?.error, "could not return focus to the app the run started in")
         XCTAssertTrue(w.calls.isEmpty)
+    }
+
+    private final class FakeSystem: FocusSystem {
+        var front: FocusApp?
+        var activated: [FocusApp] = []
+        func frontmost() -> FocusApp? { front }
+        func activate(_ app: FocusApp) { activated.append(app) }
+    }
+
+    /// The opened app takes the front 300 ms after `open` returns. Mutation: `remember()` right after the open (the old
+    /// code) -> the old app is remembered -> RED.
+    func testOpenFollowsTheNewAppOnceItIsFrontmost() async {
+        let w = World()
+        var now = 0.0
+        let old = FocusApp(pid: 1, bundleID: "old", name: "Safari")
+        let system = FakeSystem(); system.front = old
+        let restore = FocusRestore(system: system, clock: { now },
+                                   sleep: { now += $0; if now >= 0.3 { system.front = FocusApp(pid: 900, bundleID: nil, name: "Terminal") } })
+        restore.remember()
+        let gate = CommandFocusGate(ensure: { true }, remember: { restore.remember() }, follow: { await restore.follow($0) })
+        let result = await w.executor(focus: gate).run(.open("Terminal"))
+        XCTAssertEqual(result, .ok)
+        XCTAssertEqual(restore.remembered?.pid, 900)
+        XCTAssertTrue(system.activated.isEmpty)
+    }
+
+    func testOpenThatNeverComesToTheFrontIsAnErrorAndKeepsTheOldApp() async {
+        let w = World()
+        var now = 0.0
+        let old = FocusApp(pid: 1, bundleID: "old", name: "Safari")
+        let system = FakeSystem(); system.front = old
+        let restore = FocusRestore(system: system, clock: { now }, sleep: { now += $0 })
+        restore.remember()
+        let gate = CommandFocusGate(ensure: { true }, remember: { restore.remember() }, follow: { await restore.follow($0) })
+        let result = await w.executor(focus: gate).run(.open("Terminal"))
+        XCTAssertEqual(result, .error("open Terminal: did not come to the front"))
+        XCTAssertEqual(system.activated.map(\.pid), [900], "activated explicitly once")
+        XCTAssertEqual(restore.remembered?.pid, 1)
     }
 
     func testAnAppTheRunOpenedBecomesTheOneKeysGoTo() async {

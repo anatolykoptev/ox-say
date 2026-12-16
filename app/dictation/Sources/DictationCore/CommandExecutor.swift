@@ -46,10 +46,12 @@ public protocol AXActions {
 }
 
 public protocol AppLauncher {
-    /// Opens the app by name or bundle id and brings it to the front. False: no such app.
-    func open(_ nameOrBundleID: String) async -> Bool
-    /// Opens a URL or file path (`OpenTarget`), in `app` when given, else in the default handler. False: could not.
-    func openTarget(_ target: String, app: String?) async -> Bool
+    /// Opens the app by name or bundle id and asks for it to come to the front (activation is asynchronous: the app
+    /// is not frontmost yet when this returns). The app that was opened; nil: no such app.
+    func open(_ nameOrBundleID: String) async -> FocusApp?
+    /// Opens a URL or file path (`OpenTarget`), in `app` when given, else in the default handler. The app that took it
+    /// (the handler when `app` is nil); nil: could not.
+    func openTarget(_ target: String, app: String?) async -> FocusApp?
 }
 
 /// How a menu bar press ended.
@@ -91,9 +93,13 @@ public protocol CommandClock {
 public struct CommandFocusGate {
     public var ensure: () async -> Bool
     public var remember: () -> Void
-    public init(ensure: @escaping () async -> Bool, remember: @escaping () -> Void) {
+    /// An app the run opened: waits until it is frontmost, then follows it. False when it never comes to the front.
+    public var follow: (FocusApp) async -> Bool
+    public init(ensure: @escaping () async -> Bool, remember: @escaping () -> Void,
+                follow: ((FocusApp) async -> Bool)? = nil) {
         self.ensure = ensure
         self.remember = remember
+        self.follow = follow ?? { _ in remember(); return true }
     }
 }
 
@@ -215,6 +221,13 @@ public final class CommandExecutor {
         return result
     }
 
+    /// The run follows the app it opened only once that app is frontmost: remembering at once would record the app that
+    /// was in front before the (asynchronous) activation, and later keys would pull focus back to it.
+    private func follow(_ opened: FocusApp, label: String) async -> Outcome {
+        guard let focus else { return .ok }
+        return await focus.follow(opened) ? .ok : .error("open \(label): did not come to the front")
+    }
+
     /// `modelQuestion` is the model's own `confirm` text for this command. It is asked only when the policy has no
     /// question of its own for the action: the model's wording comes from the screen and may not describe what runs.
     private func execute(_ command: Command, modelQuestion: String?) async -> Outcome {
@@ -233,16 +246,14 @@ public final class CommandExecutor {
         switch command {
         case .open(let name):
             if let refusal = await gate(command, label: name, modelQuestion: modelQuestion, focus: focus) { return refusal }
-            guard await launcher.open(name) else { return .error("open \(name): no such app") }
-            self.focus?.remember()
-            return .ok
+            guard let opened = await launcher.open(name) else { return .error("open \(name): no such app") }
+            return await follow(opened, label: name)
         case .openTarget(let target, let app):
             if let refusal = await gate(command, label: OpenTarget.resolvedFilePath(target), modelQuestion: modelQuestion, focus: focus) {
                 return refusal
             }
-            guard await launcher.openTarget(target, app: app) else { return .error("open \(target): could not open it") }
-            self.focus?.remember()
-            return .ok
+            guard let opened = await launcher.openTarget(target, app: app) else { return .error("open \(target): could not open it") }
+            return await follow(opened, label: app ?? target)
         case .menu(let path):
             let shown = path.joined(separator: " > ")
             // Anything under the Apple menu is system-level: it asks whatever the item is called.
