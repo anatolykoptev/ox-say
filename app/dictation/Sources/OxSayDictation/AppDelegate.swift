@@ -590,7 +590,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return VoicePick.voice(for: text, russian: defaults.string(forKey: self.speakVoiceRUKey),
                                        english: defaults.string(forKey: self.speakVoiceENKey))
             },
-            allowed: { [unowned self] in !self.updateInstalling },
+            allowed: { [unowned self] in
+                CommandSpeechGate.mayPlay(recordingRunning: self.meetings?.recordingElapsed != nil, updating: self.updateInstalling)
+            },
             beforePlay: { [unowned self] in
                 // As a new speak request does: a voiceover's finish hook is not this clip's.
                 self.playbackDone = nil

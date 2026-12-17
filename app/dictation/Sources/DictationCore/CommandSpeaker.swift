@@ -64,6 +64,7 @@ public final class CommandSpeaker: CommandSpeaking {
             }
             guard mine == generation, !Task.isCancelled else { return }
             task = nil
+            guard allowed() else { return } // a meeting recording may have started while the audio was made
             beforePlay()
             do {
                 try player.play(wav: wav)

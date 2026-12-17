@@ -57,6 +57,13 @@ public final class CommandSpeechRouter {
 
 /// When a line must stay silent because of where the person is working.
 public enum CommandSpeechGate {
+    /// Whether the speaker may start or sound a clip now: not while a meeting is recorded (the recorder captures the
+    /// output, so the answer would end up in the recording: the same gate voice samples use) and not while an update
+    /// installs (the daemon restarts).
+    public static func mayPlay(recordingRunning: Bool, updating: Bool) -> Bool {
+        VoicePreviewGate.allows(recordingRunning: recordingRunning) && !updating
+    }
+
     /// The model's line is not read aloud when the front context is one the observation withholds (`ConfirmPolicy`: a
     /// secrets app, the system's permission UI, a private-browsing window), when macOS secure event input is on (a
     /// password field has the keyboard), or when the focused element is a secure text field. Read when the line

@@ -100,6 +100,13 @@ final class CommandSpeechRouterTests: XCTestCase {
         XCTAssertTrue(CommandSpeechGate.isSecure(bundleID: "org.mozilla.firefox", windowTitle: "Private Browsing", secureInput: false, focusRole: nil))
     }
 
+    /// Mutation: dropping the `VoicePreviewGate` term from `CommandSpeechGate.mayPlay` -> RED.
+    func testNoSpeechWhileAMeetingIsRecordedOrAnUpdateInstalls() {
+        XCTAssertTrue(CommandSpeechGate.mayPlay(recordingRunning: false, updating: false))
+        XCTAssertFalse(CommandSpeechGate.mayPlay(recordingRunning: true, updating: false))
+        XCTAssertFalse(CommandSpeechGate.mayPlay(recordingRunning: false, updating: true))
+    }
+
     func testSettingDefaultsOnAndRoundTrips() {
         let d = UserDefaults(suiteName: "CommandSpeechTests-\(UUID().uuidString)")!
         XCTAssertTrue(CommandModeSettings.speakAnswers(d))
@@ -352,6 +359,18 @@ final class CommandSpeakerTests: XCTestCase {
         speaker.speak("hello")
         try? await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(daemon.received, 0)
+        XCTAssertFalse(speaker.isBusy)
+    }
+
+    /// A recording that starts while the audio is made keeps the clip from sounding.
+    /// Mutation: removing the second `allowed()` guard in `speak` -> RED.
+    func testRecordingStartedMeanwhileDropsTheClip() async {
+        speaker.speak("hello")
+        await settle("sent") { self.daemon.received == 1 }
+        allowed = false
+        daemon.answer(0)
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(player.plays.count, 0)
         XCTAssertFalse(speaker.isBusy)
     }
 
