@@ -153,6 +153,7 @@ extension CommandDriveTrace {
                 case .ask(let t): return ["type": "ask", "text": t]
                 case .done(let t): return ["type": "done", "text": t ?? NSNull()]
                 case .look: return ["type": "look"]
+                case .reply(let t): return ["type": "reply", "text": t]
                 }
             }
         case .failed(let line, let error, let notRun):
