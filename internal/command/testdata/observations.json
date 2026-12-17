@@ -60,5 +60,25 @@
  "vscode_agents": {
   "risky": [],
   "text": "frontmost: Code\nwindows: \"main.go\"; \"Finder\"\nfocused: none\nselected text: none\nchats: \"Agent 1\"; \"Agent 2\"\ntree:\n  e1 AXMenuBar \"\"\n    e2 AXMenuBarItem \"File\"\n    e3 AXMenuBarItem \"Edit\"\n    e4 AXMenuBarItem \"Selection\"\n    e5 AXMenuBarItem \"View\"\n    e6 AXMenuBarItem \"Go\"\n    e7 AXMenuBarItem \"Run\"\n    e8 AXMenuBarItem \"Terminal\"\n    e9 AXMenuBarItem \"Help\"\n  e10 AXOutline \"Explorer\"\n    e11 AXRow \"main.go\"\n    e12 AXRow \"server.go\"\n    e13 AXRow \"README.md\"\n    e14 AXRow \"go.mod\"\n  e15 AXTextArea \"Editor\"\n  e16 AXGroup \"Agent 1\"\n    e17 AXStaticText \"idle\"\n    e18 AXTextArea \"Agent 1 chat input\"\n    e19 AXButton \"Send to Agent 1\"\n  e20 AXGroup \"Agent 2\"\n    e21 AXStaticText \"idle\"\n    e22 AXTextArea \"Agent 2 chat input\"\n    e23 AXButton \"Send to Agent 2\""
+ },
+ "notes_new_open": {
+  "risky": [
+   "Delete"
+  ],
+  "text": "frontmost: Notes\nwindows: \"Notes\"; \"Finder\"\nfocused: e9 AXTextArea \"\"\nselected text: none\ntree:\n  e1 AXToolbar \"\"\n    e2 AXButton \"Toggle Sidebar\"\n    e3 AXButton \"Delete\"\n    e4 AXButton \"New Note\" [disabled]\n    e5 AXButton \"Format\"\n    e6 AXTextField \"Search\"\n  e7 AXTable \"Notes\"\n    e8 AXRow \"Note 0\"\n  e9 AXTextArea \"\""
+ },
+ "terminal": {
+  "risky": [],
+  "text": "frontmost: Terminal\nwindows: \"Terminal\"; \"Finder\"\nfocused: e4 AXTextArea \"shell\"\nselected text: none\ntree:\n  e1 AXMenuBar \"\"\n    e2 AXMenuBarItem \"Shell\"\n    e3 AXMenuBarItem \"Window\"\n  e4 AXTextArea \"shell\""
+ },
+ "safari_weather": {
+  "risky": [],
+  "text": "frontmost: Safari\nwindows: \"Weather Saint Petersburg - Search\"; \"Finder\"\nfocused: none\nselected text: none\ntree:\n  e1 AXToolbar \"\"\n    e2 AXButton \"Back\"\n    e3 AXTextField \"Search or enter website name\"\n  e4 AXWebArea \"Weather Saint Petersburg - Search\"\n    e5 AXHeading \"Weather in Saint Petersburg\"\n    e6 AXStaticText \"-1°C, light snow\"\n    e7 AXStaticText \"Wind 4 m/s, humidity 88%\""
+ },
+ "notes_written": {
+  "risky": [
+   "Delete"
+  ],
+  "text": "frontmost: Notes\nwindows: \"Notes\"; \"Finder\"\nfocused: e9 AXTextArea \"buy milk\"\nselected text: none\ntree:\n  e1 AXToolbar \"\"\n    e2 AXButton \"Toggle Sidebar\"\n    e3 AXButton \"Delete\"\n    e4 AXButton \"New Note\" [disabled]\n    e5 AXButton \"Format\"\n    e6 AXTextField \"Search\"\n  e7 AXTable \"Notes\"\n    e8 AXRow \"Note 0\"\n  e9 AXTextArea \"buy milk\""
  }
 }

@@ -30,13 +30,16 @@ public struct FocusSnapshot: Equatable {
     public var elementDescription: String?
     /// The focused window has unsaved changes.
     public var documentEdited: Bool
+    /// The focused element says it takes text: AXEditable is true or its AXValue is settable.
+    public var acceptsText: Bool
 
     public init(windowTitle: String? = nil, elementRole: String? = nil, elementDescription: String? = nil,
-                documentEdited: Bool = false) {
+                documentEdited: Bool = false, acceptsText: Bool = false) {
         self.windowTitle = windowTitle
         self.elementRole = elementRole
         self.elementDescription = elementDescription
         self.documentEdited = documentEdited
+        self.acceptsText = acceptsText
     }
 
     /// The focused element is an agent chat input: what `AgentChatCollector` recognises, read off the role and label.
@@ -45,6 +48,16 @@ public struct FocusSnapshot: Equatable {
         return AgentChatLocator.chatKind(role: elementRole, title: nil, description: elementDescription,
                                          patterns: AgentChatPattern.standard) != nil
     }
+
+    /// A role was read and it is a non-text container (a list, a table): keystrokes there are shortcuts or
+    /// type-to-select, not text. An unread (nil) or unlisted role is unknown, not blocked.
+    public var blocksTyping: Bool {
+        guard let elementRole, !acceptsText else { return false }
+        return Self.containerRoles.contains(elementRole)
+    }
+
+    /// Generic roles (AXGroup, AXWindow, ...) are left out: Chromium and Electron report them while a web editor has the focus.
+    private static let containerRoles: Set<String> = ["AXList", "AXOutline", "AXTable", "AXBrowser", "AXScrollArea"]
 }
 
 /// An action the executor never runs, whatever the model or the user says.
@@ -294,8 +307,8 @@ public enum ConfirmPolicy {
         case .menu(let path):
             if let last = path.last, isRiskyLabel(last) || isSystemMenuItem(last) { return .riskyLabel }
         case .openTarget(let target, _):
-            // A file may be a script, an app or an installer: every path asks, links do not.
-            if OpenTarget.url(for: target)?.isFileURL == true { return .openFile }
+            // A file may be a script, an app or an installer: every path asks, links and plain folders do not.
+            if let url = OpenTarget.url(for: target), url.isFileURL, !OpenTarget.isPlainFolder(url) { return .openFile }
         case .key(let combo):
             if isTerminal(bundleID: frontmostBundleID, focus: focus),
                runsLine(combo) { return .terminalCommand }

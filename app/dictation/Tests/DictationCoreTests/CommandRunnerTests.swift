@@ -11,7 +11,7 @@ final class CommandRunnerTests: XCTestCase {
         var frontmostBundleID: String?
         var focusedIsMessageComposer = false
         var isSecureInputOn = false
-        var focus = FocusSnapshot()
+        var focus = FocusSnapshot(elementRole: "AXTextField")
         var language = CommandLanguage.en
 
         struct Fixed: ElementResolver {
