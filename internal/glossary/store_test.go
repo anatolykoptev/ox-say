@@ -54,15 +54,14 @@ func TestAddActivatesOnDistinctSentences(t *testing.T) {
 	}
 }
 
-// The evidence for a pair is the distinct sentences any spelling of its meant form was heard in: a term the
-// recogniser spells differently each time still activates, in any filing order, and each spelling applies its
-// own length threshold. A sentence two spellings share counts once; a rejected spelling, a context-free filing
-// and another meant form add nothing.
-// Mutation: store.go promote, count only p's own Sightings (use `len(p.Sightings) >= needed(p.Heard)`) -> RED.
+// Mutation: restore main's inclusive pool -> RED after two spellings.
 func TestActivationCountsPerMeantTerm(t *testing.T) {
 	status := func(s *Store, heard string) Status {
 		t.Helper()
-		list, _ := s.List()
+		list, err := s.List()
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, p := range list {
 			if p.Heard == heard {
 				return p.Status
@@ -71,56 +70,59 @@ func TestActivationCountsPerMeantTerm(t *testing.T) {
 		t.Fatalf("no pair for %q", heard)
 		return ""
 	}
-	// Three spellings, one sentence each: the meant form has three sentences.
-	forward := []struct{ heard, ctx string }{
-		{"квантекс", "открой квантекс сегодня"}, {"кантекс", "запусти кантекс завтра"}, {"квантэкс", "закрой квантэкс вечером"},
+	spellings := []struct{ heard, ctx string }{
+		{"квантекс", "открой квантекс сегодня"},
+		{"кантекс", "запусти кантекс завтра"},
+		{"квантэкс", "закрой квантэкс вечером"},
 	}
 	for _, order := range [][]int{{0, 1, 2}, {2, 1, 0}, {1, 2, 0}} {
 		s := newTestStore(t)
-		for _, i := range order {
-			if _, err := addV(s, forward[i].heard, "Quantex", forward[i].ctx); err != nil {
+		for step, i := range order {
+			if _, err := addV(s, spellings[i].heard, "Quantex", spellings[i].ctx); err != nil {
 				t.Fatal(err)
 			}
-		}
-		for _, f := range forward {
-			if got := status(s, f.heard); got != Active {
-				t.Errorf("order %v: %q is %s; want active (three sentences for the meant form)", order, f.heard, got)
+			want := Candidate
+			if step == 2 {
+				want = Active
+			}
+			for _, j := range order[:step+1] {
+				if heard := spellings[j].heard; status(s, heard) != want {
+					t.Errorf("order %v, after %d filings: %q should be %s", order, step+1, heard, want)
+				}
 			}
 		}
 	}
 
+	// A short spelling needs three other sentences to borrow.
 	s := newTestStore(t)
-	addV(s, "квантекс", "Quantex", "открой квантекс сегодня")
-	if got := status(s, "квантекс"); got != Candidate {
-		t.Fatalf("one sentence: %s", got)
-	}
-	addV(s, "кантекс", "Quantex", "открой кантекс сегодня")
-	if got := status(s, "кантекс"); got != Active {
-		t.Errorf("a second spelling in a second sentence: %s; want active (6+ letters need two)", got)
-	}
-	if got := status(s, "квантекс"); got != Active {
-		t.Errorf("the first spelling: %s; want active once the meant form has two sentences", got)
-	}
-	// Short spellings need three sentences for the meant form: two are not enough, the third activates all of them.
-	s = newTestStore(t)
-	addV(s, "квх", "Qvx", "открой квх один")
-	addV(s, "квкс", "Qvx", "открой квкс два")
-	if status(s, "квх") != Candidate || status(s, "квкс") != Candidate {
-		t.Fatal("two sentences activated a short spelling")
-	}
-	addV(s, "квэкс", "Qvx", "открой квэкс три")
-	for _, h := range []string{"квх", "квкс", "квэкс"} {
-		if got := status(s, h); got != Active {
-			t.Errorf("%q after three sentences: %s; want active", h, got)
+	short := []string{"квх", "квкс", "квэс", "квэк"}
+	for i, heard := range short {
+		if _, err := addV(s, heard, "Qvx", "открой "+heard); err != nil {
+			t.Fatal(err)
+		}
+		want := Candidate
+		if i == 3 {
+			want = Active
+		}
+		for _, h := range short[:i+1] {
+			if got := status(s, h); got != want {
+				t.Errorf("%q after %d filings: %s; want %s", h, i+1, got, want)
+			}
 		}
 	}
 
-	// The same sentence heard as two spellings is one sentence.
+	// Two donors heard in the same sentence supply only one distinct hash.
 	s = newTestStore(t)
-	addV(s, "квантекс", "Quantex", "открой квантекс или кантекс")
-	addV(s, "кантекс", "Quantex", "открой квантекс или кантекс")
-	if got := status(s, "кантекс"); got != Candidate {
-		t.Errorf("one sentence, two spellings: %s; want candidate", got)
+	const shared = "открой квантекс или кантекс или квантэкс"
+	for _, spelling := range spellings {
+		if _, err := addV(s, spelling.heard, "Quantex", shared); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, spelling := range spellings {
+		if got := status(s, spelling.heard); got != Candidate {
+			t.Errorf("%q after one shared sentence: %s; want candidate", spelling.heard, got)
+		}
 	}
 
 	// A rejected spelling is not evidence, a filing with no sentence activates nothing, another meant form is separate.
@@ -142,6 +144,22 @@ func TestActivationCountsPerMeantTerm(t *testing.T) {
 	addV(s3, "кантекс", "Quantex", "открой кантекс сегодня")
 	if p, _ := addV(s3, "квантэкс", "Quantex", ""); p.Status != Candidate {
 		t.Errorf("a context-free filing of a spelling: %s; want candidate", p.Status)
+	}
+}
+
+// Mutation: remove borrowing from an active spelling -> RED on the second filing.
+func TestActivationBorrowsFromApprovedSpelling(t *testing.T) {
+	s := newTestStore(t)
+	first, err := addV(s, "квантекс", "Quantex", "открой квантекс сегодня")
+	if err != nil || first.Status != Candidate || len(first.Sightings) != 1 {
+		t.Fatalf("first filing = %+v, %v; want candidate with one sighting", first, err)
+	}
+	if _, err := s.Approve(first.ID); err != nil {
+		t.Fatal(err)
+	}
+	second, err := addV(s, "кантекс", "Quantex", "запусти кантекс завтра")
+	if err != nil || second.Status != Active {
+		t.Fatalf("second filing = %+v, %v; want active", second, err)
 	}
 }
 
@@ -430,10 +448,10 @@ func TestEditOfARejectedPairNeedsFreshEvidence(t *testing.T) {
 	}
 }
 
-// The sightings of an edited pair vouched for the old meant: they are not pooled as evidence for the new one, so one
-// vetted filing of a new spelling of it is a candidate, not an active pair.
+// An edit clears sightings that vouched for the old meant. The edited spelling
+// stays active and can establish its new meant for a vetted sibling.
 // Mutation: store.go Edit, drop `pairs[i].Sightings = nil` -> RED.
-func TestEditedPairLendsNoEvidenceToItsNewMeant(t *testing.T) {
+func TestEditedActivePairClearsSightingsAndEstablishesNewMeant(t *testing.T) {
 	s := newTestStore(t)
 	addV(s, "квантекс", "Quantex", "открой квантекс сегодня")
 	p, _ := addV(s, "квантекс", "Quantex", "запусти квантекс завтра")
@@ -444,8 +462,8 @@ func TestEditedPairLendsNoEvidenceToItsNewMeant(t *testing.T) {
 	if err != nil || got.Status != Active || got.Seen != 2 || len(got.Sightings) != 0 {
 		t.Fatalf("edit = %+v, %v; want active, seen 2, no sightings", got, err)
 	}
-	if q, _ := addV(s, "кантекс", "Quantix", "закрой кантекс вечером"); q.Status != Candidate {
-		t.Fatalf("one filing of a new spelling after the edit = %+v; want a candidate", q)
+	if q, _ := addV(s, "кантекс", "Quantix", "закрой кантекс вечером"); q.Status != Active {
+		t.Fatalf("one filing of a new spelling after the edit = %+v; want active", q)
 	}
 }
 

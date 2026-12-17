@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -97,6 +98,47 @@ func TestMCPGlossaryAddJourney(t *testing.T) {
 		}
 	}
 }
+
+// Mutation: restore agent filing with deferred vetting -> RED after the third spelling.
+func TestMCPGlossaryAddNewTermStaysCandidateUntilRecurrence(t *testing.T) {
+	originalChecker := newWordChecker
+	t.Cleanup(func() { newWordChecker = originalChecker })
+	newWordChecker = func() wordChecker { return filingWordChecker{} }
+
+	d := &Daemon{Glossary: glossary.NewStore(t.TempDir()), log: slog.New(slog.DiscardHandler)}
+	cs := mcpSession(t, d)
+	spellings := []struct{ heard, context string }{
+		{"квантекс", "открой квантекс сегодня"},
+		{"кантекс", "запусти кантекс завтра"},
+		{"квантэкс", "закрой квантэкс вечером"},
+	}
+	for i, spelling := range spellings {
+		want := glossary.Candidate
+		if i == 2 {
+			want = glossary.Active
+		}
+		out := callMCP(t, cs, "glossary_add", map[string]any{
+			"heard": spelling.heard, "meant": "Quantex", "context": spelling.context,
+		})
+		if out["result"] != "filed" || out["status"] != string(want) {
+			t.Errorf("filing %d = %v; want filed and %s", i+1, out, want)
+		}
+		pairs, err := d.Glossary.List()
+		if err != nil || len(pairs) != i+1 {
+			t.Fatalf("after filing %d: got %d pairs, %v; want %d pairs", i+1, len(pairs), err, i+1)
+		}
+		for _, p := range pairs {
+			if p.Status != want {
+				t.Errorf("after filing %d: %q is %s; want %s", i+1, p.Heard, p.Status, want)
+			}
+		}
+	}
+}
+
+type filingWordChecker struct{}
+
+func (filingWordChecker) Common(string) bool { return false }
+func (filingWordChecker) Err() error         { return nil }
 
 // The file holds only a hash of the context sentence: the sentence itself —
 // here carrying a sentinel word — never lands in glossary.json.
