@@ -303,13 +303,14 @@ final class CommandSessionTests: XCTestCase {
         let r = rig([lines("press e1"), lines("press e2"), lines("press e3"), lines("press e4"), lines("done")],
                     [.finished([]), .finished([]), .finished([]), .finished([]), .finished([.done(nil)])],
                     hash: { _ in 7 }, cut: true)
-        let final = await r.session.run(request: "go")
+        let final = await runExpectingNoQuestion(r)
         XCTAssertEqual(final, .done(nil))
         XCTAssertFalse(r.states.all.contains { if case .asking = $0 { return true } else { return false } })
     }
 
+    /// Distinct lines each turn: only the unchanged-screen detector can fire. Mutation: `unchanged >= Self.stuckTurns` -> RED.
     func testThreeTurnsOfActionsWithAnUnchangedScreenAskTheUser() async {
-        let r = rig([lines("press e1"), lines("press e1"), lines("press e1"), lines("done")],
+        let r = rig([lines("press e1"), lines("press e2"), lines("press e3"), lines("done")],
                     [.finished([]), .finished([]), .finished([]), .finished([.done(nil)])], hash: { _ in 7 })
         let session = r.session
         let run = Task { await session.run(request: "go") }
@@ -345,17 +346,41 @@ final class CommandSessionTests: XCTestCase {
     func testADifferentActionEachTurnKeepsGoing() async {
         let r = rig([lines("press e1"), lines("press e2"), lines("press e1"), lines("press e2"), lines("done")],
                     [.finished([]), .finished([]), .finished([]), .finished([]), .finished([.done(nil)])], hash: { $0 })
-        let final = await r.session.run(request: "go")
+        let final = await runExpectingNoQuestion(r)
         XCTAssertEqual(final, .done(nil))
         XCTAssertFalse(asking(r))
         XCTAssertFalse(r.client.all.contains { $0.state.contains { $0.hasPrefix("repeated") } })
+    }
+
+    /// Walking a list repeats the same key on a changing screen: neither the nudge nor the question.
+    /// Mutation: dropping the `isNavigation` early return in `noteActions` -> RED.
+    func testThreeTurnsOfNavigationKeysOnAChangingScreenDoNotAsk() async {
+        let r = rig([lines("key down"), lines("key down"), lines("key down"), lines("key down"), lines("done")],
+                    [.finished([]), .finished([]), .finished([]), .finished([]), .finished([.done(nil)])], hash: { $0 })
+        let final = await runExpectingNoQuestion(r)
+        XCTAssertEqual(final, .done(nil))
+        XCTAssertFalse(asking(r))
+        XCTAssertFalse(r.client.all.contains { $0.state.contains { $0.hasPrefix("repeated") } })
+    }
+
+    /// A key that is not navigation still counts. Mutation: treating every `key` as navigation -> RED.
+    func testRepeatedNonNavigationKeysStillAsk() async {
+        let r = rig([lines("key enter"), lines("key enter"), lines("key enter"), lines("done")],
+                    [.finished([]), .finished([]), .finished([]), .finished([.done(nil)])], hash: { $0 })
+        let session = r.session
+        let run = Task { await session.run(request: "go") }
+        let stuck = L10nKey.commandStuck.text
+        await r.states.until { $0.contains(.asking(stuck)) }
+        XCTAssertTrue(r.states.all.contains(.asking(stuck)))
+        await session.answer("x")
+        _ = await run.value
     }
 
     /// Mutation: removing the `actionRuns == 2` state line -> RED.
     func testTheSecondIdenticalRunTellsTheModel() async {
         let r = rig([lines("press e24"), lines("  press e24 "), lines("press e5"), lines("done")],
                     [.finished([]), .finished([]), .finished([]), .finished([.done(nil)])], hash: { $0 })
-        _ = await r.session.run(request: "go")
+        _ = await runExpectingNoQuestion(r)
         XCTAssertFalse(r.client.all[1].state.contains { $0.hasPrefix("repeated") })
         XCTAssertEqual(r.client.all[2].state.last, CommandSession.repeatedActions)
         XCTAssertFalse(r.client.all[3].state.contains { $0.hasPrefix("repeated") })
@@ -410,7 +435,7 @@ final class CommandSessionTests: XCTestCase {
                      .events([.done(lines: 0)]), lines("done")],
                     [.finished([]), .finished([]), .finished([]), .finished([.done(nil)])],
                     hash: { $0 >= 12 ? $0 : 7 })
-        let final = await r.session.run(request: "go")
+        let final = await runExpectingNoQuestion(r)
         XCTAssertEqual(final, .done(nil))
         XCTAssertFalse(r.states.all.contains { if case .asking = $0 { return true } else { return false } })
     }
@@ -441,6 +466,21 @@ final class CommandSessionTests: XCTestCase {
         let final = await r.session.run(request: "go")
         XCTAssertEqual(final, .done("ok"))
         XCTAssertEqual(r.client.all.count, 1)
+    }
+
+    /// Runs to the end without ever hanging on a wrongly firing question: waits (3 s cap) for a question or the end;
+    /// a question is answered and fails the test.
+    private func runExpectingNoQuestion(_ r: Rig, file: StaticString = #filePath, line: UInt = #line) async -> SessionState {
+        let session = r.session
+        let run = Task { await session.run(request: "go") }
+        await r.states.until { states in
+            states.contains { if case .asking = $0 { return true }; if case .done = $0 { return true }; return false }
+        }
+        if asking(r) {
+            XCTFail("the session asked the user", file: file, line: line)
+            await session.answer("x")
+        }
+        return await run.value
     }
 
     private func asking(_ r: Rig) -> Bool {
@@ -506,9 +546,10 @@ final class CommandSessionTests: XCTestCase {
         _ = await run.value
     }
 
+    /// Distinct lines each turn, so the repeat guard stays out of it.
     /// Mutation: ignoring `skeleton` (cut disables the check again) -> RED.
     func testACutWalkFallsBackToTheSkeletonForTheStuckCheck() async {
-        let r = rig([lines("press e1"), lines("press e1"), lines("press e1"), lines("done")],
+        let r = rig([lines("press e1"), lines("press e2"), lines("press e3"), lines("done")],
                     [.finished([]), .finished([]), .finished([]), .finished([.done(nil)])],
                     hash: { $0 }, cut: true, skeleton: { _ in 5 })
         let session = r.session
@@ -524,7 +565,7 @@ final class CommandSessionTests: XCTestCase {
         let r = rig([lines("press e1"), lines("press e2"), lines("press e3"), lines("press e4"), lines("done")],
                     [.finished([]), .finished([]), .finished([]), .finished([]), .finished([.done(nil)])],
                     hash: { _ in 7 }, cut: true, skeleton: { $0 })
-        let final = await r.session.run(request: "go")
+        let final = await runExpectingNoQuestion(r)
         XCTAssertEqual(final, .done(nil))
         XCTAssertFalse(asking(r))
     }
