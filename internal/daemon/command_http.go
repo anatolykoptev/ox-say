@@ -218,16 +218,19 @@ func (d *Daemon) handleCommandTurn(w http.ResponseWriter, r *http.Request) {
 	_ = out.rc.Flush()
 
 	start := time.Now()
-	run, err := d.runCommandTurn(ctx, turn.Chat(), out)
+	chat := turn.Chat()
+	run, err := d.runCommandTurn(ctx, chat, out)
 	outcome := d.finishCommandTurn(ctx, out, run.lines, err)
 	took := time.Since(start)
 	first := int64(-1)
 	if run.lines > 0 {
 		first = run.firstLine.Milliseconds()
 	}
-	d.cmd.stats.add(commandTurnStat{At: start.UnixMilli(), Outcome: outcome, Lines: run.lines, FirstLineMS: first, TotalMS: took.Milliseconds(), Retries: run.retries})
+	d.cmd.stats.add(commandTurnStat{At: start.UnixMilli(), Outcome: outcome, Lines: run.lines, FirstLineMS: first, TotalMS: took.Milliseconds(), Retries: run.retries, Skipped: run.skippedCounts()})
 	d.log.Info("command turn", slog.Int("lines", run.lines), slog.Duration("took", took), slog.String("outcome", outcome),
-		slog.String("mode", turn.Mode), slog.Int("image_bytes", imageBytes))
+		slog.String("mode", turn.Mode), slog.Int("image_bytes", imageBytes),
+		slog.String("model", run.model), slog.Int("attempts", run.attempts), slog.String("skipped", run.skippedLog()),
+		slog.Int("prompt_bytes", commandPromptBytes(chat)), slog.Duration("first_line", run.firstLine))
 }
 
 // commandReject is a refusal of the request: Code is the JSON error code of a 413, Msg the message of a 400.
@@ -372,6 +375,8 @@ func (d *Daemon) runCommandTurn(ctx context.Context, req meeting.Request, out co
 	nModels := max(len(d.commandModels()), 1)
 	for attempt := 0; ; attempt++ {
 		var split command.Splitter // a failed attempt's half line is dropped with it
+		run.attempts++
+		run.model = d.commandModelID(provider.model)
 		err := provider.stream(ctx, req, func() {}, func(chunk string) { emit(split.Feed(chunk)) })
 		if err == nil {
 			// Only a whole reply flushes its last line: a cut-off one could be a half command.
@@ -382,6 +387,7 @@ func (d *Daemon) runCommandTurn(ctx context.Context, req meeting.Request, out co
 		if run.lines == 0 && ctx.Err() == nil && (busy || commandUnreachable(err) || errors.Is(err, meeting.ErrTruncated)) && provider.model+1 < nModels && d.commandSeparate() {
 			// The next model of the fallback list answers this turn at once, no wait: nothing has been sent. A reply
 			// cut at the token limit before its first line (a reasoning model that spent the budget) counts too.
+			run.skip(commandSkipReason(err))
 			provider.model++
 			run.retries++
 			attempt--
@@ -432,4 +438,22 @@ func (d *Daemon) finishCommandTurn(ctx context.Context, out commandEventWriter, 
 	}
 	out.sendJSON("error", map[string]string{"error": "model_error"})
 	return "model_error"
+}
+
+// commandModelID is the id of the idx-th model of the command fallback list, or "local" when command turns use the
+// notes model.
+func (d *Daemon) commandModelID(idx int) string {
+	if ext := d.commandPinnedExternal(idx); ext != nil {
+		return ext.Model
+	}
+	return "local"
+}
+
+// commandPromptBytes is the size of the request's text: system, user and history. The image is counted apart.
+func commandPromptBytes(req meeting.Request) int {
+	n := len(req.System) + len(req.User) + len(req.Assistant) + len(req.Then)
+	for _, m := range req.History {
+		n += len(m.Content)
+	}
+	return n
 }
