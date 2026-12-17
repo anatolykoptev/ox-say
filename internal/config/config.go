@@ -206,11 +206,18 @@ type Config struct {
 	NotesModelID string
 	// NotesKeyFile is OX_SAY_NOTES_KEY_FILE: a file holding NotesURL's bearer, read per call. Optional: a server
 	// without auth needs none.
-	NotesKeyFile  string
-	NotesIdleStop time.Duration // OX_SAY_NOTES_IDLE_STOP_SECS
-	DiarBin       string        // OX_SAY_DIAR_BIN: path to ox-diar (speaker diarization)
-	CleanBin      string        // OX_SAY_CLEAN_BIN: path to ox-clean (voice cleanup)
-	AECBin        string        // OX_SAY_AEC_BIN: path to ox-aec (meeting echo cancellation)
+	NotesKeyFile string
+	// CommandURL, CommandModelID and CommandKeyFile (OX_SAY_COMMAND_URL, OX_SAY_COMMAND_MODEL_ID,
+	// OX_SAY_COMMAND_KEY_FILE) pin the model server command-mode turns call, apart from the notes model: a small
+	// local model or a cloud model reached through a loopback gateway. Same rules as the notes trio (loopback URL,
+	// the model id required with it, optional key file read per call). Unset, a command turn uses the notes model.
+	CommandURL     string
+	CommandModelID string
+	CommandKeyFile string
+	NotesIdleStop  time.Duration // OX_SAY_NOTES_IDLE_STOP_SECS
+	DiarBin        string        // OX_SAY_DIAR_BIN: path to ox-diar (speaker diarization)
+	CleanBin       string        // OX_SAY_CLEAN_BIN: path to ox-clean (voice cleanup)
+	AECBin         string        // OX_SAY_AEC_BIN: path to ox-aec (meeting echo cancellation)
 
 	// NotesPackagedBin is the ox-llm the release package stages in the engine
 	// dir, never the OX_SAY_NOTES_BIN override: its presence is the package
@@ -292,6 +299,9 @@ var flagNames = map[string]string{
 	"notes-url":         "OX_SAY_NOTES_URL",
 	"notes-model-id":    "OX_SAY_NOTES_MODEL_ID",
 	"notes-key-file":    "OX_SAY_NOTES_KEY_FILE",
+	"command-url":       "OX_SAY_COMMAND_URL",
+	"command-model-id":  "OX_SAY_COMMAND_MODEL_ID",
+	"command-key-file":  "OX_SAY_COMMAND_KEY_FILE",
 	"models-from":       "OX_SAY_MODELS_FROM",
 	"notes-idle-stop":   "OX_SAY_NOTES_IDLE_STOP_SECS",
 	"diar-bin":          "OX_SAY_DIAR_BIN",
@@ -637,6 +647,16 @@ func loadNotes(c *Config, get func(string) string, engineDir string) error {
 			return err
 		}
 	}
+	if c.CommandURL = get("OX_SAY_COMMAND_URL"); c.CommandURL != "" {
+		c.CommandModelID = get("OX_SAY_COMMAND_MODEL_ID")
+		if c.CommandModelID != "" && strings.Trim(strings.ReplaceAll(c.CommandModelID, ",", ""), " \t") == "" {
+			return fmt.Errorf("config: OX_SAY_COMMAND_MODEL_ID %q has no model id: want one or more comma-separated ids", c.CommandModelID)
+		}
+		if c.CommandURL, err = pinnedServer("OX_SAY_COMMAND_URL", c.CommandURL, "OX_SAY_COMMAND_MODEL_ID", c.CommandModelID); err != nil {
+			return err
+		}
+		c.CommandKeyFile = get("OX_SAY_COMMAND_KEY_FILE")
+	}
 	idle, err := intVar(get("OX_SAY_NOTES_IDLE_STOP_SECS"), DefaultNotesIdleStop)
 	if err != nil {
 		return fmt.Errorf("config: OX_SAY_NOTES_IDLE_STOP_SECS: %w", err)
@@ -653,24 +673,34 @@ func loadNotes(c *Config, get func(string) string, engineDir string) error {
 // pinned server for a model of its own choosing — and an optional key file. The URL is stored without its trailing
 // slash: callers append /v1 themselves.
 func notesURL(c *Config, get func(string) string) error {
-	u, err := url.Parse(c.NotesURL)
+	var err error
+	c.NotesModelID = get("OX_SAY_NOTES_MODEL_ID")
+	if c.NotesURL, err = pinnedServer("OX_SAY_NOTES_URL", c.NotesURL, "OX_SAY_NOTES_MODEL_ID", c.NotesModelID); err != nil {
+		return err
+	}
+	c.NotesKeyFile = get("OX_SAY_NOTES_KEY_FILE")
+	return nil
+}
+
+// pinnedServer validates one pinned model server — a loopback base URL — and its model id (idVar names it; empty is
+// refused: the daemon never asks a pinned server for a model of its own choosing). It returns the URL without its trailing slash. Shared by the notes and the command-model settings.
+func pinnedServer(urlVar, raw, idVar, id string) (string, error) {
+	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return fmt.Errorf("config: OX_SAY_NOTES_URL %q: want an http(s) loopback URL like http://127.0.0.1:8098", c.NotesURL)
+		return "", fmt.Errorf("config: %s %q: want an http(s) loopback URL like http://127.0.0.1:8098", urlVar, raw)
 	}
 	switch u.Hostname() {
 	case "127.0.0.1", "::1", "localhost":
 	default:
-		return fmt.Errorf("config: OX_SAY_NOTES_URL %q: only loopback hosts (127.0.0.1, ::1, localhost) are allowed", c.NotesURL)
+		return "", fmt.Errorf("config: %s %q: only loopback hosts (127.0.0.1, ::1, localhost) are allowed", urlVar, raw)
 	}
 	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return fmt.Errorf("config: OX_SAY_NOTES_URL %q: want the server base only, without a path, query or fragment", c.NotesURL)
+		return "", fmt.Errorf("config: %s %q: want the server base only, without a path, query or fragment", urlVar, raw)
 	}
-	if c.NotesModelID = get("OX_SAY_NOTES_MODEL_ID"); c.NotesModelID == "" {
-		return fmt.Errorf("config: OX_SAY_NOTES_URL needs OX_SAY_NOTES_MODEL_ID, the model the server serves")
+	if id == "" {
+		return "", fmt.Errorf("config: %s needs %s, the model the server serves", urlVar, idVar)
 	}
-	c.NotesKeyFile = get("OX_SAY_NOTES_KEY_FILE")
-	c.NotesURL = strings.TrimSuffix(c.NotesURL, "/")
-	return nil
+	return strings.TrimSuffix(raw, "/"), nil
 }
 
 // Codes for why the notes engine is unavailable. engine_missing: this install

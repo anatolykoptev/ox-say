@@ -97,6 +97,8 @@ public struct CommandObservation<Element: Equatable> {
     static var maxSelected: Int { 200 }
     /// A text field's current value is shown cut to this many characters (full text is a later `read`).
     static var maxValue: Int { 60 }
+    /// A placeholder hint on an empty text field is cut shorter: it is a hint, not content.
+    static var maxPlaceholder: Int { 30 }
     static var maxMenus: Int { 12 }
 
     public let text: String
@@ -240,57 +242,79 @@ public struct CommandObservation<Element: Equatable> {
     ///   - now: a monotonic clock in seconds; the time limit is measured on it.
     public static func build<Source: AXNodeSource>(
         source: Source, appName: String, windows: [Element], focusedWindow: Element?,
-        focusedElement: Element?, selectedText: String?, menuBar: Element? = nil, bundleID: String? = nil,
+        focusedElement: Element?, selectedText: String?, menuBar: Element? = nil, mainWindow: Element? = nil,
+        bundleID: String? = nil,
         limits: CommandObservationLimits = .standard, now: () -> TimeInterval
     ) -> CommandObservation where Source.Element == Element {
         // A secrets app is not read at all; a private window is read only for its title.
         if ConfirmPolicy.isWithheld(bundleID: bundleID, windowTitle: nil) { return withheld(bundleID: bundleID) }
-        let rootElement = focusedWindow ?? windows.first
-        // The walked window is read once: the header and the walk share it.
-        let rootRead = rootElement.flatMap { source.read($0) }
+        // Only real windows are listed or walked: Finder also lists an untitled AXScrollArea pseudo-window, and
+        // during an inline rename the focused "window" can be that one.
+        func isRealWindow(_ read: AXNodeRead<Element>?) -> Bool { read?.role == nil || read?.role == "AXWindow" }
+        let started = now()
+        var rootElement = focusedWindow ?? windows.first
+        var rootRead = rootElement.flatMap { source.read($0) }
         if ConfirmPolicy.isWithheld(bundleID: bundleID, windowTitle: rootRead.map(labelOf)) { return withheld() }
-        let titles = windows.prefix(maxWindows).map { w in
-            let title = clean((w == rootElement ? rootRead : source.read(w)).map(labelOf) ?? "")
-            return ConfirmPolicy.isWithheld(bundleID: nil, windowTitle: title) ? "\"[private]\"" : quoted(title)
-        }
         var seen = 0
         var cut: CommandObservationCut?
         var candidates: [Candidate] = []
         var collector = AgentChatCollector<Element>(focusedElement: focusedElement)
         var windowFrame: CGRect?
-        let started = now()
-        var stack: [Pending] = []
-        if let root = focusedWindow ?? windows.first {
-            stack.append(Pending(element: root, parent: nil, inFocus: false, isRoot: true, agent: .init()))
+        for attempt in 0..<2 {
+            seen = 0
+            cut = nil
+            candidates = []
+            collector = AgentChatCollector<Element>(focusedElement: focusedElement)
+            windowFrame = nil
+            var stack: [Pending] = []
+            if let root = rootElement {
+                stack.append(Pending(element: root, parent: nil, inFocus: false, isRoot: true, agent: .init()))
+            }
+            while let item = stack.popLast() {
+                if seen >= limits.nodes { cut = .nodeLimit; break }
+                if now() - started >= limits.seconds { cut = .time; break }
+                seen += 1
+                guard let node = item.isRoot ? rootRead : source.read(item.element) else { continue }
+                let inFocus = item.inFocus || item.element == focusedElement
+                let agent = collector.visit(element: item.element, node: node, inherited: item.agent,
+                                            isRoot: item.isRoot, sequence: seen)
+                var parent = item.parent
+                if item.isRoot {
+                    windowFrame = node.frame
+                } else if let candidate = candidate(of: node, element: item.element, inFocus: inFocus,
+                                                    parent: item.parent, window: windowFrame) {
+                    candidates.append(candidate)
+                    candidates[candidates.count - 1].sequence = seen
+                    parent = candidates.count - 1
+                }
+                // A container wholly outside the window (scrolled away) has nothing to show: its children are not read.
+                // Inside a titled chat panel the walk goes on: a background chat is off-window and still has to be found.
+                if !item.isRoot, !inFocus, agent.panel == nil, let window = windowFrame, window.width > 0, window.height > 0,
+                   let frame = node.frame, frame.width > 0, frame.height > 0 {
+                    let overlap = window.intersection(frame)
+                    if overlap.isNull || overlap.width <= 0 || overlap.height <= 0 { continue }
+                }
+                for child in node.children.reversed() {
+                    stack.append(Pending(element: child, parent: parent, inFocus: inFocus, isRoot: false, agent: agent))
+                }
+            }
+            // A focused pseudo-window (not an AXWindow, or untitled with nothing in it) is not the screen: walk the
+            // app's main window, else its first real window, once.
+            let pseudo = !isRealWindow(rootRead) || (rootRead.map(labelOf)?.isEmpty != false && candidates.isEmpty)
+            guard attempt == 0, pseudo else { break }
+            let alternate = [mainWindow].compactMap { $0 }.first { $0 != rootElement && isRealWindow(source.read($0)) }
+                ?? windows.first { $0 != rootElement && source.read($0)?.role == "AXWindow" }
+            guard let alternate, let read = source.read(alternate) else { break }
+            if ConfirmPolicy.isWithheld(bundleID: bundleID, windowTitle: labelOf(read)) { return withheld() }
+            rootElement = alternate
+            rootRead = read
         }
-        while let item = stack.popLast() {
-            if seen >= limits.nodes { cut = .nodeLimit; break }
-            if now() - started >= limits.seconds { cut = .time; break }
-            seen += 1
-            guard let node = item.isRoot ? rootRead : source.read(item.element) else { continue }
-            let inFocus = item.inFocus || item.element == focusedElement
-            let agent = collector.visit(element: item.element, node: node, inherited: item.agent, isRoot: item.isRoot,
-                                    sequence: seen)
-            var parent = item.parent
-            if item.isRoot {
-                windowFrame = node.frame
-            } else if let candidate = candidate(of: node, element: item.element, inFocus: inFocus,
-                                                parent: item.parent, window: windowFrame) {
-                candidates.append(candidate)
-                candidates[candidates.count - 1].sequence = seen
-                parent = candidates.count - 1
-            }
-            // A container wholly outside the window (scrolled away) has nothing to show: its children are not read.
-            // Inside a titled chat panel the walk goes on: a background chat is off-window and still has to be found.
-            if !item.isRoot, !inFocus, agent.panel == nil, let window = windowFrame, window.width > 0, window.height > 0,
-               let frame = node.frame, frame.width > 0, frame.height > 0 {
-                let overlap = window.intersection(frame)
-                if overlap.isNull || overlap.width <= 0 || overlap.height <= 0 { continue }
-            }
-            for child in node.children.reversed() {
-                stack.append(Pending(element: child, parent: parent, inFocus: inFocus, isRoot: false, agent: agent))
-            }
-        }
+        let titles = windows.lazy.compactMap { w -> String? in
+            let read = w == rootElement ? rootRead : source.read(w)
+            guard w == rootElement || isRealWindow(read) else { return nil }
+            let title = clean(read.map(labelOf) ?? "")
+            return ConfirmPolicy.isWithheld(bundleID: nil, windowTitle: title) ? "\"[private]\"" : quoted(title)
+        }.prefix(maxWindows).map { $0 }
         var skeleton: Int?
         if cut != nil {
             var hasher = Hasher()
@@ -326,6 +350,18 @@ public struct CommandObservation<Element: Equatable> {
             if let f = focusedElement, c.element == f { focusedID = id }
             if !c.label.isEmpty { byLabel[c.label, default: []].append(elements.count - 1) }
             lines.append(String(repeating: "  ", count: min(d, maxIndent)) + "\(id) \(c.role) \(quoted(c.label))" + c.state)
+        }
+        // A text field with keyboard focus outside the walked window (Finder's rename editor) is printed last so the
+        // model can type into it.
+        if focusedID == "none", let field = focusedElement, let node = source.read(field),
+           let role = node.role, commandTextRoles.contains(role) {
+            let label = labelOf(node)
+            elements.append(field)
+            labels.append(label)
+            roles.append(role)
+            focusedID = "e\(elements.count)"
+            if !label.isEmpty { byLabel[label, default: []].append(elements.count - 1) }
+            lines.append("\(focusedID) \(role) \(quoted(label))" + stateOf(node, role: role) + " [editing]")
         }
         let selected = selectedText.map { String(collapse($0).prefix(maxSelected)) } ?? ""
         let agent = collector.finish(idOf: { _, sequence in idBySequence[sequence] })
@@ -399,9 +435,22 @@ public struct CommandObservation<Element: Equatable> {
     /// The text after a node's label. A secure field's value is never read into the text.
     private static func stateOf(_ node: AXNodeRead<Element>, role: String) -> String {
         var out = ""
-        if commandTextRoles.contains(role), let value = node.value, !value.isEmpty {
+        if commandTextRoles.contains(role) {
+            let value = node.value ?? ""
+            let hint = node.placeholder.map(collapse) ?? ""
             if isSecure(node) {
-                out += " = ***"
+                if !value.isEmpty { out += " = ***" }
+            } else if value.isEmpty || (!hint.isEmpty && collapse(value) == hint) {
+                // A placeholder is not typed text: a field showing it (or nothing) is empty.
+                if !hint.isEmpty {
+                    // The label already carries the placeholder when the field has no title or description.
+                    let cut = String(hint.prefix(maxPlaceholder)).trimmingCharacters(in: .whitespaces)
+                    if labelOf(node) != clean(hint) {
+                        out += " (empty; placeholder " + quoted(cut + (hint.count > maxPlaceholder ? "…" : "")) + ")"
+                    } else if !value.isEmpty {
+                        out += " (empty)"
+                    }
+                }
             } else if case let shown = collapse(String(value.prefix(maxValue * 4))), !shown.isEmpty {
                 // Cut by characters (Cyrillic-safe), after a bounded pre-cut so a whole document is not collapsed.
                 out += " = " + quoted(String(shown.prefix(maxValue)).trimmingCharacters(in: .whitespaces)

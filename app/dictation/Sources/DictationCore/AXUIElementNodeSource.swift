@@ -78,7 +78,7 @@ public struct AXUIElementNodeSource: AXNodeSource {
     /// The anchors an observation starts from, for one app. Windows, the focused window
     /// and the focused element (nil when the app publishes none).
     public static func anchors(pid: pid_t) -> (windows: [AXElementHandle], focusedWindow: AXElementHandle?,
-                                               focusedElement: AXElementHandle?) {
+                                               focusedElement: AXElementHandle?, mainWindow: AXElementHandle?) {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, timeout)
         func element(_ name: String) -> AXElementHandle? {
@@ -90,7 +90,8 @@ public struct AXUIElementNodeSource: AXNodeSource {
         var list: CFTypeRef?
         let windows = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &list) == .success
             ? (list as? [AXUIElement] ?? []).map(AXElementHandle.init) : []
-        return (windows, element(kAXFocusedWindowAttribute), element(kAXFocusedUIElementAttribute))
+        return (windows, element(kAXFocusedWindowAttribute), element(kAXFocusedUIElementAttribute),
+                element(kAXMainWindowAttribute))
     }
 }
 
