@@ -97,6 +97,8 @@ public struct CommandObservation<Element: Equatable> {
     static var maxSelected: Int { 200 }
     /// A text field's current value is shown cut to this many characters (full text is a later `read`).
     static var maxValue: Int { 60 }
+    /// A placeholder hint on an empty text field is cut shorter: it is a hint, not content.
+    static var maxPlaceholder: Int { 30 }
     static var maxMenus: Int { 12 }
 
     public let text: String
@@ -398,9 +400,22 @@ public struct CommandObservation<Element: Equatable> {
     /// The text after a node's label. A secure field's value is never read into the text.
     private static func stateOf(_ node: AXNodeRead<Element>, role: String) -> String {
         var out = ""
-        if commandTextRoles.contains(role), let value = node.value, !value.isEmpty {
+        if commandTextRoles.contains(role) {
+            let value = node.value ?? ""
+            let hint = node.placeholder.map(collapse) ?? ""
             if isSecure(node) {
-                out += " = ***"
+                if !value.isEmpty { out += " = ***" }
+            } else if value.isEmpty || (!hint.isEmpty && collapse(value) == hint) {
+                // A placeholder is not typed text: a field showing it (or nothing) is empty.
+                if !hint.isEmpty {
+                    // The label already carries the placeholder when the field has no title or description.
+                    let cut = String(hint.prefix(maxPlaceholder)).trimmingCharacters(in: .whitespaces)
+                    if labelOf(node) != clean(hint) {
+                        out += " (empty; placeholder " + quoted(cut + (hint.count > maxPlaceholder ? "…" : "")) + ")"
+                    } else if !value.isEmpty {
+                        out += " (empty)"
+                    }
+                }
             } else if case let shown = collapse(String(value.prefix(maxValue * 4))), !shown.isEmpty {
                 // Cut by characters (Cyrillic-safe), after a bounded pre-cut so a whole document is not collapsed.
                 out += " = " + quoted(String(shown.prefix(maxValue)).trimmingCharacters(in: .whitespaces)
