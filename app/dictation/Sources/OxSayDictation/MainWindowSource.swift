@@ -490,6 +490,10 @@ final class MainWindowSource {
         a.showCueCard = { [weak self] in self?.host.showCueCard() }
         a.setHintsOn = { [weak self] on in self?.host.liveHints.setOn(on) }
         a.setCommandMode = { [weak self] on in self?.setCommandMode(on) }
+        a.setCommandSpeak = { [weak self] on in
+            guard let self else { return }
+            CommandModeSettings.setSpeakAnswers(on, self.host.defaults)
+        }
         a.setCommandHook = { [weak self] hook, text in
             guard let self else { return }
             switch hook {
@@ -1054,7 +1058,8 @@ final class MainWindowSource {
             about: AboutValues(version: AboutPanel.appVersion, engineRunning: false, startAtLogin: false),
             command: CommandSettingsValues(enabled: CommandSettings.enabledCopy(host.defaults), verified: false,
                                            startHook: CommandModeSettings.startHook(host.defaults),
-                                           endHook: CommandModeSettings.endHook(host.defaults)),
+                                           endHook: CommandModeSettings.endHook(host.defaults),
+                                           speakAnswers: CommandModeSettings.speakAnswers(host.defaults)),
             hintsOn: host.liveHints.isOn)
     }
 }

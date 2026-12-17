@@ -277,6 +277,8 @@ public struct MainWindowActions {
     public var setCommandMode: (Bool) -> Void = { _ in }
     /// A hook command of the Command mode section was edited (the app stores it).
     public var setCommandHook: (CommandHook, String) -> Void = { _, _ in }
+    /// "Speak command answers" was switched (the app stores it).
+    public var setCommandSpeak: (Bool) -> Void = { _ in }
     public var dismissNotice: () -> Void = {}
     /// The search field's text, as typed (the app debounces, cancels and retries).
     public var searchTyped: (String) -> Void = { _ in }
