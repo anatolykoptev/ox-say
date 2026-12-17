@@ -56,5 +56,9 @@
  "vscode_chats": {
   "risky": [],
   "text": "frontmost: Code\nwindows: \"main.go\"; \"Finder\"\nfocused: none\nselected text: none\nchats: \"alpha-svc\" [busy]; \"beta-tool\"\ntree:\n  e1 AXMenuBar \"\"\n    e2 AXMenuBarItem \"File\"\n    e3 AXMenuBarItem \"Edit\"\n    e4 AXMenuBarItem \"Selection\"\n    e5 AXMenuBarItem \"View\"\n    e6 AXMenuBarItem \"Go\"\n    e7 AXMenuBarItem \"Run\"\n    e8 AXMenuBarItem \"Terminal\"\n    e9 AXMenuBarItem \"Help\"\n  e10 AXOutline \"Explorer\"\n    e11 AXRow \"main.go\"\n    e12 AXRow \"server.go\"\n  e13 AXTextArea \"Editor\"\n  e14 AXRadioButton \"alpha-svc, Editor Group 1\"\n  e15 AXRadioButton \"beta-tool, Editor Group 1\"\n  e16 AXGroup \"alpha-svc\"\n    e17 AXTextArea \"Message input\"\n    e18 AXButton \"Send message\""
+ },
+ "vscode_agents": {
+  "risky": [],
+  "text": "frontmost: Code\nwindows: \"main.go\"; \"Finder\"\nfocused: none\nselected text: none\nchats: \"Agent 1\"; \"Agent 2\"\ntree:\n  e1 AXMenuBar \"\"\n    e2 AXMenuBarItem \"File\"\n    e3 AXMenuBarItem \"Edit\"\n    e4 AXMenuBarItem \"Selection\"\n    e5 AXMenuBarItem \"View\"\n    e6 AXMenuBarItem \"Go\"\n    e7 AXMenuBarItem \"Run\"\n    e8 AXMenuBarItem \"Terminal\"\n    e9 AXMenuBarItem \"Help\"\n  e10 AXOutline \"Explorer\"\n    e11 AXRow \"main.go\"\n    e12 AXRow \"server.go\"\n    e13 AXRow \"README.md\"\n    e14 AXRow \"go.mod\"\n  e15 AXTextArea \"Editor\"\n  e16 AXGroup \"Agent 1\"\n    e17 AXStaticText \"idle\"\n    e18 AXTextArea \"Agent 1 chat input\"\n    e19 AXButton \"Send to Agent 1\"\n  e20 AXGroup \"Agent 2\"\n    e21 AXStaticText \"idle\"\n    e22 AXTextArea \"Agent 2 chat input\"\n    e23 AXButton \"Send to Agent 2\""
  }
 }
