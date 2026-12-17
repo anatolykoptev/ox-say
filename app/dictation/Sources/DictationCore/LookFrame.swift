@@ -95,6 +95,12 @@ public struct LookAnchor: Equatable {
     }
 }
 
+extension LookAnchor {
+    /// True when the element the system hit-tests at the point belongs to another process than the looked-at app.
+    /// An unknown owner (`nil`: nothing there) is not a cover.
+    public func isCovered(hitPID: Int32?) -> Bool { hitPID.map { $0 != pid } ?? false }
+}
+
 public enum LookRender {
     /// Downscales `image` to the frame's output size and rings the cursor in red when it is
     /// over the window. nil only when no bitmap context can be made.

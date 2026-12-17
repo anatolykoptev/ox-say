@@ -236,6 +236,7 @@ final class CommandLookPointer: @unchecked Sendable, PointTarget {
 
     /// A new run starts without a look: a click must follow a look of its own run.
     func clear() { set(nil) }
+    func invalidate() { clear() }
 
     private static let climb = 3
     /// Ancestors that hold a whole area, not the control under the point: their labels say nothing about it.
@@ -247,7 +248,10 @@ final class CommandLookPointer: @unchecked Sendable, PointTarget {
         guard let anchor, let front = NSWorkspace.shared.frontmostApplication,
               let point = anchor.point(x: x, y: y, windowNow: Self.onScreenFrame(of: anchor.windowID),
                                        frontPID: front.processIdentifier) else { return .staleLook }
-        return .point(point, hits: Self.hits(at: point, pid: front.processIdentifier))
+        switch Self.hits(at: point) {
+        case .none: return .point(point, hits: [])
+        case .some(let (pid, hits)): return anchor.isCovered(hitPID: pid) ? .covered : .point(point, hits: hits)
+        }
     }
 
     /// The window's current bounds (global, top-left); nil when it is no longer on screen.
@@ -258,27 +262,31 @@ final class CommandLookPointer: @unchecked Sendable, PointTarget {
         return CGRect(dictionaryRepresentation: bounds as CFDictionary)
     }
 
-    /// The element at the point in the app, then up to `climb` ancestors that are not whole areas, labelled the way
-    /// the observation labels them so the policy reads the same text it would for `press`.
-    private static func hits(at point: CGPoint, pid: pid_t) -> [ResolvedElement] {
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.5)
+    /// The topmost element at the point on the whole screen (whatever app owns it) with its owner, then up to
+    /// `climb` ancestors that are not whole areas, labelled the way the observation labels them so the policy reads
+    /// the same text it would for `press`. nil when nothing answers there.
+    private static func hits(at point: CGPoint) -> (pid: pid_t, hits: [ResolvedElement])? {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.5)
         var found: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &found) == .success, var element = found
-        else { return [] }
+        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &found) == .success, var element = found
+        else { return nil }
+        var owner: pid_t = 0
+        guard AXUIElementGetPid(element, &owner) == .success else { return nil }
         let source = AXUIElementNodeSource()
         var out: [ResolvedElement] = []
         for level in 0...climb {
             guard let node = source.read(AXElementHandle(element)) else { break }
             if level > 0, let role = node.role, areaRoles.contains(role) { break }
             let label = CommandObservation<AXElementHandle>.printedLabel(of: node)
-            out.append(ResolvedElement(id: "", label: label.isEmpty ? nil : label, role: node.role))
+            out.append(ResolvedElement(id: "", label: label.isEmpty ? nil : label, role: node.role,
+                                       description: node.description))
             var parent: CFTypeRef?
             guard AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &parent) == .success, let parent,
                   CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
             element = parent as! AXUIElement
         }
-        return out
+        return (owner, out)
     }
 }
 

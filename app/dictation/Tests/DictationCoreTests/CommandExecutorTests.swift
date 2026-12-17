@@ -46,6 +46,10 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
     var onResolve: (World, Int) -> Void = { _, _ in }
     var resolves = 0
     var clickPosts = true
+    var invalidations = 0
+    /// A real pointer forgets its look; off by default so one run can keep clicking in the older tests.
+    var forgetsLookOnInvalidate = false
+    func invalidate() { invalidations += 1; if forgetsLookOnInvalidate { pointResolution = .staleLook } }
 
     func resolve(x: Int, y: Int) -> PointResolution {
         resolves += 1
@@ -992,6 +996,39 @@ final class CommandExecutorClickTests: XCTestCase {
         let result = await w.executor().run(lines: ["click 500,500"])
         XCTAssertEqual(result.failure?.error, "click: " + ActionRefusal.secureField.message)
         XCTAssertEqual(w.calls, [])
+    }
+
+    /// Mutation: removing the `invalidate` call after an action in `execute` -> RED for every verb below.
+    func testEveryActionButLookAndTheQuietVerbsInvalidatesTheLook() async {
+        let acting = ["press e1", "text : hi", "key return", "set e3 : x", "focus e3", "menu File > New", "scroll e1 3",
+                      "open Notes", "click 500,500"]
+        for line in acting {
+            let w = world([ResolvedElement(id: "", label: "Canvas", role: "AXGroup")])
+            _ = await w.executor().run(lines: [line])
+            XCTAssertGreaterThan(w.invalidations, 0, line)
+        }
+        for line in ["say hi", "wait 1", "look", "done ok", "ask why"] {
+            let w = world([ResolvedElement(id: "", label: "Canvas", role: "AXGroup")])
+            _ = await w.executor().run(lines: [line])
+            XCTAssertEqual(w.invalidations, 0, line)
+        }
+    }
+
+    func testAClickAfterAnActionNeedsANewLook() async {
+        let w = world([ResolvedElement(id: "", label: "Canvas", role: "AXGroup")])
+        w.forgetsLookOnInvalidate = true
+        let result = await w.executor().run(lines: ["key return", "click 500,500"])
+        XCTAssertEqual(result.failure?.error, "click needs a fresh look")
+        XCTAssertFalse(w.calls.contains { $0.hasPrefix("click ") })
+    }
+
+    /// Mutation: dropping the `.covered` branch in `click` -> RED (a covered point reads as a stale look).
+    func testAClickUnderAnotherAppsWindowIsBlockedWithAReasonTheModelCanActOn() async {
+        let w = World()
+        w.pointResolution = .covered
+        let result = await w.executor().run(lines: ["click 500,500"])
+        XCTAssertEqual(result.failure?.error, "click blocked: another window covers that point; look again")
+        XCTAssertFalse(w.calls.contains { $0.hasPrefix("click ") })
     }
 
     /// Mutation: treating `.staleLook` as a point, or skipping the `guard` on the first resolve -> RED.
