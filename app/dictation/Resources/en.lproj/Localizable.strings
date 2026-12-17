@@ -1067,6 +1067,8 @@
 "settings.command.start_hook" = "Command to run when a command session starts";
 "settings.command.end_hook" = "Command to run when a command session ends";
 "settings.command.hooks_footer" = "The end command runs 10 minutes after the last turn. Leave a field empty to run nothing.";
+"settings.command.speak" = "Speak command answers";
+"settings.command.speak_footer" = "Answers and questions from command mode are also read aloud in your read-aloud voice. Speech stops when you speak, press a key or stop the run.";
 
 "command.stuck" = "Nothing seems to change. What should I do?";
 "command.repeated" = "The same step keeps failing. What should I do?";

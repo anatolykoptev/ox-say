@@ -13,6 +13,11 @@ public enum CommandModeSettings {
     public static func endHook(_ d: UserDefaults) -> String { d.string(forKey: endHookKey) ?? "" }
     public static func setStartHook(_ command: String, _ d: UserDefaults) { d.set(command, forKey: startHookKey) }
     public static func setEndHook(_ command: String, _ d: UserDefaults) { d.set(command, forKey: endHookKey) }
+
+    /// "Speak command answers": `say`, `ask` and `confirm` lines are also read aloud. On until the person turns it off.
+    public static let speakAnswersKey = "commandModeSpeakAnswers"
+    public static func speakAnswers(_ d: UserDefaults) -> Bool { d.object(forKey: speakAnswersKey) as? Bool ?? true }
+    public static func setSpeakAnswers(_ on: Bool, _ d: UserDefaults) { d.set(on, forKey: speakAnswersKey) }
 }
 
 public enum HookResult: Equatable {

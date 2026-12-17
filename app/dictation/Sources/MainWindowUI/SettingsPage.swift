@@ -286,6 +286,11 @@ struct SettingsPage: View {
                 Text(L10nKey.settingsCommandToggleFooter.text)
             }
             .disabled(!command.verified)
+            Toggle(isOn: Binding(get: { model.data.command.speakAnswers },
+                                 set: { model.data.command.speakAnswers = $0; model.actions.setCommandSpeak($0) })) {
+                Text(L10nKey.settingsCommandSpeak.text)
+                Text(L10nKey.settingsCommandSpeakFooter.text)
+            }
             LabeledContent {
                 Text(CommandShortcut.title).foregroundStyle(.secondary)
             } label: {

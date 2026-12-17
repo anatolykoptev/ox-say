@@ -299,6 +299,12 @@ struct CommandWorld: CommandEnvironment {
         }
         return snapshot
     }
+    /// The front context is one whose text is not read aloud (`CommandSpeechGate`).
+    var speechIsSecure: Bool {
+        let focus = self.focus
+        return CommandSpeechGate.isSecure(bundleID: frontmostBundleID, windowTitle: focus.windowTitle,
+                                          secureInput: isSecureInputOn, focusRole: focus.elementRole)
+    }
     var language: CommandLanguage { Locale.preferredLanguages.first?.lowercased().hasPrefix("ru") == true ? .ru : .en }
 }
 

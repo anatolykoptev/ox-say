@@ -1,4 +1,5 @@
 import AVFoundation
+import DictationCore
 
 /// Plays a synthesized WAV through the default output; pauses and resumes in
 /// place. Playing straight from memory, so there is no temp file to clean up.
@@ -91,3 +92,5 @@ final class AudioPlayer: NSObject, AVAudioPlayerDelegate {
         }
     }
 }
+
+extension AudioPlayer: CommandClipPlayer {}

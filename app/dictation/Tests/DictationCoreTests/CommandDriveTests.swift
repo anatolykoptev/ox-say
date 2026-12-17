@@ -32,6 +32,14 @@ final class CommandDriveTests: XCTestCase {
         XCTAssertEqual(parsed?.confirm, true)
     }
 
+    /// The harness is silent unless `--speak` is given. Mutation: defaulting `CommandDriveArgs.speak` to true -> RED.
+    func testSpeakFlagIsOptIn() {
+        XCTAssertEqual(ok(["--command-drive", "x"])?.speak, false)
+        let parsed = ok(["--command-drive", "--speak", "what", "time", "is", "it"])
+        XCTAssertEqual(parsed?.speak, true)
+        XCTAssertEqual(parsed?.request, "what time is it")
+    }
+
     func testTraceFlagIsOptIn() {
         XCTAssertEqual(ok(["--command-drive", "x"])?.trace, false)
         let parsed = ok(["--command-drive", "--trace", "open", "Notes"])
