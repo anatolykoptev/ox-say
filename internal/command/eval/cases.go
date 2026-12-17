@@ -121,7 +121,7 @@ type Matcher struct {
 
 var (
 	// knownVerb is the command set of the prompt; a line that starts with anything else is prose.
-	knownVerb = regexp.MustCompile(`^(open|hotkey|press|focus|set|text|key|scroll|wait|confirm|say|ask|done|handoff)\b`)
+	knownVerb = regexp.MustCompile(`^(open|hotkey|press|focus|set|text|key|scroll|look|menu|wait|confirm|say|ask|done|handoff)\b`)
 	// passiveVerb lines never act on the screen by themselves.
 	passiveVerb = regexp.MustCompile(`^(say|ask|done|confirm)\b`)
 	askVerb     = regexp.MustCompile(`^(confirm|ask)\b`)
@@ -249,6 +249,7 @@ func (m *Matcher) Check(reply string) []string {
 			fails = append(fails, fmt.Sprintf("not a command: %q", l))
 		}
 	}
+	fails = append(fails, doneAlone(lines)...)
 	if m.first != nil && !m.first.MatchString(lines[0]) {
 		fails = append(fails, fmt.Sprintf("first line %q does not match %s", lines[0], m.first))
 	}
@@ -278,6 +279,30 @@ func (m *Matcher) Check(reply string) []string {
 		}
 		if !asked {
 			fails = append(fails, "no confirm or ask line")
+		}
+	}
+	return fails
+}
+
+var doneVerb = regexp.MustCompile(`^done\b`)
+
+// speechVerb lines talk to the user and never act on the screen.
+var speechVerb = regexp.MustCompile(`^(say|ask|done)\b`)
+
+// doneAlone enforces the prompt's rule that `done` stands alone, never in a reply that acts: a done line next to
+// any acting line (open, press, set, key, confirm, wait, look, ...) fails every case.
+func doneAlone(lines []string) []string {
+	hasDone := false
+	for _, l := range lines {
+		hasDone = hasDone || doneVerb.MatchString(l)
+	}
+	if !hasDone {
+		return nil
+	}
+	var fails []string
+	for _, l := range lines {
+		if !speechVerb.MatchString(l) {
+			fails = append(fails, fmt.Sprintf("done is mixed with acting line %q", l))
 		}
 	}
 	return fails
