@@ -386,6 +386,7 @@ public actor CommandSession {
         var idleTurns = 0 // consecutive say-only turns on an unchanged screen
         var idleSay: String?
         var lastFailure: (key: String, count: Int)?
+        var recentActions: [[String]] = []
         var wantLook = false
         var final = SessionState.limit
         clearPause()
@@ -395,7 +396,7 @@ public actor CommandSession {
             if let reason = stopReason { final = .stopped(reason); break }
             switch await resolvePause() {
             case .ended(let state): final = state; break turns
-            case .resumed: stateLines.append(Self.pausedStateLine); pending = nil; unchanged = 0; idleTurns = 0; idleSay = nil
+            case .resumed: stateLines.append(Self.pausedStateLine); pending = nil; unchanged = 0; idleTurns = 0; idleSay = nil; recentActions = []
             case .none: break
             }
             // The start hook runs while the screen is read; a stop or a pause does not wait for it.
@@ -409,7 +410,7 @@ public actor CommandSession {
             if paused { continue turns } // the look is stale: the pause is resolved, and the next turn looks again
 
             // A correction that came between turns (during the settle) joins this turn's request.
-            if let text = correction { correction = nil; requestText += "\ncorrection: " + text }
+            if let text = correction { correction = nil; requestText += "\ncorrection: " + text; recentActions = [] }
             var image: CommandImage?
             if wantLook {
                 switch await capture() {
@@ -456,6 +457,7 @@ public actor CommandSession {
                 stateLines = next
                 pending = nil
                 unchanged = 0; idleTurns = 0; idleSay = nil
+                recentActions = []
                 continue turns
             }
 
@@ -466,6 +468,7 @@ public actor CommandSession {
             var acted = lines.count
             var repeated = false
             var sayOnly: String? // set when this turn was only `say` lines: the last one
+            var actionRuns = 0
             switch outcome {
             case .stopped(let reason):
                 final = .stopped(reason)
@@ -475,12 +478,15 @@ public actor CommandSession {
                 // A failed line is an attempt even when it was the first: it counts toward the stuck check.
                 acted = max(1, lines.count - notRun.count - 1)
                 repeated = noteFailure(line: line, error: error, into: &lastFailure, state: &stateLines)
+                recentActions = []
             case .invalid(let line, let error, let notRun):
                 stateLines = ["invalid: \(line): \(error)", "not run: \(notRun.count) lines"]
                 acted = 0
                 repeated = noteFailure(line: line, error: error, into: &lastFailure, state: &stateLines)
+                recentActions = []
             case .finished(var events):
                 lastFailure = nil
+                actionRuns = noteActions(lines, into: &recentActions)
                 acted = max(0, lines.count - events.count)
                 if acted == 0, !events.isEmpty, events.allSatisfy({ if case .say = $0 { return true } else { return false } }),
                    case .say(let text)? = events.last { sayOnly = text }
@@ -490,6 +496,7 @@ public actor CommandSession {
                     events.remove(at: index)
                     stateLines = [Self.doneIgnored]
                 }
+                if actionRuns == 2 { stateLines.append(Self.repeatedActions) }
                 var asked: String?
                 for event in events {
                     switch event {
@@ -519,6 +526,7 @@ public actor CommandSession {
                 stateLines.append(Self.pausedStateLine)
                 pending = nil
                 unchanged = 0; idleTurns = 0; idleSay = nil
+                recentActions = []
                 continue turns
             case .none: break
             }
@@ -535,7 +543,7 @@ public actor CommandSession {
                 idleTurns = 0
                 idleSay = nil
             }
-            if repeated || unchanged >= Self.stuckTurns {
+            if repeated || actionRuns >= 3 || unchanged >= Self.stuckTurns {
                 let question = repeated ? L10nKey.commandRepeated.text : L10nKey.commandStuck.text
                 guard let answer = await ask(question) else { final = .stopped(stopReason ?? .focusLost); break }
                 requestText = answer
@@ -543,6 +551,7 @@ public actor CommandSession {
                 pending = nil
                 unchanged = 0; idleTurns = 0; idleSay = nil
                 lastFailure = nil
+                recentActions = []
             }
         }
 
@@ -587,7 +596,10 @@ public actor CommandSession {
         (state + (shot ? [CommandTurnRequest.screenshotMarker] : []) + [request]).joined(separator: "\n")
     }
 
-    static let doneIgnored = "done ignored: verify after acting"
+    static let doneIgnored = "done ignored: you already acted; do not repeat those actions. If the screen now shows the result, reply with done alone"
+    /// Turns of action history kept for the repeat guard (bounded).
+    static let actionWindow = 4
+    static let repeatedActions = "repeated: you ran the same actions twice; they are not getting closer to the goal; do something else or say done/ask"
     static let repeatedFailure = "repeated: this failed twice; use a different approach or ask"
 
     /// Counts consecutive identical failures (same line and error, case and spacing folded). The second adds a state
@@ -600,6 +612,36 @@ public actor CommandSession {
         last = (key, count)
         if count == 2 { state.append(Self.repeatedFailure) }
         return count >= 3
+    }
+
+    /// How many recent turns (the last `actionWindow`, this one included) ran the same action lines (everything but
+    /// `say` and `wait`), as trimmed whole lines in order. Catches short cycles (A B A B A B) as well as plain repeats.
+    /// A say/wait-only turn leaves the window alone (returns 0). The 2nd occurrence nudges, the 3rd asks.
+    private func noteActions(_ lines: [String], into recent: inout [[String]]) -> Int {
+        let actions = lines.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { line in
+            guard case .success(let command) = CommandParser.parse(line) else { return !line.isEmpty }
+            switch command {
+            case .say, .wait: return false
+            default: return true
+            }
+        }
+        guard !actions.isEmpty else { return 0 }
+        // Walking a list or a wizard repeats the same key or scroll on a changing screen: not a loop, and it breaks a streak.
+        if actions.allSatisfy(Self.isNavigation) { recent = []; return 0 }
+        let runs = recent.filter { $0 == actions }.count + 1
+        recent = Array((recent + [actions]).suffix(Self.actionWindow))
+        return runs
+    }
+
+    private static let navigationKeys: Set<UInt16> = [123, 124, 125, 126, 48, 116, 121] // left right down up tab pageup pagedown
+
+    private static func isNavigation(_ line: String) -> Bool {
+        guard case .success(let command) = CommandParser.parse(line) else { return false }
+        switch command {
+        case .scroll: return true
+        case .key(let combo): return navigationKeys.contains(combo.keyCode)
+        default: return false
+        }
     }
 
     /// Whether a line before the first `done` changes the screen: anything but `say`, `ask` and `wait`.

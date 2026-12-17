@@ -50,6 +50,7 @@ final class CommandScreen: @unchecked Sendable, ScreenTextSource {
             source: AXUIElementNodeSource(), appName: app.localizedName ?? "", windows: anchors.windows,
             focusedWindow: anchors.focusedWindow, focusedElement: anchors.focusedElement,
             selectedText: selected as? String, menuBar: AXUIElementNodeSource.menuBar(pid: pid),
+            mainWindow: anchors.mainWindow,
             bundleID: app.bundleIdentifier, now: clock)
     }
 
@@ -291,6 +292,10 @@ struct CommandWorld: CommandEnvironment {
             snapshot.elementRole = attribute(focused, kAXRoleAttribute) as? String
             snapshot.elementDescription = (attribute(focused, kAXDescriptionAttribute) as? String)
                 ?? (attribute(focused, kAXTitleAttribute) as? String)
+            var settable = DarwinBoolean(false)
+            let valueSettable = AXUIElementIsAttributeSettable(focused, kAXValueAttribute as CFString, &settable) == .success
+                && settable.boolValue
+            snapshot.acceptsText = valueSettable || (attribute(focused, "AXEditable") as? NSNumber)?.boolValue == true
         }
         return snapshot
     }
