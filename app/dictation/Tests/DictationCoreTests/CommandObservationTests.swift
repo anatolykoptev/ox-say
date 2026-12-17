@@ -70,6 +70,37 @@ final class CommandObservationTests: XCTestCase {
         XCTAssertEqual(lines(t, [f]), [#"e1 AXSearchField "Search" = "cats""#])
     }
 
+    /// Mutation: dropping the `collapse(value) == hint` comparison -> the placeholder prints as typed text -> RED.
+    func testAValueEqualToThePlaceholderPrintsAsEmptyWithTheHint() {
+        let t = FakeTree()
+        let f = t.add("AXTextArea", description: "Message input",
+                      value: "Ask Claude. ⌘ Esc to focus or unfocus Claude",
+                      placeholder: "Ask Claude. ⌘ Esc to focus or unfocus Claude")
+        XCTAssertEqual(lines(t, [f]), [#"e1 AXTextArea "Message input" (empty; placeholder "Ask Claude. ⌘ Esc to focus or…")"#])
+    }
+
+    func testAnEmptyValueWithAPlaceholderPrintsTheHintAndWithoutOneNothing() {
+        let t = FakeTree()
+        let a = t.add("AXTextField", description: "Subject", value: "", placeholder: "Add a subject")
+        let b = t.add("AXTextField", description: "Cc", value: "")
+        XCTAssertEqual(lines(t, [a, b]), [#"e1 AXTextField "Subject" (empty; placeholder "Add a subject")"#,
+                                         #"e2 AXTextField "Cc""#])
+    }
+
+    /// Mutation: always printing the placeholder hint -> a real value gains the hint -> RED.
+    func testARealValueNextToAPlaceholderPrintsAsBefore() {
+        let t = FakeTree()
+        let f = t.add("AXTextArea", description: "Message input", value: "hello", placeholder: "Ask Claude")
+        XCTAssertEqual(lines(t, [f]), [#"e1 AXTextArea "Message input" = "hello""#])
+    }
+
+    func testAFieldLabelledByItsPlaceholderIsNotRepeatedAndEmptyWhenItShowsIt() {
+        let t = FakeTree()
+        let a = t.add("AXSearchField", value: "Search", placeholder: "Search")
+        let b = t.add("AXSearchField", value: "", placeholder: "Find")
+        XCTAssertEqual(lines(t, [a, b]), [#"e1 AXSearchField "Search" (empty)"#, #"e2 AXSearchField "Find""#])
+    }
+
     func testUnlabelledTextFieldKeepsValueOnlyAsValue() {
         let t = FakeTree()
         let f = t.add("AXTextField", value: "abc")

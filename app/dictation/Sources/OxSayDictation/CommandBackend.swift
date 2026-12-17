@@ -229,12 +229,15 @@ struct CommandAX: AXActions {
 
 struct CommandLauncher: AppLauncher {
     private func appURL(_ nameOrBundleID: String) -> URL? {
-        // A name or a bundle id, never a path: the model must not open an arbitrary file.
-        guard !nameOrBundleID.contains("/"), !nameOrBundleID.contains("..") else { return nil }
-        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: nameOrBundleID)
-            ?? ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities"]
-                .map { URL(fileURLWithPath: "\($0)/\(nameOrBundleID).app") }
-                .first { FileManager.default.fileExists(atPath: $0.path) }
+        // A Spotlight lookup by display name is left out: it is asynchronous and a miss here is a clear "no such app".
+        let running = NSWorkspace.shared.runningApplications.compactMap { app -> RunningAppRef? in
+            guard let name = app.localizedName, let url = app.bundleURL else { return nil }
+            return RunningAppRef(name: name, url: url)
+        }
+        return AppResolver.resolve(nameOrBundleID, running: running,
+                                   bundleIDURL: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) },
+                                   folders: AppResolver.searchFolders(),
+                                   exists: { FileManager.default.fileExists(atPath: $0.path) })
     }
 
     private func identity(_ running: NSRunningApplication?) -> FocusApp? {
@@ -289,6 +292,10 @@ struct CommandWorld: CommandEnvironment {
             snapshot.elementRole = attribute(focused, kAXRoleAttribute) as? String
             snapshot.elementDescription = (attribute(focused, kAXDescriptionAttribute) as? String)
                 ?? (attribute(focused, kAXTitleAttribute) as? String)
+            var settable = DarwinBoolean(false)
+            let valueSettable = AXUIElementIsAttributeSettable(focused, kAXValueAttribute as CFString, &settable) == .success
+                && settable.boolValue
+            snapshot.acceptsText = valueSettable || (attribute(focused, "AXEditable") as? NSNumber)?.boolValue == true
         }
         return snapshot
     }

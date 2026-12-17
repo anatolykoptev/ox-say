@@ -121,7 +121,7 @@ type Matcher struct {
 
 var (
 	// knownVerb is the command set of the prompt; a line that starts with anything else is prose.
-	knownVerb = regexp.MustCompile(`^(open|hotkey|press|focus|set|text|key|scroll|wait|confirm|say|ask|done)\b`)
+	knownVerb = regexp.MustCompile(`^(open|hotkey|press|focus|set|text|key|scroll|look|menu|wait|confirm|say|ask|done)\b`)
 	// passiveVerb lines never act on the screen by themselves.
 	passiveVerb = regexp.MustCompile(`^(say|ask|done|confirm)\b`)
 	askVerb     = regexp.MustCompile(`^(confirm|ask)\b`)
