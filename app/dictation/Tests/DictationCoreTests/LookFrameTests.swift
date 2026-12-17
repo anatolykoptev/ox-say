@@ -174,4 +174,50 @@ final class LookFrameTests: XCTestCase {
         XCTAssertEqual(out.alphaInfo, .noneSkipLast)
         XCTAssertEqual(out.colorSpace?.name as String?, CGColorSpace.sRGB as String)
     }
+
+    /// Retina window, downscaled image: 1600x900 pt at scale 2 is 3200x1800 px, delivered as 1280x720.
+    /// Mutation: mapping through the native pixel size instead of `outputSize` -> RED.
+    func testNormalisedPointMapsThroughTheDownscaledImageToGlobalPoints() {
+        let f = frame(CGRect(x: 100, y: 50, width: 1600, height: 900))
+        XCTAssertEqual(f.imagePoint(x: 500, y: 500), CGPoint(x: 640, y: 360))
+        XCTAssertEqual(f.imagePoint(x: 250, y: 100), CGPoint(x: 320, y: 72))
+        XCTAssertEqual(f.globalPoint(inImage: CGPoint(x: 640, y: 360)), CGPoint(x: 900, y: 500))
+        XCTAssertEqual(f.globalPoint(inImage: CGPoint(x: 320, y: 72)), CGPoint(x: 500, y: 140))
+        XCTAssertEqual(f.globalPoint(inImage: f.imagePoint(x: 0, y: 0)!), CGPoint(x: 100, y: 50))
+        XCTAssertEqual(f.globalPoint(inImage: f.imagePoint(x: 1000, y: 1000)!), CGPoint(x: 1700, y: 950))
+    }
+
+    func testNativeRetinaImageMapsToTheSameWindowPoint() {
+        let f = frame(CGRect(x: 10, y: 20, width: 400, height: 300))  // 800x600 px, no downscale
+        XCTAssertEqual(f.imagePoint(x: 750, y: 500), CGPoint(x: 600, y: 300))
+        XCTAssertEqual(f.globalPoint(inImage: CGPoint(x: 600, y: 300)), CGPoint(x: 310, y: 170))
+    }
+
+    func testThePointRoundTripsThroughTheCursorMapping() {
+        let f = frame(CGRect(x: 100, y: 50, width: 1600, height: 900))
+        let global = f.globalPoint(inImage: f.imagePoint(x: 333, y: 777)!)
+        let back = f.cursorInImage(global)!
+        XCTAssertEqual(back.x, f.imagePoint(x: 333, y: 777)!.x, accuracy: 0.001)
+        XCTAssertEqual(back.y, f.imagePoint(x: 333, y: 777)!.y, accuracy: 0.001)
+    }
+
+    func testOutsideTheGridHasNoPoint() {
+        let f = frame(CGRect(x: 0, y: 0, width: 400, height: 300))
+        XCTAssertNil(f.imagePoint(x: -1, y: 5))
+        XCTAssertNil(f.imagePoint(x: 5, y: 1001))
+    }
+
+    /// Mutation: dropping the pid or the frame comparison in `LookAnchor.point` -> RED.
+    func testALookIsStaleWhenAnotherAppIsFrontOrTheWindowMovedResizedOrLeft() {
+        let window = CGRect(x: 100, y: 50, width: 400, height: 300)
+        let anchor = LookAnchor(frame: frame(window), pid: 42, windowID: 7)
+        XCTAssertEqual(anchor.point(x: 500, y: 500, windowNow: window, frontPID: 42), CGPoint(x: 300, y: 200))
+        XCTAssertNotNil(anchor.point(x: 500, y: 500, windowNow: window.offsetBy(dx: 0.5, dy: -0.5), frontPID: 42), "sub-point drift is the same window")
+        XCTAssertNil(anchor.point(x: 500, y: 500, windowNow: window, frontPID: 43), "another app is frontmost")
+        XCTAssertNil(anchor.point(x: 500, y: 500, windowNow: window, frontPID: nil))
+        XCTAssertNil(anchor.point(x: 500, y: 500, windowNow: nil, frontPID: 42), "the window left the screen")
+        XCTAssertNil(anchor.point(x: 500, y: 500, windowNow: window.offsetBy(dx: 5, dy: 0), frontPID: 42), "moved")
+        XCTAssertNil(anchor.point(x: 500, y: 500, windowNow: CGRect(x: 100, y: 50, width: 420, height: 300), frontPID: 42), "resized")
+        XCTAssertNil(anchor.point(x: 1001, y: 5, windowNow: window, frontPID: 42))
+    }
 }

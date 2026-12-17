@@ -45,6 +45,27 @@ public struct CommandInput: KeyPoster {
         release.keyUp(code)
     }
 
+    /// A marked left click at a global point (top-left origin): move, press, release. False when a stop came first or the
+    /// system cannot make the events; a press is registered with `ReleaseAll` until its release is posted.
+    public func click(at point: CGPoint) -> Bool {
+        let source = CGEventSource(stateID: .combinedSessionState)
+        guard let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
+              let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+              let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
+        else { return false }
+        for event in [move, down, up] { CommandEventMarker.mark(event) }
+        down.setIntegerValueField(.mouseEventClickState, value: 1)
+        up.setIntegerValueField(.mouseEventClickState, value: 1)
+        if stopped() { return false }
+        sink(move)
+        if stopped() { return false }
+        release.mouseDown(button: 0, x: Double(point.x), y: Double(point.y))
+        sink(down)
+        sink(up)
+        release.mouseUp(button: 0)
+        return true
+    }
+
     /// Unicode key events, at most 20 UTF-16 units each, no modifiers; the clipboard is never touched.
     public func type(_ text: String) {
         for chunk in TypingChunks.split(text) {

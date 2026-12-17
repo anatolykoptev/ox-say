@@ -49,6 +49,50 @@ public struct LookFrame: Equatable {
         return CGPoint(x: (cursor.x - windowFrame.minX) / windowFrame.width * size.width,
                        y: (cursor.y - windowFrame.minY) / windowFrame.height * size.height)
     }
+
+    /// Where the model's 0-1000 point (x across, y down, over the image it saw) sits in the delivered image's pixels.
+    /// nil outside the grid.
+    public func imagePoint(x: Int, y: Int) -> CGPoint? {
+        guard (0...Self.clickGrid).contains(x), (0...Self.clickGrid).contains(y) else { return nil }
+        let size = outputSize
+        return CGPoint(x: CGFloat(x) / CGFloat(Self.clickGrid) * size.width, y: CGFloat(y) / CGFloat(Self.clickGrid) * size.height)
+    }
+
+    /// An image pixel in the same global point space as `windowFrame`: the inverse of `cursorInImage`.
+    public func globalPoint(inImage p: CGPoint) -> CGPoint {
+        let size = outputSize
+        return CGPoint(x: windowFrame.minX + p.x / size.width * windowFrame.width,
+                       y: windowFrame.minY + p.y / size.height * windowFrame.height)
+    }
+
+    /// The side of the normalised grid `click X,Y` is written on.
+    public static let clickGrid = 1000
+}
+
+/// What a `click X,Y` needs from the run's last look: its geometry and which window it showed, never its pixels.
+public struct LookAnchor: Equatable {
+    /// How far the window may drift from the look before the screenshot no longer describes it (points).
+    static let frameTolerance: CGFloat = 1
+
+    public let frame: LookFrame
+    public let pid: Int32
+    public let windowID: UInt32
+
+    public init(frame: LookFrame, pid: Int32, windowID: UInt32) {
+        self.frame = frame; self.pid = pid; self.windowID = windowID
+    }
+
+    /// The global point for the 0-1000 point, or nil when the look is stale: the frontmost app is not the one that was
+    /// looked at, the window is gone (`windowNow` nil: off screen), or it moved or resized since.
+    public func point(x: Int, y: Int, windowNow: CGRect?, frontPID: Int32?) -> CGPoint? {
+        guard frontPID == pid, let windowNow, let image = frame.imagePoint(x: x, y: y) else { return nil }
+        let was = frame.windowFrame
+        let tolerance = Self.frameTolerance
+        guard abs(windowNow.minX - was.minX) <= tolerance, abs(windowNow.minY - was.minY) <= tolerance,
+              abs(windowNow.width - was.width) <= tolerance, abs(windowNow.height - was.height) <= tolerance
+        else { return nil }
+        return frame.globalPoint(inImage: image)
+    }
 }
 
 public enum LookRender {
