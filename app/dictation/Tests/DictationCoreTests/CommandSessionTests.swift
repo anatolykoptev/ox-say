@@ -349,7 +349,37 @@ final class CommandSessionTests: XCTestCase {
         let final = await runExpectingNoQuestion(r)
         XCTAssertEqual(final, .done(nil))
         XCTAssertFalse(asking(r))
-        XCTAssertFalse(r.client.all.contains { $0.state.contains { $0.hasPrefix("repeated") } })
+    }
+
+    /// The live loop: menu / open alternated on a changing screen. 2nd occurrence nudges (turns 3 and 4), the 3rd asks (turn 5).
+    /// Mutation: comparing only with the previous turn (the old `last?.lines == actions`) -> never asks -> RED.
+    func testAlternatingTwoActionSetsAsksOnTheFifthTurn() async {
+        let a = lines("menu \"File > New Folder\"", "wait settle"), b = lines("open \"/tmp/x\"", "wait settle")
+        let r = rig([a, b, a, b, a, b, a, lines("done")],
+                    [.finished([]), .finished([]), .finished([]), .finished([]), .finished([]), .finished([]), .finished([]), .finished([.done(nil)])],
+                    hash: { $0 })
+        let session = r.session
+        let run = Task { await session.run(request: "go") }
+        let stuck = L10nKey.commandStuck.text
+        await r.states.until { $0.contains(.asking(stuck)) }
+        XCTAssertTrue(r.states.all.contains(.asking(stuck)))
+        XCTAssertEqual(r.client.all.count, 5, "asked after the fifth turn, not later")
+        XCTAssertFalse(r.client.all[2].state.contains { $0.hasPrefix("repeated") })
+        XCTAssertEqual(r.client.all[3].state.last, CommandSession.repeatedActions)
+        XCTAssertEqual(r.client.all[4].state.last, CommandSession.repeatedActions)
+        await session.answer("stop")
+        _ = await run.value
+    }
+
+    /// A varied run that revisits one action once (inside the window) nudges once and never asks; a revisit after the
+    /// window has moved on is not a repeat at all. Mutation: counting any earlier turn, not just the last four -> RED.
+    func testAVariedRunThatRevisitsOneActionDoesNotAsk() async {
+        let r = rig([lines("press e1"), lines("press e2"), lines("press e3"), lines("press e4"), lines("press e1"),
+                     lines("press e5"), lines("press e6"), lines("press e7"), lines("press e8"), lines("press e2"), lines("done")],
+                    Array(repeating: .finished([]), count: 10) + [.finished([.done(nil)])], hash: { $0 })
+        let final = await runExpectingNoQuestion(r)
+        XCTAssertEqual(final, .done(nil))
+        XCTAssertEqual(r.client.all.filter { $0.state.last == CommandSession.repeatedActions }.count, 1, "e1 at turn 5 only; e2 at turn 10 left the window")
     }
 
     /// Walking a list repeats the same key on a changing screen: neither the nudge nor the question.
