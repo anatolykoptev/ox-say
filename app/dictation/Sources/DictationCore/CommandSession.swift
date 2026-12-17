@@ -594,7 +594,7 @@ public actor CommandSession {
         (state + (shot ? [CommandTurnRequest.screenshotMarker] : []) + [request]).joined(separator: "\n")
     }
 
-    static let doneIgnored = "done ignored: verify after acting"
+    static let doneIgnored = "done ignored: you already acted; do not repeat those actions. If the screen now shows the result, reply with done alone"
     static let repeatedActions = "repeated: you ran the same actions twice; they are not getting closer to the goal; do something else or say done/ask"
     static let repeatedFailure = "repeated: this failed twice; use a different approach or ask"
 

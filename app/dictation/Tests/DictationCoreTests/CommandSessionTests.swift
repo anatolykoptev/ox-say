@@ -424,7 +424,7 @@ final class CommandSessionTests: XCTestCase {
         let final = await r.session.run(request: "go")
         XCTAssertEqual(final, .done("ok"))
         XCTAssertEqual(r.client.all.count, 2, "the first done did not end the run")
-        XCTAssertEqual(r.client.all[1].state, ["done ignored: verify after acting"])
+        XCTAssertEqual(r.client.all[1].state, [CommandSession.doneIgnored])
         XCTAssertEqual(r.client.all[1].observation, "OBS2", "the next turn reads the screen again")
     }
 
