@@ -1,5 +1,59 @@
 # Changelog
 
+## [0.1.51](https://github.com/anatolykoptev/ox-say/compare/v0.1.50...v0.1.51) (2026-12-17)
+
+
+### Added
+
+* **command:** baseline-gated reply read, min cut stem, ambiguous tabs, cheaper collector ([#841](https://github.com/anatolykoptev/ox-say/issues/841)) ([48f7c82](https://github.com/anatolykoptev/ox-say/commit/48f7c8289510a0d41f1ae74252b1625b00c36a38))
+* **command:** command session, client, exclusive window and real backend ([#838](https://github.com/anatolykoptev/ox-say/issues/838)) ([4f9fb3e](https://github.com/anatolykoptev/ox-say/commit/4f9fb3e683df0c23e06722a98452b3ac5e5bf3f4))
+* **command:** deterministic verbs (menu, open url/path, wait until, punctuation keys) ([#843](https://github.com/anatolykoptev/ox-say/issues/843)) ([f0c83e7](https://github.com/anatolykoptev/ox-say/commit/f0c83e792e00a6e2157922a49904b3ce1f1f4d08))
+* **command:** element state and values in the observation ([#840](https://github.com/anatolykoptev/ox-say/issues/840)) ([e5d75b4](https://github.com/anatolykoptev/ox-say/commit/e5d75b4508eb386fb5e6ad2e5ccbf5550eaacc97))
+* **command:** eval suite and GET /v1/command/stats ([#839](https://github.com/anatolykoptev/ox-say/issues/839)) ([b57ab24](https://github.com/anatolykoptev/ox-say/commit/b57ab2445a4595572a49879c0b6835dd76a9a6ca))
+* **command:** headless --command-drive entry into the real command session ([#857](https://github.com/anatolykoptev/ox-say/issues/857)) ([cae69e2](https://github.com/anatolykoptev/ox-say/commit/cae69e22dc88e22a43431f7039497da0507300ac))
+* **command:** hold the command key to speak a command ([#852](https://github.com/anatolykoptev/ox-say/issues/852)) ([b4eb8d5](https://github.com/anatolykoptev/ox-say/commit/b4eb8d577b5b932e6939800c2504433c5be96fe1))
+* **command:** locate agent chats and plan a confirmed hand-off ([#833](https://github.com/anatolykoptev/ox-say/issues/833)) ([9cdca74](https://github.com/anatolykoptev/ox-say/commit/9cdca74d0ef879ed668a8f31f653eef065180ea6))
+* **command:** log model, attempts, skips and first-line time per turn ([#870](https://github.com/anatolykoptev/ox-say/issues/870)) ([f61d536](https://github.com/anatolykoptev/ox-say/commit/f61d536b9acad8e7ec28b944924867b368735d43))
+* **command:** look - screenshot turns, analyze mode, leaner request path ([#845](https://github.com/anatolykoptev/ox-say/issues/845)) ([8537cb4](https://github.com/anatolykoptev/ox-say/commit/8537cb42739dd93d882588f94a321275ad2c52cf))
+* **command:** parser, executor, hotkey table, confirm policy ([#832](https://github.com/anatolykoptev/ox-say/issues/832)) ([6cb0699](https://github.com/anatolykoptev/ox-say/commit/6cb06992da6374d3416930cf9135a0d9aaeca265))
+* **command:** pause on user input, resume when the user lets go ([#847](https://github.com/anatolykoptev/ox-say/issues/847)) ([9f2d93b](https://github.com/anatolykoptev/ox-say/commit/9f2d93bd348d851037163c5196ebb20b072ce546))
+* **command:** POST /v1/command/turn streams command lines from the local model ([#830](https://github.com/anatolykoptev/ox-say/issues/830)) ([cc74d1f](https://github.com/anatolykoptev/ox-say/commit/cc74d1f75b676a9bd627c82afbd52194acf62111))
+* **command:** reveal background chats, read replies, share the observation walk ([#836](https://github.com/anatolykoptev/ox-say/issues/836)) ([32ad8bf](https://github.com/anatolykoptev/ox-say/commit/32ad8bfff35d3c07e1d0efb89460123db3f919df))
+* **command:** safety v2, one risk policy ([#842](https://github.com/anatolykoptev/ox-say/issues/842)) ([4343021](https://github.com/anatolykoptev/ox-say/commit/434302136df513bc18f03f3a11ed975d8c2390f0))
+* **command:** Screen Recording row in Permissions for look ([#850](https://github.com/anatolykoptev/ox-say/issues/850)) ([902c488](https://github.com/anatolykoptev/ox-say/commit/902c488643aa47ab33d0f422eaafdb02335377e2))
+* **command:** separate, configurable model for command turns ([#863](https://github.com/anatolykoptev/ox-say/issues/863)) ([7fd6084](https://github.com/anatolykoptev/ox-say/commit/7fd6084f3da8e855ad2c14ebfbc1fbe302da010e))
+* **command:** serve look with a window screenshot on the next turn ([#851](https://github.com/anatolykoptev/ox-say/issues/851)) ([b17cc23](https://github.com/anatolykoptev/ox-say/commit/b17cc2357852257cb1f665d11b97d4013fa4351d))
+* **command:** settle on AX notifications, poll as fallback ([#848](https://github.com/anatolykoptev/ox-say/issues/848)) ([8a78077](https://github.com/anatolykoptev/ox-say/commit/8a78077961d5b6944464117edcbe32865c84c78b))
+* **command:** stop layer for command runs ([#831](https://github.com/anatolykoptev/ox-say/issues/831)) ([ae939d0](https://github.com/anatolykoptev/ox-say/commit/ae939d07977f0e66fb980702cd65516ec0c53959))
+* **command:** voice endpointer for command mode ([#837](https://github.com/anatolykoptev/ox-say/issues/837)) ([d60384b](https://github.com/anatolykoptev/ox-say/commit/d60384b8d7df0ae3be5be265bda0776bc969361b))
+* **command:** voice layer - spoken stop, yes/no confirm, streamed corrections ([#846](https://github.com/anatolykoptev/ox-say/issues/846)) ([1049be0](https://github.com/anatolykoptev/ox-say/commit/1049be0226d73c173a0166a77f7eee2e8b9db044))
+* **command:** window observation and id/label element map ([#829](https://github.com/anatolykoptev/ox-say/issues/829)) ([95281f9](https://github.com/anatolykoptev/ox-say/commit/95281f91a32a1fe5df409cee95bc7a1f1f6eaf27))
+* **command:** window screenshot capture for look ([#835](https://github.com/anatolykoptev/ox-say/issues/835)) ([c010c29](https://github.com/anatolykoptev/ox-say/commit/c010c2991b35098a6412a70b5bb66e2ed243af7a))
+
+
+### Fixed
+
+* **command:** do not hold a command turn for the dictation quiet window ([#853](https://github.com/anatolykoptev/ox-say/issues/853)) ([db0bb13](https://github.com/anatolykoptev/ox-say/commit/db0bb13117a8c31cc81c4828e05390972a92365b))
+* **command:** done stands alone, repeated failures escalate ([#844](https://github.com/anatolykoptev/ox-say/issues/844)) ([b8c537a](https://github.com/anatolykoptev/ox-say/commit/b8c537a18b43bc3e572b6e02de5f30f90ae31b87))
+* **command:** end a run that only repeats its say on an unchanged screen ([#860](https://github.com/anatolykoptev/ox-say/issues/860)) ([41ec999](https://github.com/anatolykoptev/ox-say/commit/41ec999a09e9c9c6f1402771d46951369f5c8f9f))
+* **command:** fall back on a truncated reply, more headroom for hosted models ([#864](https://github.com/anatolykoptev/ox-say/issues/864)) ([d06ac8c](https://github.com/anatolykoptev/ox-say/commit/d06ac8cf5ea575419841bd7bb67ef583fb851f22))
+* **command:** follow an opened app only once it is frontmost ([#858](https://github.com/anatolykoptev/ox-say/issues/858)) ([c74e682](https://github.com/anatolykoptev/ox-say/commit/c74e6824d2006fbea08e25f36d938fd5426a1aa5))
+* **command:** observe the real window and the focused field editor ([#869](https://github.com/anatolykoptev/ox-say/issues/869)) ([9cd0c94](https://github.com/anatolykoptev/ox-say/commit/9cd0c94b7d1a82bbd24b8fc8dfb8ef4ada4f73c6))
+* **command:** repeat guard catches short action cycles ([#868](https://github.com/anatolykoptev/ox-say/issues/868)) ([5d12604](https://github.com/anatolykoptev/ox-say/commit/5d126043c203967d5b4b42690418740c8a468337))
+* **command:** repeat guard ignores navigation, sharper stuck tests ([#867](https://github.com/anatolykoptev/ox-say/issues/867)) ([3494b9c](https://github.com/anatolykoptev/ox-say/commit/3494b9c32a5d04169bfa6fd32e0d4e77c61754ac))
+* **command:** resolve running apps and CoreServices; open folders without a confirm ([#861](https://github.com/anatolykoptev/ox-say/issues/861)) ([b144ab9](https://github.com/anatolykoptev/ox-say/commit/b144ab997b84de37917bece4951f428feee8c3d0))
+* **command:** stop repeated identical actions; show placeholder-only fields as empty ([#866](https://github.com/anatolykoptev/ox-say/issues/866)) ([50fa4b2](https://github.com/anatolykoptev/ox-say/commit/50fa4b20cae2ded38718347e55c9e793d6be8cba))
+* **command:** tighten prompt after live runs (open URL/path, empty editor, done evidence) ([#865](https://github.com/anatolykoptev/ox-say/issues/865)) ([b9d86f3](https://github.com/anatolykoptev/ox-say/commit/b9d86f31ce2ecc673c06d8a326e4b5f873dba6ae))
+* **command:** wait for an editable focus before text; reword done-ignored line ([#862](https://github.com/anatolykoptev/ox-say/issues/862)) ([dc9d98e](https://github.com/anatolykoptev/ox-say/commit/dc9d98e03117f7c2916e8b62b35fdb5f1136e819))
+* **command:** withhold macOS permission prompts; menu never presses a submenu or stays open ([#859](https://github.com/anatolykoptev/ox-say/issues/859)) ([a36a383](https://github.com/anatolykoptev/ox-say/commit/a36a383e96ba8f0846df550d5e6bb3322b7c3cce))
+* **hints:** the skip-pending path of HintGate honours the line bound ([#821](https://github.com/anatolykoptev/ox-say/issues/821)) ([ba86fc3](https://github.com/anatolykoptev/ox-say/commit/ba86fc3b50b446b14d210b7c88137777f85a81dc))
+* **test:** deterministic refused port for dead-server tests ([#849](https://github.com/anatolykoptev/ox-say/issues/849)) ([402033f](https://github.com/anatolykoptev/ox-say/commit/402033f5a04bdfed2bcb03c22c47b92a3a22442c))
+
+
+### Documentation
+
+* live hints routes and privacy ([#825](https://github.com/anatolykoptev/ox-say/issues/825)) ([ce5b8da](https://github.com/anatolykoptev/ox-say/commit/ce5b8da182922af0eadd0345cc47ef0222214ddb))
+
 ## [0.1.50](https://github.com/anatolykoptev/ox-say/compare/v0.1.49...v0.1.50) (2026-12-11)
 
 
