@@ -50,6 +50,7 @@ final class CommandScreen: @unchecked Sendable, ScreenTextSource {
             source: AXUIElementNodeSource(), appName: app.localizedName ?? "", windows: anchors.windows,
             focusedWindow: anchors.focusedWindow, focusedElement: anchors.focusedElement,
             selectedText: selected as? String, menuBar: AXUIElementNodeSource.menuBar(pid: pid),
+            mainWindow: anchors.mainWindow,
             bundleID: app.bundleIdentifier, now: clock)
     }
 
