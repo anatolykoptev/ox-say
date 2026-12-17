@@ -6,10 +6,13 @@ public struct ResolvedElement: Equatable {
     public let label: String?
     /// AX role (`AXSecureTextField`...); nil when unknown.
     public let role: String?
-    public init(id: String, label: String?, role: String? = nil) {
+    /// AX description, kept apart from `label` so a click can judge an input named only by it; nil when not read.
+    public let description: String?
+    public init(id: String, label: String?, role: String? = nil, description: String? = nil) {
         self.id = id
         self.label = label
         self.role = role
+        self.description = description
     }
 }
 
@@ -104,10 +107,14 @@ public enum PointResolution: Equatable {
     case staleLook
     /// The global point, and the accessibility elements there: the deepest one first, then its nearest ancestors.
     case point(CGPoint, hits: [ResolvedElement])
+    /// Another app's window (a banner, panel or overlay) is above the point: what the model saw is not what a click hits.
+    case covered
 }
 
 public protocol PointTarget {
     func resolve(x: Int, y: Int) -> PointResolution
+    /// Forgets the last look: the screen may have changed under it.
+    func invalidate()
 }
 
 public protocol Settler {
@@ -267,6 +274,21 @@ public final class CommandExecutor {
     /// `modelQuestion` is the model's own `confirm` text for this command. It is asked only when the policy has no
     /// question of its own for the action: the model's wording comes from the screen and may not describe what runs.
     private func execute(_ command: Command, modelQuestion: String?) async -> Outcome {
+        let outcome = await executeUnchecked(command, modelQuestion: modelQuestion)
+        // Whatever ran may have changed the screen, so the look no longer describes it. `look` makes the next anchor.
+        if Self.changesScreen(command) { pointer?.invalidate() }
+        return outcome
+    }
+
+    private static func changesScreen(_ command: Command) -> Bool {
+        switch command {
+        case .press, .focus, .set, .text, .key, .hotkey, .scroll, .menu, .open, .openTarget, .click: return true
+        case .confirm(_, let inner): return changesScreen(inner)
+        default: return false
+        }
+    }
+
+    private func executeUnchecked(_ command: Command, modelQuestion: String?) async -> Outcome {
         if stopped() { return .error("stopped by the user") }
         // One AX read per command, and only for the verbs that look at the screen. A `confirm` around a verb that runs
         // through here again leaves the read to that inner run.
@@ -452,9 +474,14 @@ public final class CommandExecutor {
 
     /// The policy sees what is under the point exactly as it would for a `press` on that element, and an agent chat
     /// input or a secure field is refused. The point is read again after a confirm: the screen may have moved meanwhile.
+    static let coveredMessage = "click blocked: another window covers that point; look again"
+
     private func click(x: Int, y: Int, modelQuestion: String?, focus: FocusSnapshot) async -> Outcome {
         let fresh = "click needs a fresh look"
-        guard let pointer, case .point(let point, let hits) = pointer.resolve(x: x, y: y) else { return .error(fresh) }
+        guard let pointer else { return .error(fresh) }
+        let resolved = pointer.resolve(x: x, y: y)
+        if resolved == .covered { return .error(Self.coveredMessage) }
+        guard case .point(let point, let hits) = resolved else { return .error(fresh) }
         if let refusal = ConfirmPolicy.refusal(forClickOn: hits) { return .error("click: " + refusal.message) }
         if let refusal = await gate(.click(x: x, y: y), label: ConfirmPolicy.riskyLabel(under: hits) ?? hits.lazy.compactMap(\.label).first,
                                     modelQuestion: modelQuestion, focus: focus) { return refusal }
