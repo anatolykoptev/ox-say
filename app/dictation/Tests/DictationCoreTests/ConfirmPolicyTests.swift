@@ -221,4 +221,28 @@ final class ConfirmPolicyTests: XCTestCase {
         XCTAssertNil(reason(.key(KeyCombo(modifiers: .control, keyCode: 8)), app: "com.apple.Terminal", focus: FocusSnapshot()), "ctrl+c")
         XCTAssertNil(reason(.key(KeyCombo(modifiers: .command, keyCode: 46)), app: "com.apple.Terminal", focus: FocusSnapshot()), "cmd+m")
     }
+
+    /// Mutation: removing `.click` from the `.press` case of `reason` -> RED.
+    func testAClickCarriesThePressRiskyLabelRule() {
+        XCTAssertEqual(reason(.click(x: 1, y: 2), label: "Send"), .riskyLabel)
+        XCTAssertNil(reason(.click(x: 1, y: 2), label: "Cancel"))
+        XCTAssertNil(reason(.click(x: 1, y: 2)))
+    }
+
+    func testClickRefusalsReadTheHitAndItsAncestors() {
+        func hit(_ label: String?, _ role: String) -> ResolvedElement { ResolvedElement(id: "", label: label, role: role) }
+        XCTAssertEqual(ConfirmPolicy.refusal(forClickOn: [hit("Message input", "AXTextArea")]), .agentChatInput)
+        XCTAssertEqual(ConfirmPolicy.refusal(forClickOn: [hit(nil, "AXImage"), hit("message input", "AXTextArea")]), .agentChatInput)
+        XCTAssertEqual(ConfirmPolicy.refusal(forClickOn: [hit("Password", "AXSecureTextField")]), .secureField)
+        XCTAssertNil(ConfirmPolicy.refusal(forClickOn: [hit("Message input", "AXButton")]), "the chat input is a text area")
+        XCTAssertNil(ConfirmPolicy.refusal(forClickOn: [hit("Search", "AXTextField")]))
+        XCTAssertNil(ConfirmPolicy.refusal(forClickOn: []))
+    }
+
+    func testTheRiskyLabelUnderAPointIsFoundOnAnAncestor() {
+        let hits = [ResolvedElement(id: "", label: "arrow.up", role: "AXImage"),
+                    ResolvedElement(id: "", label: "Отправить", role: "AXButton")]
+        XCTAssertEqual(ConfirmPolicy.riskyLabel(under: hits), "Отправить")
+        XCTAssertNil(ConfirmPolicy.riskyLabel(under: [hits[0]]))
+    }
 }
