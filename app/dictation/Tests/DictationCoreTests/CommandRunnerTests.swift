@@ -11,7 +11,7 @@ final class CommandRunnerTests: XCTestCase {
         var frontmostBundleID: String?
         var focusedIsMessageComposer = false
         var isSecureInputOn = false
-        var focus = FocusSnapshot()
+        var focus = FocusSnapshot(elementRole: "AXTextField")
         var language = CommandLanguage.en
 
         struct Fixed: ElementResolver {
@@ -24,13 +24,13 @@ final class CommandRunnerTests: XCTestCase {
         func setValue(_ e: ResolvedElement, to text: String) -> Bool { true }
         func scroll(_ e: ResolvedElement, dy: Int) -> Bool { true }
         var slowOpen = false
-        func open(_ nameOrBundleID: String) async -> Bool {
+        func open(_ nameOrBundleID: String) async -> FocusApp? {
             calls.append("open \(nameOrBundleID)")
             if slowOpen { try? await Task.sleep(nanoseconds: 300_000_000) }
-            return true
+            return FocusApp(pid: 900, bundleID: nil, name: nameOrBundleID)
         }
         func revalidate(_ e: ResolvedElement) -> String? { nil }
-        func openTarget(_ target: String, app: String?) async -> Bool { true }
+        func openTarget(_ target: String, app: String?) async -> FocusApp? { FocusApp(pid: 901, bundleID: nil, name: "h") }
         func pressMenu(path: [String]) -> MenuOutcome { .pressed }
         func menuStartsAtAppleMenu(_ path: [String]) -> Bool { false }
         func post(_ combo: KeyCombo) { calls.append("post") }

@@ -19,7 +19,7 @@ type commandTurnStat struct {
 	// FirstLineMS is the time to the first line sent; -1 when the turn sent none.
 	FirstLineMS int64 `json:"first_line_ms"`
 	TotalMS     int64 `json:"total_ms"`
-	// Retries counts busy-model (429/503) retries before the reply started.
+	// Retries counts busy-model (429/503) retries and fallback-model switches before the reply started.
 	Retries int `json:"retries"`
 }
 

@@ -44,6 +44,25 @@ public final class FocusRestore {
     /// Call when a run starts.
     public func remember() { remembered = system.frontmost() }
 
+    /// An app the run opened: waits for it to be frontmost (activating it once if it is not after the timeout), then
+    /// remembers it. False, with the old app still remembered, when it never comes to the front.
+    public func follow(_ app: FocusApp) async -> Bool {
+        if await waitFront(app) { remembered = system.frontmost() ?? app; return true }
+        system.activate(app)
+        if await waitFront(app) { remembered = system.frontmost() ?? app; return true }
+        return false
+    }
+
+    private func waitFront(_ app: FocusApp) async -> Bool {
+        if system.frontmost()?.pid == app.pid { return true }
+        let start = clock()
+        while clock() - start < Self.timeout, !Task.isCancelled {
+            await sleep(Self.pollInterval)
+            if system.frontmost()?.pid == app.pid { return true }
+        }
+        return false
+    }
+
     /// Throws `FocusError` unless the remembered app is frontmost afterwards.
     /// Nothing remembered: fail closed too.
     public func ensureFocus() async throws {
