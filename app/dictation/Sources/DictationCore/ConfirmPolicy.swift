@@ -30,24 +30,39 @@ public struct FocusSnapshot: Equatable {
     public var elementDescription: String?
     /// The focused window has unsaved changes.
     public var documentEdited: Bool
+    /// The focused element says it takes text: AXEditable is true or its AXValue is settable.
+    public var acceptsText: Bool
 
     public init(windowTitle: String? = nil, elementRole: String? = nil, elementDescription: String? = nil,
-                documentEdited: Bool = false) {
+                documentEdited: Bool = false, acceptsText: Bool = false) {
         self.windowTitle = windowTitle
         self.elementRole = elementRole
         self.elementDescription = elementDescription
         self.documentEdited = documentEdited
+        self.acceptsText = acceptsText
     }
+
+    /// A role was read and it is a non-text container (a list, a table): keystrokes there are shortcuts or
+    /// type-to-select, not text. An unread (nil) or unlisted role is unknown, not blocked.
+    public var blocksTyping: Bool {
+        guard let elementRole, !acceptsText else { return false }
+        return Self.containerRoles.contains(elementRole)
+    }
+
+    /// Generic roles (AXGroup, AXWindow, ...) are left out: Chromium and Electron report them while a web editor has the focus.
+    private static let containerRoles: Set<String> = ["AXList", "AXOutline", "AXTable", "AXBrowser", "AXScrollArea"]
 }
 
 /// An action the executor never runs, whatever the model or the user says.
 public enum ActionRefusal: Equatable {
     case withheld
+    case systemPrompt
     case secureField
 
     public var message: String {
         switch self {
         case .withheld: return ConfirmPolicy.withheldLine
+        case .systemPrompt: return ConfirmPolicy.systemPromptLine
         case .secureField: return "secure text field: nothing is typed there"
         }
     }
@@ -78,8 +93,16 @@ public enum ConfirmPolicy {
         "com.1password.1password", "com.agilebits.onepassword7", "com.agilebits.onepassword-osx",
         "com.bitwarden.desktop", "org.keepassxc.keepassxc", "com.dashlane.dashlane",
         "com.lastpass.lastpassmacdesktop", "com.apple.Passwords", "com.apple.keychainaccess",
-        "com.apple.SecurityAgent", "com.apple.coreauthd", "com.apple.coreautha",
-        "com.apple.LocalAuthentication.UIAgent",
+        "com.apple.coreauthd", "com.apple.coreautha",
+    ]
+
+    /// The system's own permission and authentication UI: consent alerts ("X wants to control Y"), password sheets,
+    /// the Accessibility grant prompt. Only the person answers these; a model that presses Allow grants a permission
+    /// nobody asked for. Verified against the bundles on macOS 27 (`SecurityAgent.bundle`, `coreautha.bundle`, the
+    /// CoreServices / UniversalAccess agents).
+    static let systemPromptBundleIDs: Set<String> = [
+        "com.apple.UserNotificationCenter", "com.apple.SecurityAgent", "com.apple.coreservices.uiagent",
+        "com.apple.accessibility.universalAccessAuthWarn", "com.apple.LocalAuthentication.UIAgent",
     ]
 
     /// A window title with one of these (lowercased) is a private-browsing window.
@@ -87,10 +110,22 @@ public enum ConfirmPolicy {
                                               "частный доступ", "приватное окно", "приватный просмотр", "инкогнито"]
 
     public static let withheldLine = "window withheld: private"
+    public static let systemPromptLine =
+        "this is a macOS permission or password prompt: only the person answers it; ask them"
 
-    /// Observation and actions both stop here: a secrets app, or a private-browsing window.
+    /// The frontmost app is the system's permission or password UI.
+    public static func isSystemPrompt(bundleID: String?) -> Bool {
+        bundleID.map(systemPromptBundleIDs.contains) ?? false
+    }
+
+    /// What the model reads in place of a withheld window: a system prompt says to ask the person.
+    public static func withheldText(bundleID: String?) -> String {
+        isSystemPrompt(bundleID: bundleID) ? systemPromptLine : withheldLine
+    }
+
+    /// Observation and actions both stop here: a secrets app, the system's permission UI, or a private-browsing window.
     public static func isWithheld(bundleID: String?, windowTitle: String?) -> Bool {
-        if let bundleID, withheldBundleIDs.contains(bundleID) { return true }
+        if let bundleID, withheldBundleIDs.contains(bundleID) || systemPromptBundleIDs.contains(bundleID) { return true }
         guard let title = windowTitle?.lowercased() else { return false }
         return privateTitleMarkers.contains { title.contains($0) }
     }
@@ -168,6 +203,7 @@ public enum ConfirmPolicy {
                                focus: FocusSnapshot) -> ActionRefusal? {
         switch command {
         case .press, .focus, .set, .text, .key, .hotkey, .scroll, .menu:
+            if isSystemPrompt(bundleID: frontmostBundleID) { return .systemPrompt }
             if isWithheld(bundleID: frontmostBundleID, windowTitle: focus.windowTitle) { return .withheld }
         default: return nil
         }
@@ -249,8 +285,8 @@ public enum ConfirmPolicy {
         case .menu(let path):
             if let last = path.last, isRiskyLabel(last) || isSystemMenuItem(last) { return .riskyLabel }
         case .openTarget(let target, _):
-            // A file may be a script, an app or an installer: every path asks, links do not.
-            if OpenTarget.url(for: target)?.isFileURL == true { return .openFile }
+            // A file may be a script, an app or an installer: every path asks, links and plain folders do not.
+            if let url = OpenTarget.url(for: target), url.isFileURL, !OpenTarget.isPlainFolder(url) { return .openFile }
         case .key(let combo):
             if isTerminal(bundleID: frontmostBundleID, focus: focus),
                runsLine(combo) { return .terminalCommand }

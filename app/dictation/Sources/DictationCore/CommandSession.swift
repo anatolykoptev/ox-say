@@ -65,6 +65,8 @@ public actor CommandSession {
     public static let settleQuiet: TimeInterval = 0.7
     public static let settleMax: TimeInterval = 5
     public static let stuckTurns = 3
+    /// Say-only turns in a row on an unchanged screen that end the run (or one repeating the same say).
+    public static let idleTurnLimit = 2
     /// Reason codes carried by `.failed`.
     enum FailureCode {
         static let unreachable = "unreachable"
@@ -381,6 +383,8 @@ public actor CommandSession {
         var history: [CommandMessage] = []
         var pending: CommandObserved?
         var unchanged = 0
+        var idleTurns = 0 // consecutive say-only turns on an unchanged screen
+        var idleSay: String?
         var lastFailure: (key: String, count: Int)?
         var lastActions: (lines: [String], runs: Int)?
         var wantLook = false
@@ -392,7 +396,7 @@ public actor CommandSession {
             if let reason = stopReason { final = .stopped(reason); break }
             switch await resolvePause() {
             case .ended(let state): final = state; break turns
-            case .resumed: stateLines.append(Self.pausedStateLine); pending = nil; unchanged = 0; lastActions = nil
+            case .resumed: stateLines.append(Self.pausedStateLine); pending = nil; unchanged = 0; idleTurns = 0; idleSay = nil; lastActions = nil
             case .none: break
             }
             // The start hook runs while the screen is read; a stop or a pause does not wait for it.
@@ -452,7 +456,7 @@ public actor CommandSession {
                 }
                 stateLines = next
                 pending = nil
-                unchanged = 0
+                unchanged = 0; idleTurns = 0; idleSay = nil
                 lastActions = nil
                 continue turns
             }
@@ -463,6 +467,7 @@ public actor CommandSession {
 
             var acted = lines.count
             var repeated = false
+            var sayOnly: String? // set when this turn was only `say` lines: the last one
             var actionRuns = 0
             switch outcome {
             case .stopped(let reason):
@@ -483,6 +488,8 @@ public actor CommandSession {
                 lastFailure = nil
                 actionRuns = noteActions(lines, into: &lastActions)
                 acted = max(0, lines.count - events.count)
+                if acted == 0, !events.isEmpty, events.allSatisfy({ if case .say = $0 { return true } else { return false } }),
+                   case .say(let text)? = events.last { sayOnly = text }
                 if let index = events.firstIndex(where: { if case .done = $0 { return true } else { return false } }),
                    Self.changesState(before: lines) {
                     // `done` stands alone: it is not accepted in the reply that acted. Observe again and say so.
@@ -506,7 +513,7 @@ public actor CommandSession {
                 if let asked {
                     guard let answer = await ask(asked) else { final = .stopped(stopReason ?? .focusLost); break turns }
                     requestText = answer
-                    unchanged = 0
+                    unchanged = 0; idleTurns = 0; idleSay = nil
                     continue turns
                 }
             }
@@ -518,7 +525,7 @@ public actor CommandSession {
             case .resumed:
                 stateLines.append(Self.pausedStateLine)
                 pending = nil
-                unchanged = 0
+                unchanged = 0; idleTurns = 0; idleSay = nil
                 lastActions = nil
                 continue turns
             case .none: break
@@ -526,13 +533,23 @@ public actor CommandSession {
             pending = after
             let comparable = after.cut == before.cut && after.stuckHash != nil && after.stuckHash == before.stuckHash
             unchanged = (acted >= 1 && comparable) ? unchanged + 1 : 0
+            // A say-only turn on an unchanged screen makes no progress: the model repeating its answer ends the run with it.
+            if let said = sayOnly, comparable {
+                let text = said.trimmingCharacters(in: .whitespacesAndNewlines)
+                idleTurns += 1
+                if idleTurns >= Self.idleTurnLimit || text == idleSay { final = .done(said); break turns }
+                idleSay = text
+            } else {
+                idleTurns = 0
+                idleSay = nil
+            }
             if repeated || actionRuns >= 3 || unchanged >= Self.stuckTurns {
                 let question = repeated ? L10nKey.commandRepeated.text : L10nKey.commandStuck.text
                 guard let answer = await ask(question) else { final = .stopped(stopReason ?? .focusLost); break }
                 requestText = answer
                 stateLines = []
                 pending = nil
-                unchanged = 0
+                unchanged = 0; idleTurns = 0; idleSay = nil
                 lastFailure = nil
                 lastActions = nil
             }
@@ -579,7 +596,7 @@ public actor CommandSession {
         (state + (shot ? [CommandTurnRequest.screenshotMarker] : []) + [request]).joined(separator: "\n")
     }
 
-    static let doneIgnored = "done ignored: verify after acting"
+    static let doneIgnored = "done ignored: you already acted; do not repeat those actions. If the screen now shows the result, reply with done alone"
     static let repeatedActions = "repeated: you ran the same actions twice; they are not getting closer to the goal; do something else or say done/ask"
     static let repeatedFailure = "repeated: this failed twice; use a different approach or ask"
 

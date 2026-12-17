@@ -19,7 +19,7 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
     var focusedIsMessageComposer = false
     var isSecureInputOn = false
     var focusReads = 0
-    private var storedFocus = FocusSnapshot()
+    private var storedFocus = FocusSnapshot(elementRole: "AXTextField")
     var focus: FocusSnapshot {
         get { focusReads += 1; return storedFocus }
         set { storedFocus = newValue }
@@ -33,6 +33,9 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
     var openTargetFails = false
     var menuOutcome = MenuOutcome.pressed
     var appleMenu = false
+    /// A menu is open on screen; `closeMenu` closes it unless `cancelWorks` is false (then only Escape does).
+    var menuOpen = false
+    var cancelWorks = true
     /// What the screen shows at each clock tick (a `sleep` advances it): the probe value and the full text.
     var timeline: [(probe: Int, text: String)] = [(0, "")]
     var tickText: ((Int) -> String)?
@@ -47,20 +50,35 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
     func focus(_ e: ResolvedElement) -> Bool { calls.append("focus \(e.id)"); return !axFails }
     func setValue(_ e: ResolvedElement, to text: String) -> Bool { calls.append("set \(e.id) \(text)"); return !axFails }
     func scroll(_ e: ResolvedElement, dy: Int) -> Bool { calls.append("scroll \(e.id) \(dy)"); return !axFails }
-    func open(_ nameOrBundleID: String) async -> Bool { calls.append("open \(nameOrBundleID)"); return !openFails }
-    func openTarget(_ target: String, app: String?) async -> Bool {
+    func open(_ nameOrBundleID: String) async -> FocusApp? {
+        calls.append("open \(nameOrBundleID)")
+        return openFails ? nil : FocusApp(pid: 900, bundleID: nil, name: nameOrBundleID)
+    }
+    func openTarget(_ target: String, app: String?) async -> FocusApp? {
         calls.append("openTarget \(target)|\(app ?? "-")")
-        return !openTargetFails
+        return openTargetFails ? nil : FocusApp(pid: 901, bundleID: nil, name: app ?? "handler")
     }
     func menuStartsAtAppleMenu(_ path: [String]) -> Bool { appleMenu }
+    func menuIsOpen() -> Bool { menuOpen }
+    func closeMenu() { calls.append("closeMenu"); if cancelWorks { menuOpen = false } }
     func pressMenu(path: [String]) -> MenuOutcome { calls.append("menu \(path.joined(separator: ">"))"); return menuOutcome }
     func probe() -> Int { timeline[min(tick, timeline.count - 1)].probe }
     func text() -> String { textReads += 1; return tickText?(tick) ?? timeline[min(tick, timeline.count - 1)].text }
-    func post(_ combo: KeyCombo) { calls.append("post \(combo.keyCode)/\(combo.modifiers.rawValue)") }
+    func post(_ combo: KeyCombo) {
+        calls.append("post \(combo.keyCode)/\(combo.modifiers.rawValue)")
+        if combo.keyCode == 53 { menuOpen = false }
+    }
     func type(_ text: String) { calls.append("type \(text)") }
     func paste(_ text: String) { calls.append("paste \(text.count)") }
     func settle() async { calls.append("settle") }
-    func sleep(milliseconds: Int) async { calls.append("sleep \(milliseconds)"); tick += 1 }
+    /// Runs after each sleep with the total slept so far: lets a test change the screen while the executor waits.
+    var onSleep: ((World, Int) -> Void)?
+    private var slept = 0
+    func sleep(milliseconds: Int) async {
+        calls.append("sleep \(milliseconds)"); tick += 1
+        slept += milliseconds
+        onSleep?(self, slept)
+    }
     func symbolicHotKeys() -> [String: Any]? {
         ["64": ["enabled": true, "value": ["parameters": [102, 3, 262144], "type": "standard"] as [String: Any]] as [String: Any],
          "65": ["enabled": false] as [String: Any]]
@@ -183,6 +201,60 @@ final class CommandExecutorTests: XCTestCase {
         XCTAssertTrue(w.calls.isEmpty)
     }
 
+    /// Mutation: dropping `focusIsEditable()` before typing -> text goes to the list while the rename editor is
+    /// still opening -> RED.
+    func testTextWaitsForAnEditableFocusThatAppearsLate() async {
+        let w = World()
+        w.focus = FocusSnapshot(elementRole: "AXList")
+        w.onSleep = { w, slept in if slept >= 300 { w.focus = FocusSnapshot(elementRole: "AXTextField") } }
+        let result = await w.executor().run(lines: ["text : test-folder"])
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(w.calls, ["sleep 150", "sleep 150", "type test-folder"])
+    }
+
+    /// Mutation: typing anyway when nothing editable ever shows up -> RED.
+    func testTextWithNoEditableFocusErrorsAfterOneSecondAndTypesNothing() async {
+        let w = World()
+        w.focus = FocusSnapshot(elementRole: "AXList")
+        let result = await w.executor().run(lines: ["text : test-folder", "key enter"])
+        XCTAssertEqual(result.failure?.error, "text: nothing editable has keyboard focus; click or focus the field first")
+        XCTAssertEqual(result.failure?.notRun, ["key enter"])
+        XCTAssertEqual(w.calls.filter { $0.hasPrefix("sleep") }.count, 7)
+        XCTAssertFalse(w.calls.contains { $0.hasPrefix("type") || $0.hasPrefix("paste") })
+    }
+
+    /// Mutation: failing closed on an unread focus (nil role) -> text errors where it used to type -> RED.
+    func testTextTypesAtOnceWhenTheFocusCannotBeRead() async {
+        let w = World()
+        w.focus = FocusSnapshot()
+        let result = await w.executor().run(lines: ["text : hi"])
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(w.calls, ["type hi"])
+    }
+
+    /// Mutation: adding AXGroup/AXWindow back to the container roles -> Chromium/Electron web editors error -> RED.
+    func testGenericGroupAndWindowFocusTypesAtOnce() async {
+        for role in ["AXGroup", "AXWindow"] {
+            let w = World()
+            w.focus = FocusSnapshot(elementRole: role)
+            let result = await w.executor().run(lines: ["text : hi"])
+            XCTAssertNil(result.failure, role)
+            XCTAssertEqual(w.calls, ["type hi"], role)
+        }
+    }
+
+    func testOnlyAReadNonTextContainerBlocksTyping() {
+        for role in ["AXList", "AXOutline", "AXTable", "AXBrowser", "AXScrollArea"] {
+            XCTAssertTrue(FocusSnapshot(elementRole: role).blocksTyping, role)
+            XCTAssertFalse(FocusSnapshot(elementRole: role, acceptsText: true).blocksTyping, role)
+        }
+        for role in ["AXTextField", "AXTextArea", "AXWebArea", "AXButton", "AXStaticText", "AXGroup", "AXWindow", "AXSplitGroup",
+                     "AXCell", "AXRow"] {
+            XCTAssertFalse(FocusSnapshot(elementRole: role).blocksTyping, role)
+        }
+        XCTAssertFalse(FocusSnapshot().blocksTyping)
+    }
+
     func testLongTextGoesThroughThePastePath() async {
         let w = World()
         _ = await w.executor().run(lines: ["text : " + String(repeating: "a", count: 200),
@@ -289,6 +361,44 @@ final class CommandExecutorTests: XCTestCase {
         XCTAssertTrue(w.calls.isEmpty)
     }
 
+    private final class FakeSystem: FocusSystem {
+        var front: FocusApp?
+        var activated: [FocusApp] = []
+        func frontmost() -> FocusApp? { front }
+        func activate(_ app: FocusApp) { activated.append(app) }
+    }
+
+    /// The opened app takes the front 300 ms after `open` returns. Mutation: `remember()` right after the open (the old
+    /// code) -> the old app is remembered -> RED.
+    func testOpenFollowsTheNewAppOnceItIsFrontmost() async {
+        let w = World()
+        var now = 0.0
+        let old = FocusApp(pid: 1, bundleID: "old", name: "Safari")
+        let system = FakeSystem(); system.front = old
+        let restore = FocusRestore(system: system, clock: { now },
+                                   sleep: { now += $0; if now >= 0.3 { system.front = FocusApp(pid: 900, bundleID: nil, name: "Terminal") } })
+        restore.remember()
+        let gate = CommandFocusGate(ensure: { true }, remember: { restore.remember() }, follow: { await restore.follow($0) })
+        let result = await w.executor(focus: gate).run(.open("Terminal"))
+        XCTAssertEqual(result, .ok)
+        XCTAssertEqual(restore.remembered?.pid, 900)
+        XCTAssertTrue(system.activated.isEmpty)
+    }
+
+    func testOpenThatNeverComesToTheFrontIsAnErrorAndKeepsTheOldApp() async {
+        let w = World()
+        var now = 0.0
+        let old = FocusApp(pid: 1, bundleID: "old", name: "Safari")
+        let system = FakeSystem(); system.front = old
+        let restore = FocusRestore(system: system, clock: { now }, sleep: { now += $0 })
+        restore.remember()
+        let gate = CommandFocusGate(ensure: { true }, remember: { restore.remember() }, follow: { await restore.follow($0) })
+        let result = await w.executor(focus: gate).run(.open("Terminal"))
+        XCTAssertEqual(result, .error("open Terminal: did not come to the front"))
+        XCTAssertEqual(system.activated.map(\.pid), [900], "activated explicitly once")
+        XCTAssertEqual(restore.remembered?.pid, 1)
+    }
+
     func testAnAppTheRunOpenedBecomesTheOneKeysGoTo() async {
         let w = World()
         var remembered = 0
@@ -336,6 +446,21 @@ final class CommandExecutorTests: XCTestCase {
             XCTAssertEqual(one.failure?.error, "window withheld: private", line)
         }
         XCTAssertEqual(w.calls, [], "nothing was posted, asked or pressed")
+    }
+
+    /// Live bug: the model pressed "Allow" on a macOS consent alert (frontmost UserNotificationCenter).
+    /// Mutation: removing the bundle id from `systemPromptBundleIDs` -> RED.
+    func testASystemConsentAlertIsNeverActedOn() async {
+        for id in ["com.apple.UserNotificationCenter", "com.apple.SecurityAgent", "com.apple.coreservices.uiagent",
+                   "com.apple.accessibility.universalAccessAuthWarn", "com.apple.LocalAuthentication.UIAgent"] {
+            let w = World()
+            w.frontmostBundleID = id
+            for line in ["press \"Allow\"", "press e1", "set e3 : x", "text : hello", "key return", "menu \"File > New\""] {
+                let result = await w.executor().run(lines: [line])
+                XCTAssertEqual(result.failure?.error, ConfirmPolicy.systemPromptLine, "\(id) \(line)")
+            }
+            XCTAssertEqual(w.calls, [], "\(id): nothing pressed, typed, posted or asked")
+        }
     }
 
     func testWithheldAppRefusesEvenWithAnOrdinaryTitle() async {
@@ -451,11 +576,11 @@ final class CommandExecutorTests: XCTestCase {
         for line in ["press e1", "text : a", "key cmd+n", "hotkey spotlight_window", "focus e3", "set e3 : x"] {
             w.focusReads = 0
             _ = await w.executor().run(lines: [line])
-            XCTAssertEqual(w.focusReads, 1, line)
+            XCTAssertEqual(w.focusReads, line.hasPrefix("text") ? 2 : 1, line + " (text reads once more: is the focus editable)")
         }
         w.focusReads = 0
         _ = await w.executor().run(lines: ["confirm \"ok?\"; text : a"])
-        XCTAssertEqual(w.focusReads, 2, "one before the confirm's refusal check is skipped; one read by the run, one after the answer")
+        XCTAssertEqual(w.focusReads, 3, "one before the confirm's refusal check is skipped; one read by the run, one after the answer")
     }
 
     func testConsecutiveTextChunksAreAppendedAndAnActionClearsThem() async {
@@ -536,6 +661,66 @@ final class CommandExecutorTests: XCTestCase {
         w.menuOutcome = .failed
         result = await w.executor().run(lines: ["menu \"File > X\""])
         XCTAssertEqual(result.failure?.error, "menu \"File > X\": action failed")
+    }
+
+    /// Live bug: `menu "Shell > New Window"` pressed a submenu parent, left the menu open and reported success.
+    /// Mutation: dropping the `.submenu` case from `menuResult` (or from the glue) -> RED.
+    func testASubmenuParentIsAnErrorNamingItsChoices() async {
+        let w = World()
+        w.menuOutcome = .submenu(titles: ["Basic", "Homebrew", "", "Pro"])
+        let result = await w.executor().run(lines: ["menu \"Shell > New Window\""])
+        XCTAssertEqual(result.failure?.error,
+                       "menu \"Shell > New Window\": \"New Window\" opens a submenu: Basic, Homebrew, Pro — name one")
+    }
+
+    func testSubmenuChoicesAreCappedAtTwelve() async {
+        let w = World()
+        w.menuOutcome = .submenu(titles: (1...15).map { "P\($0)" })
+        let result = await w.executor().run(lines: ["menu \"Shell > New Window\""])
+        XCTAssertEqual(result.failure?.error,
+                       "menu \"Shell > New Window\": \"New Window\" opens a submenu: "
+                       + (1...12).map { "P\($0)" }.joined(separator: ", ") + ", … — name one")
+    }
+
+    /// Mutation: removing the `closeOpenMenu()` call after a failed menu outcome -> RED.
+    func testAFailedMenuLineClosesWhatItOpened() async {
+        for outcome in [MenuOutcome.submenu(titles: ["A"]), .failed, .disabled, .missing(level: 1, available: ["X"])] {
+            let w = World()
+            w.menuOutcome = outcome
+            w.menuOpen = true
+            let result = await w.executor().run(lines: ["menu \"Shell > New Window\""])
+            XCTAssertNotNil(result.failure, "\(outcome)")
+            XCTAssertEqual(w.calls, ["menu Shell>New Window", "closeMenu"], "\(outcome)")
+            XCTAssertFalse(w.menuOpen)
+        }
+    }
+
+    /// Mutation: dropping the Escape fallback in `closeOpenMenu` -> RED.
+    func testEscapeClosesAMenuThatCancelCouldNot() async {
+        let w = World()
+        w.menuOutcome = .failed
+        w.menuOpen = true
+        w.cancelWorks = false
+        _ = await w.executor().run(lines: ["menu \"Shell > X\""])
+        XCTAssertEqual(w.calls, ["menu Shell>X", "closeMenu", "post 53/0"])
+        XCTAssertFalse(w.menuOpen)
+    }
+
+    /// Mutation: dropping the `wasOpen` check after a pressed outcome -> RED.
+    func testAPressThatLeavesTheMenuOpenIsClosedAndReported() async {
+        let w = World()
+        w.menuOutcome = .pressed
+        w.menuOpen = true
+        let result = await w.executor().run(lines: ["menu \"File > New\""])
+        XCTAssertEqual(w.calls, ["menu File>New", "closeMenu"])
+        XCTAssertTrue(result.failure?.error.contains("menu stayed open") == true, "\(String(describing: result.failure))")
+    }
+
+    func testACleanMenuPressClosesNothing() async {
+        let w = World()
+        let result = await w.executor().run(lines: ["menu \"File > New\""])
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(w.calls, ["menu File>New"])
     }
 
     func testMenuRiskyItemNeedsAYesAndDeclineNeverPresses() async {
@@ -698,5 +883,48 @@ final class CommandExecutorTests: XCTestCase {
         let w = World()
         let result = await w.executor().run(lines: ["wait until \"  …  \""])
         XCTAssertEqual(result.failure?.error, "wait until needs: wait until \"text\" [gone] [<= N s]")
+    }
+}
+
+// MARK: opening a folder needs no confirm
+extension CommandExecutorTests {
+    private func openWithTemp(_ make: (URL) throws -> URL) async throws -> World {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("opens-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let target = try make(dir)
+        let w = World()
+        _ = await w.executor().run(lines: ["open \"\(target.path)\""])
+        return w
+    }
+
+    /// Mutation: reverting the `isPlainFolder` exemption in ConfirmPolicy -> RED.
+    func testOpeningAPlainFolderNeedsNoConfirm() async throws {
+        let w = try await openWithTemp { dir in
+            let folder = dir.appendingPathComponent("some-folder")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            return folder
+        }
+        XCTAssertTrue(w.questions.isEmpty)
+        XCTAssertEqual(w.calls.count, 1)
+    }
+
+    /// Mutation: treating every directory as plain (dropping the package check) -> RED.
+    func testOpeningAnAppBundleStillAsks() async throws {
+        let w = try await openWithTemp { dir in
+            let app = dir.appendingPathComponent("Thing.app")
+            try FileManager.default.createDirectory(at: app, withIntermediateDirectories: false)
+            return app
+        }
+        XCTAssertEqual(w.questions.count, 1)
+    }
+
+    func testOpeningAFileStillAsks() async throws {
+        let w = try await openWithTemp { dir in
+            let f = dir.appendingPathComponent("a.txt")
+            try "x".write(to: f, atomically: true, encoding: .utf8)
+            return f
+        }
+        XCTAssertEqual(w.questions.count, 1)
     }
 }
