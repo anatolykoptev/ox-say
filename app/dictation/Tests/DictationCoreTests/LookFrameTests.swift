@@ -207,6 +207,14 @@ final class LookFrameTests: XCTestCase {
         XCTAssertNil(f.imagePoint(x: 5, y: 1001))
     }
 
+    /// Mutation: dropping the pid comparison in `LookAnchor.isCovered` -> RED.
+    func testALookAnchorIsCoveredOnlyByAnotherProcess() {
+        let anchor = LookAnchor(frame: frame(CGRect(x: 0, y: 0, width: 400, height: 300)), pid: 42, windowID: 7)
+        XCTAssertFalse(anchor.isCovered(hitPID: 42))
+        XCTAssertTrue(anchor.isCovered(hitPID: 43))
+        XCTAssertFalse(anchor.isCovered(hitPID: nil))
+    }
+
     /// Mutation: dropping the pid or the frame comparison in `LookAnchor.point` -> RED.
     func testALookIsStaleWhenAnotherAppIsFrontOrTheWindowMovedResizedOrLeft() {
         let window = CGRect(x: 100, y: 50, width: 400, height: 300)

@@ -235,6 +235,9 @@ final class ConfirmPolicyTests: XCTestCase {
         XCTAssertEqual(ConfirmPolicy.refusal(forClickOn: [hit(nil, "AXImage"), hit("message input", "AXTextArea")]), .agentChatInput)
         XCTAssertEqual(ConfirmPolicy.refusal(forClickOn: [hit("Password", "AXSecureTextField")]), .secureField)
         XCTAssertNil(ConfirmPolicy.refusal(forClickOn: [hit("Message input", "AXButton")]), "the chat input is a text area")
+        // Mutation: passing `description: nil` again in `refusal(forClickOn:)` -> RED.
+        XCTAssertEqual(ConfirmPolicy.refusal(forClickOn: [ResolvedElement(id: "", label: nil, role: "AXTextArea", description: "Message input")]),
+                       .agentChatInput)
         XCTAssertNil(ConfirmPolicy.refusal(forClickOn: [hit("Search", "AXTextField")]))
         XCTAssertNil(ConfirmPolicy.refusal(forClickOn: []))
     }

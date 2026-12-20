@@ -223,7 +223,7 @@ public enum ConfirmPolicy {
         for hit in hits {
             if hit.role == "AXSecureTextField" { return .secureField }
             if let role = hit.role,
-               AgentChatLocator.chatKind(role: role, title: hit.label, description: nil,
+               AgentChatLocator.chatKind(role: role, title: hit.label, description: hit.description,
                                          patterns: AgentChatPattern.standard) != nil { return .agentChatInput }
         }
         return nil
