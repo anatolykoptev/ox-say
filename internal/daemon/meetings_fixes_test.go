@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/anatolykoptev/ox-say/internal/config"
+	"github.com/anatolykoptev/ox-say/internal/engine"
 	"github.com/anatolykoptev/ox-say/internal/meeting"
 	"github.com/anatolykoptev/ox-say/internal/testutil"
 )
