@@ -501,8 +501,11 @@ prints JSON: `text`, `segments` and `words` (`w`, `s`, `e`, `p`; seconds).
   same `decode_mu` — and answers that text with `"redecoded":true`. The
   session keeps its PCM while it can still qualify (the bound plus 1 s of
   slack; ~1 MB) and frees it the moment it runs longer. A failed or empty
-  re-decode answers the streamed text instead (one stderr line); a
-  single-segment session never pays the extra decode. The re-decode also
+  re-decode answers the streamed text instead (one stderr line). So does one
+  that dropped part of the dictation: the whole-recording decode can lose a
+  sentence in a second language, so every segment with words must still have
+  re-decoded words of its own alphabet at its time (`covers()` in
+  `redecode.h`). A single-segment session never pays the extra decode. The re-decode also
   needs the session's own measured decode speed to predict it inside
   `--redecode-budget-ms` (500; 0 disables), so a slow CPU decode (Intel
   `-ng`) keeps the streamed text and logs why. The decision is

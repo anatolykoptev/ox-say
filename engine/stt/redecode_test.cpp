@@ -128,7 +128,62 @@ static void t_redecode_buffer_complete() {
     CHECK(!oxstt::redecode_buffer_complete(0, 160), "an empty copy of a non-empty session");
 }
 
+// covers(): the re-decode answers only when every segment with words is still
+// in it, at its time and in its script.
+// RED if: the time window is dropped or widened past the gap, the script test
+// is dropped, the quarter share is dropped, or a wordless segment rejects.
+struct t_word {
+    std::string w;
+    double s, e;
+};
+struct t_seg {
+    double s, e;
+    std::string text;
+    std::vector<t_word> words;
+};
+
+static void t_covers() {
+    const t_seg ru{ 0.0, 2.0, "Мы идём домой.", { { "Мы", 0.2, 0.4 }, { "идём", 0.6, 1.0 }, { "домой.", 1.2, 1.8 } } };
+    const t_seg en{ 4.0, 6.0, "The Amazon.", { { "The", 4.2, 4.4 }, { "Amazon.", 4.6, 5.4 } } };
+    const std::vector<t_seg> segs{ ru, en };
+    const std::vector<t_word> ru_words = ru.words;
+    std::vector<t_word> both = ru_words;
+    both.push_back({ "the", 4.2, 4.4 });
+    both.push_back({ "Amazon", 4.6, 5.4 });
+    CHECK(oxstt::covers(segs, both), "both sentences kept");
+    CHECK(!oxstt::covers(segs, ru_words), "the second sentence is gone");
+
+    std::vector<t_word> stretched = ru_words;
+    stretched.back() = { "домой.", 1.2, 6.0 };
+    CHECK(!oxstt::covers(segs, stretched), "a word of the first sentence over the second is not it");
+    std::vector<t_word> other = ru_words;
+    other.push_back({ "Амазонка.", 4.2, 5.4 });
+    CHECK(!oxstt::covers(segs, other), "the other alphabet is not the sentence");
+
+    std::vector<t_word> digits = ru_words;
+    digits.push_back({ "70", 4.2, 5.4 });
+    CHECK(oxstt::covers(segs, digits), "a word with no letters counts");
+    std::vector<t_word> near = ru_words;
+    near.push_back({ "Amazon", 6.2, 6.6 });
+    CHECK(oxstt::covers(segs, near), "a midpoint 0.4 s past the segment counts");
+    near.back() = { "Amazon", 6.5, 6.9 };
+    CHECK(!oxstt::covers(segs, near), "a midpoint 0.7 s past the segment does not");
+
+    t_seg longer = en;
+    longer.words.assign(9, { "word", 4.5, 4.6 });
+    std::vector<t_word> two = ru_words;
+    two.push_back({ "word", 4.2, 4.4 });
+    two.push_back({ "word", 4.6, 4.8 });
+    CHECK(!oxstt::covers(std::vector<t_seg>{ ru, longer }, two), "2 of 9 words is under a quarter");
+    two.push_back({ "word", 5.0, 5.2 });
+    CHECK(oxstt::covers(std::vector<t_seg>{ ru, longer }, two), "3 of 9 words is enough");
+
+    const t_seg silent{ 8.0, 9.0, "", {} };
+    CHECK(oxstt::covers(std::vector<t_seg>{ ru, en, silent }, both), "a segment without words needs nothing");
+}
+
 int main() {
+    t_covers();
     t_should_redecode();
     t_redecode_fits();
     t_final_text_fallback();

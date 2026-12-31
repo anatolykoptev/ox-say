@@ -56,7 +56,8 @@ affected.
 To win that back, the STT server decodes the whole recording once more at release when a dictation was cut
 into more than one segment and is at most 15 s long. It does this only when the server's own measured
 decode speed predicts the extra decode fits in 500 ms; a slow CPU decode (an Intel Mac) keeps the streamed
-text. If the extra decode fails or comes back empty, the streamed text is used
+text. If the extra decode fails, comes back empty or drops part of what the pieces heard, the streamed text is
+used: a whole-recording decode can lose a sentence in a second language
 ([engine/README.md](../engine/README.md), "Re-decode at release").
 
 ## Speak selection

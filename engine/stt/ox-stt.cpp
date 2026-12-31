@@ -54,7 +54,8 @@
 //                                 and whose audio fits --redecode-max-s (15; 0 disables) is
 //                                 decoded once more whole, through the same padded decode path
 //                                 as /transcribe, and that text answers as "text" with
-//                                 "redecoded":true; a failed or empty re-decode answers the
+//                                 "redecoded":true; a failed or empty re-decode, or one that
+//                                 dropped part of a segment (redecode.h), answers the
 //                                 streamed text instead (one stderr line says why). The
 //                                 re-decode also needs the session's own measured decode speed
 //                                 to predict it inside --redecode-budget-ms (500; 0 disables):
@@ -1528,16 +1529,19 @@ int serve(const args & a) {
                     rtext += (rtext.empty() ? "" : " ") + sg.text;
                 }
             }
-            redecoded = rok && !rtext.empty();
-            text = oxstt::final_text(rok, rtext, text);
+            const bool whole = rok && oxstt::covers(segs_snap, rr.words);
+            redecoded = whole && !rtext.empty();
+            text = oxstt::final_text(whole, rtext, text);
             if (redecoded) {
                 fprintf(stderr, "ox-stt: session %s re-decoded %.2f s in %lld ms\n",
                         id.c_str(), (double) re_pcm.size() / SR, ms);
             } else {
-                // a failed or empty re-decode must never lose text: the
-                // streamed join answers instead, and one line says why
+                // a failed, empty or incomplete re-decode must never lose
+                // text: the streamed join answers instead, and one line says
+                // why (never the text itself)
                 fprintf(stderr, "ox-stt: session %s re-decode %s; answering the streamed text\n",
-                        id.c_str(), rok ? "returned no text" : rerr.c_str());
+                        id.c_str(),
+                        !rok ? rerr.c_str() : rtext.empty() ? "returned no text" : "dropped part of the dictation");
             }
         }
         if (status == 0) {
