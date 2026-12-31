@@ -1,3 +1,5 @@
+import CoreGraphics
+
 /// An element the element map found: the id the model uses and what the policy needs to judge it.
 public struct ResolvedElement: Equatable {
     public let id: String
@@ -88,6 +90,24 @@ public protocol KeyPoster {
     func post(_ combo: KeyCombo)
     func type(_ text: String)
     func paste(_ text: String)
+    /// A left click at a global point; false when it was not posted.
+    func click(at point: CGPoint) -> Bool
+}
+
+extension KeyPoster {
+    public func click(at point: CGPoint) -> Bool { false }
+}
+
+/// Where a `click X,Y` lands, read live at the moment it runs.
+public enum PointResolution: Equatable {
+    /// No look in this run, or the screenshot no longer describes the screen (another app in front, the window moved).
+    case staleLook
+    /// The global point, and the accessibility elements there: the deepest one first, then its nearest ancestors.
+    case point(CGPoint, hits: [ResolvedElement])
+}
+
+public protocol PointTarget {
+    func resolve(x: Int, y: Int) -> PointResolution
 }
 
 public protocol Settler {
@@ -175,13 +195,14 @@ public final class CommandExecutor {
     private let confirmGate: (String) async -> Bool
     private let stopped: () -> Bool
     private let focus: CommandFocusGate?
+    private let pointer: PointTarget?
     /// The text last typed or set, capped: what a terminal Enter is about to run.
     private var lastTyped: String?
 
     public init(resolver: ElementResolver, ax: AXActions, launcher: AppLauncher, keys: KeyPoster,
                 hotkeys: HotkeyTable, environment: CommandEnvironment, settler: Settler, clock: CommandClock,
                 screen: ScreenTextSource? = nil, stopped: @escaping () -> Bool = { false }, focus: CommandFocusGate? = nil,
-                confirmGate: @escaping (String) async -> Bool) {
+                pointer: PointTarget? = nil, confirmGate: @escaping (String) async -> Bool) {
         self.resolver = resolver
         self.ax = ax
         self.launcher = launcher
@@ -194,6 +215,7 @@ public final class CommandExecutor {
         self.confirmGate = confirmGate
         self.stopped = stopped
         self.focus = focus
+        self.pointer = pointer
     }
 
     /// What one command did.
@@ -252,7 +274,7 @@ public final class CommandExecutor {
         if case .confirm(_, let inner) = command { judged = inner }
         let wrapsRunVerb: Bool
         switch judged {
-        case .press, .set, .text, .key, .open, .hotkey, .openTarget, .menu: wrapsRunVerb = judged != command
+        case .press, .set, .text, .key, .open, .hotkey, .openTarget, .menu, .click: wrapsRunVerb = judged != command
         default: wrapsRunVerb = false
         }
         let focus = !wrapsRunVerb && Self.looksAtScreen(judged) ? environment.focus : FocusSnapshot()
@@ -293,6 +315,9 @@ public final class CommandExecutor {
         case .press(let ref):
             lastTyped = nil
             return await press(ref, modelQuestion: modelQuestion, focus: focus)
+        case .click(let x, let y):
+            lastTyped = nil
+            return await click(x: x, y: y, modelQuestion: modelQuestion, focus: focus)
         case .focus(let id):
             lastTyped = nil
             return withElement(id: id, verb: "focus") { ax.focus($0) ? .ok : .error("focus \(id): action failed") }
@@ -334,7 +359,7 @@ public final class CommandExecutor {
             return await waitUntil(text, gone: gone, seconds: seconds)
         case .confirm(let question, let inner):
             switch inner {
-            case .press, .set, .text, .key, .open, .hotkey, .openTarget, .menu:
+            case .press, .set, .text, .key, .open, .hotkey, .openTarget, .menu, .click:
                 return await execute(inner, modelQuestion: question)
             default:
                 guard await confirmGate(question) else { return .error("confirm declined by the user") }
@@ -425,6 +450,20 @@ public final class CommandExecutor {
         return ax.press(element) ? .ok : .error("press \(shown): action failed")
     }
 
+    /// The policy sees what is under the point exactly as it would for a `press` on that element, and an agent chat
+    /// input or a secure field is refused. The point is read again after a confirm: the screen may have moved meanwhile.
+    private func click(x: Int, y: Int, modelQuestion: String?, focus: FocusSnapshot) async -> Outcome {
+        let fresh = "click needs a fresh look"
+        guard let pointer, case .point(let point, let hits) = pointer.resolve(x: x, y: y) else { return .error(fresh) }
+        if let refusal = ConfirmPolicy.refusal(forClickOn: hits) { return .error("click: " + refusal.message) }
+        if let refusal = await gate(.click(x: x, y: y), label: ConfirmPolicy.riskyLabel(under: hits) ?? hits.lazy.compactMap(\.label).first,
+                                    modelQuestion: modelQuestion, focus: focus) { return refusal }
+        if let lost = await focusLost() { return lost }
+        guard case .point(point, let again) = pointer.resolve(x: x, y: y), again == hits else { return .error(fresh) }
+        if stopped() { return .error("stopped by the user") }
+        return keys.click(at: point) ? .ok : .error("click \(x),\(y): not posted")
+    }
+
     /// A withheld window is refused before any question is asked.
     private func refusal(for command: Command, elementRole: String?, focus: FocusSnapshot) -> ActionRefusal? {
         ConfirmPolicy.refusal(for: command, elementRole: elementRole, frontmostBundleID: environment.frontmostBundleID,
@@ -433,7 +472,7 @@ public final class CommandExecutor {
 
     private static func looksAtScreen(_ command: Command) -> Bool {
         switch command {
-        case .press, .focus, .set, .text, .key, .hotkey, .scroll, .menu: return true
+        case .press, .focus, .set, .text, .key, .hotkey, .scroll, .menu, .click: return true
         default: return false
         }
     }

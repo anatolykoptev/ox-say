@@ -24,6 +24,8 @@ enum CommandLookCapture {
         let size: CGSize
         /// False when the cursor was outside the window, so no ring was drawn.
         let cursorMarked: Bool
+        /// Geometry of the window it shows (no pixels), for `click X,Y`; nil when the window's app is unknown.
+        let anchor: LookAnchor?
     }
 
     enum Outcome {
@@ -95,7 +97,10 @@ enum CommandLookCapture {
         guard let (jpeg, w, h) = encoded else { return fail(.encodeFailed) }
         let marked = frame.cursorInImage(cursor) != nil
         lookLog.info("look captured w=\(w, privacy: .public) h=\(h, privacy: .public) bytes=\(jpeg.count, privacy: .public) marked=\(marked, privacy: .public) ms=\(Int(Date().timeIntervalSince(started) * 1000), privacy: .public)")
-        return .frame(Frame(jpeg: jpeg, size: CGSize(width: w, height: h), cursorMarked: marked))
+        let anchor = window.owningApplication.map {
+            LookAnchor(frame: frame, pid: $0.processID, windowID: window.windowID)
+        }
+        return .frame(Frame(jpeg: jpeg, size: CGSize(width: w, height: h), cursorMarked: marked, anchor: anchor))
     }
 
     /// On-screen windows front to back. SCShareableContent does not promise any order, so the

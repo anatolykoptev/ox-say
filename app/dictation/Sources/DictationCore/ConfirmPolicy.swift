@@ -58,12 +58,15 @@ public enum ActionRefusal: Equatable {
     case withheld
     case systemPrompt
     case secureField
+    /// A pixel click on an agent's chat input: tasks reach an agent only through the hand-off, which asks first.
+    case agentChatInput
 
     public var message: String {
         switch self {
         case .withheld: return ConfirmPolicy.withheldLine
         case .systemPrompt: return ConfirmPolicy.systemPromptLine
         case .secureField: return "secure text field: nothing is typed there"
+        case .agentChatInput: return "agent chat input: a task goes to an agent through the hand-off, not a click"
         }
     }
 }
@@ -202,7 +205,7 @@ public enum ConfirmPolicy {
     public static func refusal(for command: Command, elementRole: String?, frontmostBundleID: String?,
                                focus: FocusSnapshot) -> ActionRefusal? {
         switch command {
-        case .press, .focus, .set, .text, .key, .hotkey, .scroll, .menu:
+        case .press, .focus, .set, .text, .key, .hotkey, .scroll, .menu, .click:
             if isSystemPrompt(bundleID: frontmostBundleID) { return .systemPrompt }
             if isWithheld(bundleID: frontmostBundleID, windowTitle: focus.windowTitle) { return .withheld }
         default: return nil
@@ -212,6 +215,23 @@ public enum ConfirmPolicy {
         case .text where focus.elementRole == "AXSecureTextField": return .secureField
         default: return nil
         }
+    }
+
+    /// A pixel click is judged by what is under the point (`hits`: the element there, then its nearest ancestors).
+    /// Nothing under the point judges nothing: an unlabelled target is no safer than an unlabelled `press`.
+    public static func refusal(forClickOn hits: [ResolvedElement]) -> ActionRefusal? {
+        for hit in hits {
+            if hit.role == "AXSecureTextField" { return .secureField }
+            if let role = hit.role,
+               AgentChatLocator.chatKind(role: role, title: hit.label, description: nil,
+                                         patterns: AgentChatPattern.standard) != nil { return .agentChatInput }
+        }
+        return nil
+    }
+
+    /// The first label under a clicked point that `press` would ask about.
+    public static func riskyLabel(under hits: [ResolvedElement]) -> String? {
+        hits.lazy.compactMap(\.label).first(where: isRiskyLabel)
     }
 
     /// Menu items that end a session, erase or power down, matched on the folded start of the title
@@ -278,7 +298,7 @@ public enum ConfirmPolicy {
     public static func reason(for command: Command, elementLabel: String?, frontmostBundleID: String?,
                               focusedIsComposer: Bool, focus: FocusSnapshot = FocusSnapshot()) -> ConfirmReason? {
         switch command {
-        case .press:
+        case .press, .click:
             if let elementLabel, isRiskyLabel(elementLabel) { return .riskyLabel }
         case .open(let name):
             if isRiskyLabel(name) { return .openRisky }

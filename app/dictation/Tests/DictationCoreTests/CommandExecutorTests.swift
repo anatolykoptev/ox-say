@@ -3,7 +3,7 @@ import XCTest
 
 /// One recorder for every seam, so the tests can assert the order of effects across them.
 private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, Settler, CommandClock, CommandEnvironment,
-                           SymbolicHotKeySource, ScreenTextSource {
+                           SymbolicHotKeySource, ScreenTextSource, PointTarget {
     var calls: [String] = []
     var elements: [String: ResolvedElement] = ["e1": .init(id: "e1", label: "Open"),
                                                "e2": .init(id: "e2", label: "Отправить"),
@@ -41,6 +41,18 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
     var tickText: ((Int) -> String)?
     var tick = 0
     var textReads = 0
+    /// What `click X,Y` resolves to; `onResolve` runs on each read (a test moves the screen through it).
+    var pointResolution = PointResolution.staleLook
+    var onResolve: (World, Int) -> Void = { _, _ in }
+    var resolves = 0
+    var clickPosts = true
+
+    func resolve(x: Int, y: Int) -> PointResolution {
+        resolves += 1
+        onResolve(self, resolves)
+        return pointResolution
+    }
+    func click(at point: CGPoint) -> Bool { calls.append("click \(Int(point.x)),\(Int(point.y))"); return clickPosts }
 
     func element(forID id: String) -> ElementLookup { elements[id].map { .found($0) } ?? .missing }
     func element(forLabel label: String) -> ElementLookup { labels[label] ?? .missing }
@@ -87,6 +99,7 @@ private final class World: ElementResolver, AXActions, AppLauncher, KeyPoster, S
     func executor(stopped: @escaping () -> Bool = { false }, focus: CommandFocusGate? = nil) -> CommandExecutor {
         CommandExecutor(resolver: self, ax: self, launcher: self, keys: self, hotkeys: HotkeyTable(source: self),
                         environment: self, settler: self, clock: self, screen: self, stopped: stopped, focus: focus,
+                        pointer: self,
                         confirmGate: { [unowned self] question in
                             questions.append(question)
                             calls.append("confirm")
@@ -926,5 +939,137 @@ extension CommandExecutorTests {
             return f
         }
         XCTAssertEqual(w.questions.count, 1)
+    }
+}
+
+/// `click X,Y`: a pixel click is judged by what is under the point, exactly as a `press` on that element would be.
+final class CommandExecutorClickTests: XCTestCase {
+    private func world(_ hits: [ResolvedElement], at point: CGPoint = CGPoint(x: 410, y: 220)) -> World {
+        let w = World()
+        w.pointResolution = .point(point, hits: hits)
+        return w
+    }
+
+    /// Mutation: dropping the `.click` case from `looksAtScreen`/the executor's switch, or the `keys.click` call -> RED.
+    func testAClickOnAnOrdinaryElementPostsAtTheResolvedPointAfterNoQuestion() async {
+        let w = world([ResolvedElement(id: "", label: "Canvas", role: "AXGroup")])
+        let result = await w.executor().run(lines: ["click 500,400"])
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(w.calls, ["click 410,220"])
+        XCTAssertEqual(w.questions, [])
+    }
+
+    /// Mutation: not passing the hit's label to `gate` (or dropping `.click` from `ConfirmPolicy.reason`) -> RED: the
+    /// pixel click would be a way around the Send confirm.
+    func testAClickOnASendLikeButtonAsksTheSameQuestionAsPress() async {
+        let w = world([ResolvedElement(id: "", label: nil, role: "AXImage"),
+                       ResolvedElement(id: "", label: "Send", role: "AXButton")])
+        let result = await w.executor().run(lines: ["click 900,900"])
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(w.questions, ["Press \"Send\"?"])
+        XCTAssertEqual(w.calls, ["confirm", "click 410,220"])
+    }
+
+    func testADeclinedConfirmPostsNothing() async {
+        let w = world([ResolvedElement(id: "", label: "Удалить", role: "AXButton")])
+        w.answer = false
+        let result = await w.executor().run(lines: ["click 10,10"])
+        XCTAssertEqual(result.failure?.error, "confirm declined by the user")
+        XCTAssertEqual(w.calls, ["confirm"])
+    }
+
+    /// Mutation: removing the `refusal(forClickOn:)` call in `click` -> RED.
+    func testAClickOnAnAgentChatInputIsRefusedWithoutAsking() async {
+        let w = world([ResolvedElement(id: "", label: "Message input", role: "AXTextArea")])
+        let result = await w.executor().run(lines: ["click 500,950"])
+        XCTAssertEqual(result.failure?.error, "click: " + ActionRefusal.agentChatInput.message)
+        XCTAssertEqual(w.calls, [])
+        XCTAssertEqual(w.questions, [])
+    }
+
+    func testAClickOnASecureFieldIsRefused() async {
+        let w = world([ResolvedElement(id: "", label: "Password", role: "AXSecureTextField")])
+        let result = await w.executor().run(lines: ["click 500,500"])
+        XCTAssertEqual(result.failure?.error, "click: " + ActionRefusal.secureField.message)
+        XCTAssertEqual(w.calls, [])
+    }
+
+    /// Mutation: treating `.staleLook` as a point, or skipping the `guard` on the first resolve -> RED.
+    func testAClickWithoutAFreshLookIsRefusedAndNothingIsPosted() async {
+        let w = World()
+        let result = await w.executor().run(lines: ["click 500,500"])
+        XCTAssertEqual(result.failure, CommandFailure(line: "click 500,500", error: "click needs a fresh look", notRun: []))
+        XCTAssertEqual(w.calls, [])
+    }
+
+    func testWithoutAPointTargetAClickIsRefusedToo() async {
+        let w = World()
+        let bare = CommandExecutor(resolver: w, ax: w, launcher: w, keys: w, hotkeys: HotkeyTable(source: w), environment: w,
+                                   settler: w, clock: w, confirmGate: { _ in true })
+        let result = await bare.run(lines: ["click 1,1"])
+        XCTAssertEqual(result.failure?.error, "click needs a fresh look")
+    }
+
+    /// Nothing under the point judges nothing; the model's own confirm is still honoured, as for an unlabelled press.
+    func testAnUnknownTargetKeepsTheModelsConfirm() async {
+        let w = world([])
+        let result = await w.executor().run(lines: ["confirm \"Delete the drawing?\" ; click 500,500"])
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(w.questions, ["Delete the drawing?"])
+        XCTAssertEqual(w.calls, ["confirm", "click 410,220"])
+    }
+
+    /// Mutation: removing the second `resolve` after the confirm -> RED: a window that moved while the question was
+    /// open would take the click.
+    func testTheScreenMovingDuringTheConfirmCancelsTheClick() async {
+        let w = world([ResolvedElement(id: "", label: "Send", role: "AXButton")])
+        w.onResolve = { w, n in if n == 2 { w.pointResolution = .staleLook } }
+        let result = await w.executor().run(lines: ["click 1,1"])
+        XCTAssertEqual(result.failure?.error, "click needs a fresh look")
+        XCTAssertEqual(w.calls, ["confirm"])
+    }
+
+    func testADifferentElementUnderThePointAfterTheConfirmCancelsTheClick() async {
+        let w = world([ResolvedElement(id: "", label: "Send", role: "AXButton")])
+        w.onResolve = { w, n in
+            if n == 2 { w.pointResolution = .point(CGPoint(x: 410, y: 220), hits: [ResolvedElement(id: "", label: "Send all", role: "AXButton")]) }
+        }
+        let result = await w.executor().run(lines: ["click 1,1"])
+        XCTAssertEqual(result.failure?.error, "click needs a fresh look")
+        XCTAssertEqual(w.calls, ["confirm"])
+    }
+
+    /// Mutation: dropping `.click` from the policy's withheld/system-prompt case list -> RED.
+    func testAClickInAWithheldAppIsRefused() async {
+        let w = world([ResolvedElement(id: "", label: "Reveal", role: "AXButton")])
+        w.frontmostBundleID = "com.1password.1password"
+        let result = await w.executor().run(lines: ["click 500,500"])
+        XCTAssertEqual(result.failure?.error, "window withheld: private")
+        XCTAssertEqual(w.calls, [])
+        XCTAssertEqual(w.resolves, 0, "nothing under a withheld window is read")
+    }
+
+    /// Mutation: removing the `stopped()` check before `keys.click` -> RED.
+    func testAStopBeforeThePostPostsNothing() async {
+        let w = world([])
+        var stop = false
+        w.onResolve = { _, n in if n == 2 { stop = true } }
+        let result = await w.executor(stopped: { stop }).run(lines: ["click 5,5"])
+        XCTAssertEqual(result.failure?.error, "stopped by the user")
+        XCTAssertEqual(w.calls, [])
+    }
+
+    func testAClickThatWasNotPostedIsAnError() async {
+        let w = world([])
+        w.clickPosts = false
+        let result = await w.executor().run(lines: ["click 5,5"])
+        XCTAssertEqual(result.failure?.error, "click 5,5: not posted")
+    }
+
+    func testAClickForgetsTheTextTypedBefore() async {
+        let w = world([])
+        w.frontmostBundleID = "com.apple.Terminal"
+        _ = await w.executor().run(lines: ["text : ls", "click 5,5", "key enter"])
+        XCTAssertEqual(w.questions, ["Press Enter in the terminal?"], "the typed command is no longer shown after a click moved the focus")
     }
 }

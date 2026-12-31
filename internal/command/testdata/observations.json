@@ -72,5 +72,9 @@
    "Delete"
   ],
   "text": "frontmost: Notes\nwindows: \"Notes\"; \"Finder\"\nfocused: e9 AXTextArea \"buy milk\"\nselected text: none\ntree:\n  e1 AXToolbar \"\"\n    e2 AXButton \"Toggle Sidebar\"\n    e3 AXButton \"Delete\"\n    e4 AXButton \"New Note\" [disabled]\n    e5 AXButton \"Format\"\n    e6 AXTextField \"Search\"\n  e7 AXTable \"Notes\"\n    e8 AXRow \"Note 0\"\n  e9 AXTextArea \"buy milk\""
+ },
+ "canvas": {
+  "risky": [],
+  "text": "frontmost: Sketchbook\nwindows: \"Untitled\"\nfocused: none\nselected text: none\ntree:\n  e1 AXToolbar \"\"\n    e2 AXButton \"Undo\"\n    e3 AXButton \"Share\"\n  e4 AXGroup \"Canvas\""
  }
 }

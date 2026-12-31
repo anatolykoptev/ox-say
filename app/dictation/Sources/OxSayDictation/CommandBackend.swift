@@ -227,6 +227,62 @@ struct CommandAX: AXActions {
     }
 }
 
+/// `click X,Y`: the last look's geometry of this run, resolved against the live screen. Only numbers are kept: no
+/// image, and the accessibility elements read for a click are released when `resolve` returns.
+final class CommandLookPointer: @unchecked Sendable, PointTarget {
+    private let lock = NSLock()
+    private var anchor: LookAnchor?
+
+    func set(_ new: LookAnchor?) { lock.lock(); anchor = new; lock.unlock() }
+
+    /// A new run starts without a look: a click must follow a look of its own run.
+    func clear() { set(nil) }
+
+    private static let climb = 3
+    /// Ancestors that hold a whole area, not the control under the point: their labels say nothing about it.
+    private static let areaRoles: Set<String> = ["AXWindow", "AXApplication", "AXWebArea", "AXScrollArea", "AXSplitGroup",
+                                                  "AXTabGroup", "AXList", "AXTable", "AXOutline", "AXToolbar"]
+
+    func resolve(x: Int, y: Int) -> PointResolution {
+        lock.lock(); let anchor = anchor; lock.unlock()
+        guard let anchor, let front = NSWorkspace.shared.frontmostApplication,
+              let point = anchor.point(x: x, y: y, windowNow: Self.onScreenFrame(of: anchor.windowID),
+                                       frontPID: front.processIdentifier) else { return .staleLook }
+        return .point(point, hits: Self.hits(at: point, pid: front.processIdentifier))
+    }
+
+    /// The window's current bounds (global, top-left); nil when it is no longer on screen.
+    private static func onScreenFrame(of windowID: UInt32) -> CGRect? {
+        guard let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], windowID) as? [[String: Any]])?.first,
+              (info[kCGWindowIsOnscreen as String] as? Bool) == true,
+              let bounds = info[kCGWindowBounds as String] as? NSDictionary else { return nil }
+        return CGRect(dictionaryRepresentation: bounds as CFDictionary)
+    }
+
+    /// The element at the point in the app, then up to `climb` ancestors that are not whole areas, labelled the way
+    /// the observation labels them so the policy reads the same text it would for `press`.
+    private static func hits(at point: CGPoint, pid: pid_t) -> [ResolvedElement] {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        var found: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &found) == .success, var element = found
+        else { return [] }
+        let source = AXUIElementNodeSource()
+        var out: [ResolvedElement] = []
+        for level in 0...climb {
+            guard let node = source.read(AXElementHandle(element)) else { break }
+            if level > 0, let role = node.role, areaRoles.contains(role) { break }
+            let label = CommandObservation<AXElementHandle>.printedLabel(of: node)
+            out.append(ResolvedElement(id: "", label: label.isEmpty ? nil : label, role: node.role))
+            var parent: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &parent) == .success, let parent,
+                  CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+            element = parent as! AXUIElement
+        }
+        return out
+    }
+}
+
 struct CommandLauncher: AppLauncher {
     private func appURL(_ nameOrBundleID: String) -> URL? {
         // A Spotlight lookup by display name is left out: it is asynchronous and a miss here is a clear "no such app".
@@ -339,15 +395,18 @@ final class CommandRunControl: CommandStopControl {
     private let monitor = CommandEventMonitor()
     private let hotkeys: SystemHotKeys
     private let focus: FocusRestore
+    private let pointer: CommandLookPointer
 
-    init(stop: StopController, hotkeys: SystemHotKeys, focus: FocusRestore) {
+    init(stop: StopController, hotkeys: SystemHotKeys, focus: FocusRestore, pointer: CommandLookPointer) {
         self.stop = stop
         self.hotkeys = hotkeys
         self.focus = focus
+        self.pointer = pointer
     }
 
     func start() {
         hotkeys.reset()
+        pointer.clear()
         focus.remember()
         stop.start()
         let stop = self.stop
@@ -381,6 +440,7 @@ enum CommandBackendFactory {
         let world = CommandWorld()
         let settlerBox = SettlerBox()
         let focus = FocusRestore(system: WorkspaceFocus())
+        let pointer = CommandLookPointer()
         let executor = CommandExecutor(
             resolver: ObservationResolver(current: { screen.observation }), ax: CommandAX(screen: screen),
             launcher: CommandLauncher(), keys: CommandInput(release: release, stopped: { stop.halted }, sink: sink),
@@ -388,16 +448,17 @@ enum CommandBackendFactory {
             stopped: { stop.halted },
             focus: CommandFocusGate(ensure: { (try? await focus.ensureFocus()) != nil }, remember: { focus.remember() },
                                     follow: { await focus.follow($0) }),
+            pointer: pointer,
             confirmGate: { question in await box.session?.confirm(question) ?? false })
         let session = CommandSession(
             client: client, runner: wrapRunner(ExecutorRunner(executor: executor)),
             observe: { let seen = screen.observe(); onObserve?(seen); return seen }, probe: { screen.probe() }, trusted: { AXIsProcessTrusted() },
-            stop: CommandRunControl(stop: stop, hotkeys: hotkeys, focus: focus),
+            stop: CommandRunControl(stop: stop, hotkeys: hotkeys, focus: focus, pointer: pointer),
             window: CommandExclusiveWindow(hooks: {
                 (CommandModeSettings.startHook(defaults), CommandModeSettings.endHook(defaults))
             }),
             frontApp: { NSWorkspace.shared.frontmostApplication?.localizedName }, events: AXScreenEvents(),
-            look: { await lookOnce() })
+            look: { await lookOnce(pointer) })
         box.session = session
         settlerBox.inner = session.settler
         return session
@@ -405,10 +466,13 @@ enum CommandBackendFactory {
 }
 
 /// One look for the session: the frontmost window as JPEG, or why not. Only sizes and reason codes are ever logged.
-private func lookOnce() async -> CommandLookResult {
+private func lookOnce(_ pointer: CommandLookPointer) async -> CommandLookResult {
+    pointer.clear() // a look that fails leaves no older screenshot to click on
     do {
         switch try await CommandLookCapture.capture() {
-        case .frame(let frame): return .image(CommandImage(mime: "image/jpeg", data: frame.jpeg))
+        case .frame(let frame):
+            pointer.set(frame.anchor)
+            return .image(CommandImage(mime: "image/jpeg", data: frame.jpeg))
         case .unavailable(.permissionDenied): return .denied
         case .unavailable(let reason): return .failed(reason.rawValue)
         }

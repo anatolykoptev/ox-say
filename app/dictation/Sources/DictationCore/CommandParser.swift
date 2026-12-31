@@ -90,6 +90,8 @@ public indirect enum Command: Equatable {
     case scroll(id: String, dy: Int)
     /// Ask the app for a screenshot of the frontmost window with the next turn.
     case look
+    /// A left click at a point of the last look's screenshot, 0-1000 over its width and height.
+    case click(x: Int, y: Int)
     case wait(WaitSpec)
     case confirm(question: String, then: Command)
     case say(String)
@@ -107,7 +109,7 @@ public struct CommandParseError: Error, Equatable {
 /// is an error naming what is wrong.
 public enum CommandParser {
     /// Verbs the daemon's prompt teaches; the daemon pins the same list in its own test.
-    public static let verbs = ["open", "hotkey", "press", "focus", "set", "text", "key", "scroll", "look", "menu",
+    public static let verbs = ["open", "hotkey", "press", "focus", "set", "text", "key", "scroll", "look", "click", "menu",
                                "wait", "confirm", "say", "ask", "done"]
 
     public static func parse(_ raw: String) -> Result<Command, CommandParseError> {
@@ -123,7 +125,6 @@ public enum CommandParser {
         let verbEnd = line.firstIndex(where: { $0 == " " || $0 == ":" || $0 == "\t" }) ?? line.endIndex
         let verb = line[..<verbEnd].lowercased()
         let rest = String(line[verbEnd...]).trimmingCharacters(in: .whitespaces)
-        if verb == "click" { throw fail("unsupported: click is not a command; use press") }
         guard verbs.contains(verb) else { throw fail("not a command") }
 
         switch verb {
@@ -170,6 +171,13 @@ public enum CommandParser {
         case "look":
             guard rest.isEmpty else { throw fail("look takes no arguments") }
             return .look
+        case "click":
+            let usage = "click needs: click X,Y with both 0-1000 on the last look"
+            let parts = rest.split(separator: ",", omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count == 2, let x = Int(parts[0]), let y = Int(parts[1]),
+                  (0...LookFrame.clickGrid).contains(x), (0...LookFrame.clickGrid).contains(y) else { throw fail(usage) }
+            return .click(x: x, y: y)
         case "menu":
             let usage = "menu needs: menu \"File > New Window\""
             var body = rest

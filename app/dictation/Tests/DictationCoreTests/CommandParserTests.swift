@@ -72,9 +72,17 @@ final class CommandParserTests: XCTestCase {
         XCTAssertEqual(error("opening Safari"), "not a command", "a verb must be the whole first word")
     }
 
-    func testClickIsUnsupported() {
-        XCTAssertTrue(error("click e3")?.hasPrefix("unsupported") == true)
+    /// Mutation: removing the `click` case in the parser, or the grid bounds -> RED.
+    func testClickTakesTwoIntegersOnTheThousandGrid() {
+        XCTAssertEqual(ok("click 620,410"), .click(x: 620, y: 410))
+        XCTAssertEqual(ok("click 0,1000"), .click(x: 0, y: 1000))
+        XCTAssertEqual(ok("- CLICK 5 , 7"), .click(x: 5, y: 7))
+        let usage = "click needs: click X,Y with both 0-1000 on the last look"
+        for line in ["click", "click e3", "click 5", "click 5,", "click 1001,5", "click 5,-1", "click 1.5,2", "click 1,2,3", "click 5 6"] {
+            XCTAssertEqual(error(line), usage, line)
+        }
     }
+
 
     func testPreciseErrors() {
         XCTAssertEqual(error("press Отправить"), "press needs \"label\" or an element id like e12")
@@ -95,7 +103,7 @@ final class CommandParserTests: XCTestCase {
     /// The daemon pins this list in its own test; both must change together.
     func testVerbListIsPinned() {
         XCTAssertEqual(CommandParser.verbs,
-                       ["open", "hotkey", "press", "focus", "set", "text", "key", "scroll", "look", "menu", "wait", "confirm", "say", "ask",
+                       ["open", "hotkey", "press", "focus", "set", "text", "key", "scroll", "look", "click", "menu", "wait", "confirm", "say", "ask",
                         "done"])
     }
 
