@@ -3,14 +3,16 @@ import DictationCore
 import MainWindowUI
 
 /// Plays one meeting's audio for the main window's mini player. The daemon serves it as a WAV over loopback
-/// (`GET /v1/meetings/{id}/audio`, Range supported) and asks for no token, so the asset is the plain URL: no header,
-/// no resource-loader delegate, nothing secret to leak into a log. It stands apart from dictation on purpose: no code
+/// (`GET /v1/meetings/{id}/audio`, Range supported) and asks for no token. `DaemonAudioLoader` fetches it, so no system
+/// or PAC proxy sees the recording: AVFoundation given the URL itself would follow one. It stands apart from dictation on purpose: no code
 /// path leads from this player into the dictation, or back (no media-pause call, no sound-setting read), so playing
 /// never starts a dictation and dictation never pauses or stops it. "Lower All Sound" lowers the whole system output
 /// while a dictation runs, so a meeting that plays then is quieter too; that is the setting the user chose.
 @MainActor
 final class MeetingAudioPlayer {
     private var player: AVPlayer?
+    /// The item's resource loader holds it weakly.
+    private var loader: DaemonAudioLoader?
     private var timeObserver: Any?
     private var statusObservation: NSKeyValueObservation?
     private var endObserver: NSObjectProtocol?
@@ -29,7 +31,9 @@ final class MeetingAudioPlayer {
     /// Starts `url` at `seconds` into the recording, replacing whatever plays.
     func play(url: URL, meetingID: String, from seconds: TimeInterval) {
         stop()
-        let item = AVPlayerItem(asset: AVURLAsset(url: url))
+        let loader = DaemonAudioLoader(url: url)
+        self.loader = loader
+        let item = AVPlayerItem(asset: loader.asset)
         let player = AVPlayer(playerItem: item)
         self.player = player
         self.meetingID = meetingID
@@ -87,6 +91,8 @@ final class MeetingAudioPlayer {
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
         player.replaceCurrentItem(with: nil)
+        loader?.cancel()
+        loader = nil
         self.player = nil
         meetingID = nil
         published = nil

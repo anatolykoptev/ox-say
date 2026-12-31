@@ -122,7 +122,7 @@ public enum AudioProbe: Equatable {
 
 extension StudioClient {
     /// The audio's address. A plain loopback URL: the daemon asks for no token (its guard checks the Host and
-    /// refuses a browser's cross-site read), so AVPlayer needs no header and there is no secret to put anywhere.
+    /// refuses a browser's cross-site read), so `DaemonAudioLoader` needs no header and there is no secret to put anywhere.
     public func meetingAudioURL(id: String) -> URL {
         baseURL.appendingPathComponent("v1/meetings/\(MeetingID.isSafe(id) ? id : MeetingID.inert)/audio")
     }

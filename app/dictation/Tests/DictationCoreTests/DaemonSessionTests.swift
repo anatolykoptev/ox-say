@@ -4,7 +4,7 @@ import XCTest
 
 /// Records the requests to one port that go through `URLSession.shared` (a registered protocol class reaches that
 /// session only) and fails them, so they never reach the server.
-private final class SharedSessionTrap: URLProtocol {
+final class SharedSessionTrap: URLProtocol {
     private static let lock = NSLock()
     private static var port = 0
     private static var trapped: [String] = []
@@ -54,6 +54,9 @@ final class DaemonSessionTests: XCTestCase {
         _ = try? await studio.upload(studio.post("v1/upload-probe", body: nil, timeout: 5), file)
 
         XCTAssertEqual(SharedSessionTrap.seen, [], "went through URLSession.shared, which follows the system proxy")
+        // The trap does see the shared session, so its silence above means something.
+        _ = try? await URLSession.shared.data(from: URL(string: "\(listener.origin)/control")!)
+        XCTAssertEqual(SharedSessionTrap.seen, ["/control"])
         XCTAssertEqual(listener.connections.sorted(),
                        ["POST /v1/glossary/abc/approve HTTP/1.1", "POST /v1/upload-probe HTTP/1.1"])
     }
@@ -100,10 +103,13 @@ final class DaemonSessionTests: XCTestCase {
 
     func testOnlyALoopbackHostGetsTheSessionWithNoProxy() {
         XCTAssertEqual(DaemonSession.direct.configuration.connectionProxyDictionary?.isEmpty, true)
-        for address in ["http://127.0.0.1:8094", "http://127.1.2.3:8094", "http://localhost:8094", "http://[::1]:8094"] {
+        for address in ["http://127.0.0.1:8094", "http://127.1.2.3:8094", "http://localhost:8094", "http://[::1]:8094",
+                        "http://localhost.:8094", "http://127.0.0.1.:8094", "http://[::ffff:127.0.0.1]:8094"] {
             XCTAssertTrue(DaemonSession.session(for: URL(string: address)) === DaemonSession.direct, address)
         }
-        for address in ["http://192.168.1.20:8094", "http://example.com:8094", "http://[fe80::1]:8094"] {
+        for address in ["http://192.168.1.20:8094", "http://example.com:8094", "http://[fe80::1]:8094",
+                        "http://127.0.0.1.nip.io:8094", "http://localhost.example.com:8094", "http://[::ffff:8.8.8.8]:8094",
+                        "http://127.0.0.1@example.com:8094", "http://localhost:80@example.com:8094"] {
             XCTAssertTrue(DaemonSession.session(for: URL(string: address)) === URLSession.shared, address)
         }
     }
