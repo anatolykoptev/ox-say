@@ -59,7 +59,7 @@ public final class StreamingTranscriber: Transcriber, @unchecked Sendable {
     var pendingDrainWaiters: Int { lock.withLock { drainWaiters.count } }
 
     public init(baseURL: URL,
-                send: @escaping TranscriptionClient.Send = { try await URLSession.shared.data(for: $0) }) {
+                send: @escaping TranscriptionClient.Send = { try await DaemonSession.session(for: $0.url).data(for: $0) }) {
         sessions = SessionClient(baseURL: baseURL, send: send)
         oneShot = TranscriptionClient(baseURL: baseURL, send: send)
     }

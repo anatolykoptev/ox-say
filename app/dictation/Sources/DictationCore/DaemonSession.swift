@@ -2,7 +2,8 @@ import Foundation
 import Network
 
 /// Which URLSession a daemon request goes through. To a loopback address it must never go by the macOS system or PAC
-/// proxy: the proxy would receive it in cleartext, owner bearer included.
+/// proxy: the proxy would receive it in cleartext: audio, text, screen content and the owner bearer. (`AVPlayer`'s
+/// meeting playback does its own loading and is not covered.)
 public enum DaemonSession {
     /// `URLSessionConfiguration.default` (the shared session's cache, cookies, credentials and timeouts) with no proxy.
     static let direct: URLSession = {
