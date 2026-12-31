@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.52](https://github.com/anatolykoptev/ox-say/compare/v0.1.51...v0.1.52) (2026-12-31)
+
+
+### Fixed
+
+* **app:** play meeting audio without going through a system proxy ([#886](https://github.com/anatolykoptev/ox-say/issues/886)) ([f969edf](https://github.com/anatolykoptev/ox-say/commit/f969edf7c1215b22cb8dc2a49f28f44dc143d880)), closes [#883](https://github.com/anatolykoptev/ox-say/issues/883)
+* **daemon:** use a free port when an engine's default port is taken ([#887](https://github.com/anatolykoptev/ox-say/issues/887)) ([28f179f](https://github.com/anatolykoptev/ox-say/commit/28f179fec8a036bb32e7ecf47b0b602dd93b0f76)), closes [#884](https://github.com/anatolykoptev/ox-say/issues/884) [#770](https://github.com/anatolykoptev/ox-say/issues/770)
+* **engine:** keep a sentence the finish re-decode drops ([#889](https://github.com/anatolykoptev/ox-say/issues/889)) ([6968596](https://github.com/anatolykoptev/ox-say/commit/6968596dcdd67a8fcfb05dfb9c7b25c6f212c911)), closes [#390](https://github.com/anatolykoptev/ox-say/issues/390)
+
 ## [0.1.51](https://github.com/anatolykoptev/ox-say/compare/v0.1.50...v0.1.51) (2026-12-31)
 
 
