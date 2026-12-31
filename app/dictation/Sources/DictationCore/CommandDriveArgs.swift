@@ -1,7 +1,7 @@
 import Foundation
 
 /// The headless command driver's arguments and trace: pure, so the executable stays a thin shell around them.
-/// `OxSayDictation --command-drive [--daemon URL] [--timeout SECONDS] [--confirm no|yes] [--trace] [--] REQUEST...`
+/// `OxSayDictation --command-drive [--daemon URL] [--timeout SECONDS] [--confirm no|yes] [--trace] [--speak] [--] REQUEST...`
 public struct CommandDriveArgs: Equatable {
     public static let flag = "--command-drive"
     public static let defaultTimeout: TimeInterval = 120
@@ -13,6 +13,8 @@ public struct CommandDriveArgs: Equatable {
     public var confirm: Bool
     /// Dev only: also print every model line, each runner outcome and every observation (screen text).
     public var trace = false
+    /// Read the run's `say`, `ask` and `confirm` lines aloud. Off: the harness stays silent.
+    public var speak = false
 
     public enum UsageError: Error, Equatable {
         case missingRequest
@@ -34,7 +36,7 @@ public struct CommandDriveArgs: Equatable {
         }
     }
 
-    public static let usage = "usage: OxSayDictation --command-drive [--daemon URL] [--timeout SECONDS] [--confirm no|yes] [--trace] [--] REQUEST..."
+    public static let usage = "usage: OxSayDictation --command-drive [--daemon URL] [--timeout SECONDS] [--confirm no|yes] [--trace] [--speak] [--] REQUEST..."
 
     /// `arguments` is argv without the program name; the `--command-drive` flag may stand anywhere in it.
     public static func parse(_ arguments: [String]) -> Result<CommandDriveArgs, UsageError> {
@@ -57,6 +59,7 @@ public struct CommandDriveArgs: Equatable {
             case "--": optionsDone = true
             case flag: break
             case "--trace": parsed.trace = true
+            case "--speak": parsed.speak = true
             case "--daemon":
                 guard let raw = value(argument) else { return .failure(.missingValue(argument)) }
                 guard let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),

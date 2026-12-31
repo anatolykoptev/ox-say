@@ -192,6 +192,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Command mode, alive only while the daemon's flag is on: the controller (it registers ⌃⇧Space and lets it go with
     /// it) and the pill panel are made when it turns on and released when it turns off.
     private var commandMode: CommandModeController?
+    /// Reads command-mode lines aloud; lives with command mode.
+    private var commandSpeaker: CommandSpeaker?
     private var commandSession: CommandSession?
     private var commandPill: CommandPillPresenter?
     /// The status menu's «Шпаргалка» row: shows and hides the card.
@@ -557,7 +559,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         CommandSettings.setEnabledCopy(on, .standard)
         if on, commandMode == nil {
             guard let backend = makeCommandBackend() else { return }
-            let controller = CommandModeController(driver: CommandSessionDriver(backend: backend),
+            let speaker = makeCommandSpeaker()
+            commandSpeaker = speaker
+            let speech = CommandSpeechRouter(speaker: speaker, enabled: { CommandModeSettings.speakAnswers(.standard) },
+                                             secure: { CommandWorld().speechIsSecure })
+            let controller = CommandModeController(driver: CommandSessionDriver(backend: backend, speech: speech),
                                                    registerKey: { [unowned self] press in self.registerCommandKey(press) },
                                                    voice: self.controller)
             commandPill = CommandPillPresenter(controller: controller)
@@ -566,10 +572,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             endCommandWindow(timeout: 3)
             commandSession = nil
             controller.close()
+            commandSpeaker?.stop()
+            commandSpeaker = nil
             commandPill?.close()
             commandPill = nil
             commandMode = nil
         }
+    }
+
+    /// The speak feature's client and player, with its voice pick and its update refusal.
+    private func makeCommandSpeaker() -> CommandSpeaker {
+        CommandSpeaker(
+            client: speechClient,
+            player: player,
+            voice: { [unowned self] text in
+                let defaults = UserDefaults.standard
+                return VoicePick.voice(for: text, russian: defaults.string(forKey: self.speakVoiceRUKey),
+                                       english: defaults.string(forKey: self.speakVoiceENKey))
+            },
+            allowed: { [unowned self] in
+                CommandSpeechGate.mayPlay(recordingRunning: self.meetings?.recordingElapsed != nil, updating: self.updateInstalling)
+            },
+            beforePlay: { [unowned self] in
+                // As a new speak request does: a voiceover's finish hook is not this clip's.
+                self.playbackDone = nil
+                self.mainWindow.source?.stopSpeakClip()
+            })
     }
 
     private func applySpeakShortcutItems(_ rows: [ShortcutMenu.Item]) {
@@ -1094,6 +1122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             handshakeWorkEnded()
         case .recording:
+            commandSpeaker?.stop() // the person is dictating: nothing talks over them
             symbol = "mic.fill"
             lastNotice = nil
             statusItem.button?.toolTip = nil

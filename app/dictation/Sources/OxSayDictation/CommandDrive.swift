@@ -5,7 +5,7 @@ import DictationCore
 // focus gate and takeover detector) without the menu bar, the pill or a microphone. One JSON line per session state
 // goes to stdout; the exit code is 0 done, 1 stopped/failed/refused, 2 usage, 3 timeout. It acts on the real screen,
 // and a real person's input stops the run, as in the app. Usage and trace shape: DictationCore/CommandDriveArgs.swift.
-//   OxSayDictation --command-drive [--daemon http://127.0.0.1:8195] [--timeout 120] [--confirm no|yes] [--trace] "<request>"
+//   OxSayDictation --command-drive [--daemon http://127.0.0.1:8195] [--timeout 120] [--confirm no|yes] [--trace] [--speak] "<request>"
 
 enum CommandDrive {
     /// Never returns: runs the session on the main run loop (AX observers and timers need it) and exits with its status.
@@ -43,6 +43,9 @@ enum CommandDrive {
         let onObserve = observe
         let session = CommandBackendFactory.make(client: client, wrapRunner: wrap, onObserve: onObserve)
         let flags = Flags()
+        // Silent unless --speak: the same router and speaker the app uses, with its own player.
+        let voice = args.speak ? await Self.makeSpeech(daemon: args.daemon) : nil
+        let speech = voice?.router
 
         let consumer = Task {
             for await state in session.states {
@@ -54,6 +57,7 @@ enum CommandDrive {
                     continue
                 }
                 emit(CommandDriveTrace.line(state, tMs: elapsed()))
+                if let speech { await MainActor.run { speech.route(state) } }
                 if case .confirming = state { await session.answerConfirm(args.confirm) }
             }
         }
@@ -69,9 +73,30 @@ enum CommandDrive {
         // Let the consumer print what the run queued before the process exits.
         try? await Task.sleep(nanoseconds: 100_000_000)
         consumer.cancel()
+        // The process ends with the run: let the last line finish (bounded) before it does.
+        if let voice { await Self.drain(voice.speaker, upTo: 30) }
         if flags.timedOut { return CommandDriveTrace.exitTimeout }
         if flags.unanswered { return CommandDriveTrace.exitFailed }
         return CommandDriveTrace.exitCode(for: final)
+    }
+
+    @MainActor
+    private static func makeSpeech(daemon: URL?) -> (router: CommandSpeechRouter, speaker: CommandSpeaker) {
+        let base = daemon ?? DaemonAddress.url(agentPlist: try? Data(contentsOf: DaemonAddress.agentPlist))
+        let speaker = CommandSpeaker(client: SpeechClient(baseURL: base), player: AudioPlayer(), voice: { text in
+            let defaults = UserDefaults.standard
+            return VoicePick.voice(for: text, russian: defaults.string(forKey: DictationSettings.speakVoiceRUKey),
+                                   english: defaults.string(forKey: DictationSettings.speakVoiceENKey))
+        })
+        return (CommandSpeechRouter(speaker: speaker, enabled: { true }, secure: { CommandWorld().speechIsSecure }), speaker)
+    }
+
+    private static func drain(_ speaker: CommandSpeaker, upTo seconds: Int) async {
+        for _ in 0..<(seconds * 10) {
+            if await !speaker.isBusy { return }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        await MainActor.run { speaker.stop() }
     }
 
     private final class Flags: @unchecked Sendable { var timedOut = false, unanswered = false }

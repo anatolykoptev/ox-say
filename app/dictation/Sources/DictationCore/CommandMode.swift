@@ -50,16 +50,20 @@ public struct CommandSettingsValues: Equatable {
     public var verified: Bool
     public var startHook: String
     public var endHook: String
+    public var speakAnswers: Bool
 
-    public init(enabled: Bool = false, verified: Bool = false, startHook: String = "", endHook: String = "") {
+    public init(enabled: Bool = false, verified: Bool = false, startHook: String = "", endHook: String = "",
+                speakAnswers: Bool = true) {
         self.enabled = enabled
         self.verified = verified
         self.startHook = startHook
         self.endHook = endHook
+        self.speakAnswers = speakAnswers
     }
 
     public static func load(defaults d: UserDefaults, daemon: MeetingDaemonSettings?) -> CommandSettingsValues {
         CommandSettingsValues(enabled: daemon?.commandModeEnabled ?? false, verified: daemon?.commandModeEnabled != nil,
-                              startHook: CommandModeSettings.startHook(d), endHook: CommandModeSettings.endHook(d))
+                              startHook: CommandModeSettings.startHook(d), endHook: CommandModeSettings.endHook(d),
+                              speakAnswers: CommandModeSettings.speakAnswers(d))
     }
 }

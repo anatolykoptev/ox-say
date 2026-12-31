@@ -1080,6 +1080,8 @@ public enum L10nKey: String, CaseIterable {
     case settingsCommandStartHook = "settings.command.start_hook"
     case settingsCommandEndHook = "settings.command.end_hook"
     case settingsCommandHooksFooter = "settings.command.hooks_footer"
+    case settingsCommandSpeak = "settings.command.speak"
+    case settingsCommandSpeakFooter = "settings.command.speak_footer"
 
     // Command mode: the session's own words.
     case commandNeedsAccessibility = "command.state.needs_accessibility"

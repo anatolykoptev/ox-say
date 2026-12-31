@@ -81,7 +81,7 @@ final class SpeakWiringTests: XCTestCase {
 
     /// Every stop releases the version handshake, through the one executor; the players are mutually exclusive.
     /// Mutation: SpeakSource.stopClip, drop `perform(audio.stop())` -> RED; AppDelegate, drop either
-    /// `stopSpeakClip()` before `player.play` -> RED; MainWindowSource.playTurn, drop `speakSource.stopClip()` -> RED.
+    /// `stopSpeakClip()` before `player.play` or in `makeCommandSpeaker`'s `beforePlay` -> RED; MainWindowSource.playTurn, drop `speakSource.stopClip()` -> RED.
     func testEveryStopReleasesTheHandshakeAndThePlayersExcludeEachOther() throws {
         let speak = try source("OxSayDictation/SpeakSource.swift")
         try XCTAssertTrue(body(speak, of: "func stopClip() {").contains("perform(audio.stop())"))
@@ -95,7 +95,7 @@ final class SpeakWiringTests: XCTestCase {
         let playAt = try XCTUnwrap(playTurn.range(of: "audio.play(url:"))
         XCTAssertLessThan(clipStop.lowerBound, playAt.lowerBound)
         let app = try source("OxSayDictation/AppDelegate.swift")
-        XCTAssertEqual(app.components(separatedBy: "self.mainWindow.source?.stopSpeakClip()\n").count - 1, 2, "speak-selection and voiceover playback")
+        XCTAssertEqual(app.components(separatedBy: "self.mainWindow.source?.stopSpeakClip()\n").count - 1, 3, "speak-selection, voiceover playback and command answers")
         XCTAssertEqual(app.components(separatedBy: "try self.player.play(wav: wav)").count - 1, 2)
     }
 

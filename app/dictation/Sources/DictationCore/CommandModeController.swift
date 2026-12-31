@@ -29,6 +29,7 @@ public final class CommandSessionDriver {
     public var onChange: (() -> Void)?
 
     private let backend: CommandSessionBackend
+    private let speech: CommandSpeechRouter?
     private var running = false
     /// Which run `running` belongs to: a run that ended late must not clear a newer one's flag.
     private var runID = 0
@@ -38,8 +39,10 @@ public final class CommandSessionDriver {
     private enum Call { case confirm(Bool), reply(String), correct(String, replacing: Bool) }
     private let calls: AsyncStream<Call>.Continuation
 
-    public init(backend: CommandSessionBackend) {
+    /// - Parameter speech: reads the run's `say`, `ask` and `confirm` lines aloud; nil keeps the run silent.
+    public init(backend: CommandSessionBackend, speech: CommandSpeechRouter? = nil) {
         self.backend = backend
+        self.speech = speech
         let states = backend.states
         let (stream, calls) = AsyncStream.makeStream(of: Call.self)
         self.calls = calls
@@ -61,6 +64,7 @@ public final class CommandSessionDriver {
     public func close() {
         listener?.cancel()
         listener = nil
+        speech?.interrupt()
         calls.finish()
         onChange = nil
     }
@@ -69,6 +73,7 @@ public final class CommandSessionDriver {
 
     /// A task, or a correction when a run is going. A run that ended just before the correction arrived makes it a task.
     public func submit(_ text: String) {
+        speech?.interrupt()
         guard running else { return start(text) }
         Task { [weak self, backend] in
             if await !backend.correct(text) { self?.start(text, replacing: true) }
@@ -76,6 +81,7 @@ public final class CommandSessionDriver {
     }
 
     public func answer(_ answer: CommandAnswer) {
+        speech?.interrupt()
         switch answer {
         case .confirm(let yes): calls.yield(.confirm(yes))
         case .reply(let text): calls.yield(.reply(text))
@@ -84,6 +90,7 @@ public final class CommandSessionDriver {
 
     /// A spoken correction of the run that goes: the session drops the lines not yet run (see `CommandSession.correct`).
     func correct(_ text: String, replacing: Bool) {
+        speech?.interrupt()
         calls.yield(.correct(text, replacing: replacing))
     }
 
@@ -91,6 +98,7 @@ public final class CommandSessionDriver {
 
     /// The safety path: straight to the session at once, never queued behind a correction or an answer.
     private func stopNow() {
+        speech?.interrupt()
         Task { [backend] in await backend.stop(.userStopped) }
     }
 
@@ -110,7 +118,11 @@ public final class CommandSessionDriver {
         }
     }
 
+    /// The person starts talking or typing over the run (the command key goes down): speech ends at once.
+    func userActed() { speech?.interrupt() }
+
     private func received(_ new: SessionState) {
+        speech?.route(new)
         if case .observing = new, state.isFinished { say = nil }
         if case .said(let text) = new {
             say = text
@@ -303,6 +315,7 @@ public final class CommandModeController: ObservableObject {
     /// speech goes to the voice layer); without one, or when the microphone is busy, the field opens at once. While a
     /// question waits, its own buttons or field are the way in.
     public func keyPressed() {
+        driver.userActed()
         if case .asking = driver.state { return }
         if !entryOpen, !holding, let voice, voice.beginCapture({ [weak self] end in self?.captured(end) }) {
             holding = true
