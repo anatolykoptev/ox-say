@@ -103,10 +103,13 @@ final class DaemonSessionTests: XCTestCase {
 
     func testOnlyALoopbackHostGetsTheSessionWithNoProxy() {
         XCTAssertEqual(DaemonSession.direct.configuration.connectionProxyDictionary?.isEmpty, true)
-        for address in ["http://127.0.0.1:8094", "http://127.1.2.3:8094", "http://localhost:8094", "http://[::1]:8094"] {
+        for address in ["http://127.0.0.1:8094", "http://127.1.2.3:8094", "http://localhost:8094", "http://[::1]:8094",
+                        "http://localhost.:8094", "http://127.0.0.1.:8094", "http://[::ffff:127.0.0.1]:8094"] {
             XCTAssertTrue(DaemonSession.session(for: URL(string: address)) === DaemonSession.direct, address)
         }
-        for address in ["http://192.168.1.20:8094", "http://example.com:8094", "http://[fe80::1]:8094"] {
+        for address in ["http://192.168.1.20:8094", "http://example.com:8094", "http://[fe80::1]:8094",
+                        "http://127.0.0.1.nip.io:8094", "http://localhost.example.com:8094", "http://[::ffff:8.8.8.8]:8094",
+                        "http://127.0.0.1@example.com:8094", "http://localhost:80@example.com:8094"] {
             XCTAssertTrue(DaemonSession.session(for: URL(string: address)) === URLSession.shared, address)
         }
     }
