@@ -4,15 +4,16 @@ import Foundation
 /// The part of `CommandSession` the driver uses; the actor conforms below, a test supplies its own.
 public protocol CommandSessionBackend: AnyObject {
     var states: AsyncStream<SessionState> { get }
-    func run(request: String) async -> SessionState
-    func answer(_ text: String) async -> Bool
-    func answerConfirm(_ yes: Bool) async
-    func correct(_ text: String, replacing: Bool) async -> Bool
+    /// Every call but `stop` carries the run generation it was issued for; the session drops one that is not current.
+    func run(request: String, generation: Int) async -> SessionState
+    func answer(_ text: String, generation: Int) async -> Bool
+    func answerConfirm(_ yes: Bool, generation: Int) async
+    func correct(_ text: String, replacing: Bool, generation: Int) async -> Bool
     func stop(_ reason: StopReason) async
     /// "Continue now" on a paused run.
-    func resume() async
+    func resume(generation: Int) async
     /// A typed line during a run; false when no run is going.
-    func correct(_ text: String) async -> Bool
+    func correct(_ text: String, generation: Int) async -> Bool
 }
 
 extension CommandSession: CommandSessionBackend {}
@@ -32,10 +33,13 @@ public final class CommandSessionDriver {
     private var running = false
     /// Which run `running` belongs to: a run that ended late must not clear a newer one's flag.
     private var runID = 0
+    /// The run generation: new on every run start and every stop, stamped on each call when it is made (so a call
+    /// queued behind a slow one still carries the run it was meant for).
+    private var generation = 0
     private var listener: Task<Void, Never>?
     /// Every ordered call to the session (answer, confirm, correction) goes through here, in the order made, one at a time.
     /// Stop is not here: it never waits behind a slow call.
-    private enum Call { case confirm(Bool), reply(String), correct(String, replacing: Bool) }
+    private enum Call { case confirm(Bool, Int), reply(String, Int), correct(String, replacing: Bool, Int) }
     private let calls: AsyncStream<Call>.Continuation
 
     public init(backend: CommandSessionBackend) {
@@ -49,9 +53,10 @@ public final class CommandSessionDriver {
         Task {
             for await call in stream {
                 switch call {
-                case .confirm(let yes): await backend.answerConfirm(yes)
-                case .reply(let text): _ = await backend.answer(text)
-                case .correct(let text, let replacing): _ = await backend.correct(text, replacing: replacing)
+                case .confirm(let yes, let gen): await backend.answerConfirm(yes, generation: gen)
+                case .reply(let text, let gen): _ = await backend.answer(text, generation: gen)
+                case .correct(let text, let replacing, let gen):
+                    _ = await backend.correct(text, replacing: replacing, generation: gen)
                 }
             }
         }
@@ -70,32 +75,36 @@ public final class CommandSessionDriver {
     /// A task, or a correction when a run is going. A run that ended just before the correction arrived makes it a task.
     public func submit(_ text: String) {
         guard running else { return start(text) }
+        let gen = generation
         Task { [weak self, backend] in
-            if await !backend.correct(text) { self?.start(text, replacing: true) }
+            // Not taken: no run is going, so it is a task, unless a stop or a newer run has superseded this call.
+            if await !backend.correct(text, generation: gen), self?.generation == gen { self?.start(text, replacing: true) }
         }
     }
 
     public func answer(_ answer: CommandAnswer) {
         switch answer {
-        case .confirm(let yes): calls.yield(.confirm(yes))
-        case .reply(let text): calls.yield(.reply(text))
+        case .confirm(let yes): calls.yield(.confirm(yes, generation))
+        case .reply(let text): calls.yield(.reply(text, generation))
         }
     }
 
     /// A spoken correction of the run that goes: the session drops the lines not yet run (see `CommandSession.correct`).
     func correct(_ text: String, replacing: Bool) {
-        calls.yield(.correct(text, replacing: replacing))
+        calls.yield(.correct(text, replacing: replacing, generation))
     }
 
     public func stop() { stopNow() }
 
     /// The safety path: straight to the session at once, never queued behind a correction or an answer.
     private func stopNow() {
+        generation += 1
         Task { [backend] in await backend.stop(.userStopped) }
     }
 
     public func resume() {
-        Task { [backend] in await backend.resume() }
+        let gen = generation
+        Task { [backend] in await backend.resume(generation: gen) }
     }
 
     /// `replacing`: the session said no run is going, so the flag of one that is still winding down is stale.
@@ -103,9 +112,10 @@ public final class CommandSessionDriver {
         guard !running || replacing else { return }
         running = true
         runID += 1
-        let id = runID
+        generation += 1
+        let id = runID, gen = generation
         Task { [weak self, backend] in
-            _ = await backend.run(request: request)
+            _ = await backend.run(request: request, generation: gen)
             if self?.runID == id { self?.running = false }
         }
     }

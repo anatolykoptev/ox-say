@@ -250,17 +250,17 @@ private final class SlowFirstBackend: CommandSessionBackend {
 
     init() { (states, emit) = AsyncStream.makeStream(of: SessionState.self) }
 
-    func run(request: String) async -> SessionState {
+    func run(request: String, generation: Int) async -> SessionState {
         await withCheckedContinuation { c in lock.lock(); release = c; lock.unlock() }
         return .done(nil)
     }
-    func answer(_ text: String) async -> Bool { true }
-    func answerConfirm(_ yes: Bool) async {}
-    func resume() async {}
-    func correct(_ text: String) async -> Bool { await correct(text, replacing: false) }
+    func answer(_ text: String, generation: Int) async -> Bool { true }
+    func answerConfirm(_ yes: Bool, generation: Int) async {}
+    func resume(generation: Int) async {}
+    func correct(_ text: String, generation: Int) async -> Bool { await correct(text, replacing: false, generation: generation) }
     func stop(_ reason: StopReason) async { lock.lock(); _stops += 1; lock.unlock(); finish() }
     func finish() { lock.lock(); let c = release; release = nil; lock.unlock(); c?.resume() }
-    func correct(_ text: String, replacing: Bool) async -> Bool {
+    func correct(_ text: String, replacing: Bool, generation: Int) async -> Bool {
         lock.lock(); calls += 1; let first = calls == 1; lock.unlock()
         if first { try? await Task.sleep(nanoseconds: correctDelay) }
         lock.lock()

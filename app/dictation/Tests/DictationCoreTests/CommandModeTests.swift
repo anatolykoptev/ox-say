@@ -14,26 +14,34 @@ final class FakeBackend: CommandSessionBackend {
 
     init() { (states, emit) = AsyncStream.makeStream(of: SessionState.self) }
 
-    private func note(_ call: String) { lock.lock(); _calls.append(call); lock.unlock() }
+    private var _stamps: [String: Int] = [:]
+    /// The generation each call carried, keyed by its log entry.
+    var stamps: [String: Int] { lock.lock(); defer { lock.unlock() }; return _stamps }
+
+    private func note(_ call: String, _ generation: Int? = nil) {
+        lock.lock(); _calls.append(call); if let generation { _stamps[call] = generation }; lock.unlock()
+    }
 
     /// A run lasts until `stop` or `finish`.
-    func run(request: String) async -> SessionState {
-        note("run:\(request)")
+    func run(request: String, generation: Int) async -> SessionState {
+        note("run:\(request)", generation)
         await withCheckedContinuation { c in lock.lock(); release = c; lock.unlock() }
         return .done(nil)
     }
-    func answer(_ text: String) async -> Bool { note("answer:\(text)"); return true }
-    func answerConfirm(_ yes: Bool) async { note("confirm:\(yes)") }
-    func resume() async { note("resume") }
-    func correct(_ text: String, replacing: Bool) async -> Bool { note("correct:\(replacing ? "replace" : "add"):\(text)"); return true }
+    func answer(_ text: String, generation: Int) async -> Bool { note("answer:\(text)", generation); return true }
+    func answerConfirm(_ yes: Bool, generation: Int) async { note("confirm:\(yes)", generation) }
+    func resume(generation: Int) async { note("resume", generation) }
+    func correct(_ text: String, replacing: Bool, generation: Int) async -> Bool {
+        note("correct:\(replacing ? "replace" : "add"):\(text)", generation); return true
+    }
     func stop(_ reason: StopReason) async {
         note("stop:\(reason.rawValue)")
         emit.yield(.stopped(reason))
         finish()
     }
     var correctWorks = true
-    func correct(_ text: String) async -> Bool {
-        note("correct:\(text)")
+    func correct(_ text: String, generation: Int) async -> Bool {
+        note("correct:\(text)", generation)
         return correctWorks
     }
     func finish() { lock.lock(); let c = release; release = nil; lock.unlock(); c?.resume() }
