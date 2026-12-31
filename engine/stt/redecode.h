@@ -2,7 +2,8 @@
 // session decodes every VAD segment alone and loses ~1.5-2 WER points at the
 // joins, so POST .../finish on a session that had cuts and is short enough
 // decodes the whole recording once — the same padded path /transcribe runs —
-// and answers that text. Pure C++17, no whisper/ggml — the decision is
+// and answers that text, unless it dropped part of what the segments heard
+// (covers(), below). Pure C++17, no whisper/ggml — the decision is
 // unit-tested in CI (redecode_test.cpp), the decode itself needs the model.
 #ifndef OX_STT_REDECODE_H
 #define OX_STT_REDECODE_H
@@ -39,10 +40,49 @@ inline bool redecode_fits(double decode_ms_sum, double decoded_s_sum, double tot
     return decode_ms_sum / decoded_s_sum * total_s <= budget_ms;
 }
 
+// The script of most of a text's letters: 1 Cyrillic (U+0400..U+04FF), 2 Latin
+// (ASCII), 0 none of either (digits, punctuation, another script).
+inline int script_of(const std::string & s) {
+    int cyrillic = 0, latin = 0;
+    for (const char ch : s) {
+        const unsigned char c = (unsigned char) ch;
+        if (c >= 0xD0 && c <= 0xD3) ++cyrillic;  // the lead byte of U+0400..U+04FF
+        if ((c | 0x20) >= 'a' && (c | 0x20) <= 'z') ++latin;
+    }
+    if (cyrillic == 0 && latin == 0) return 0;
+    return cyrillic >= latin ? 1 : 2;
+}
+
+// Whether the re-decode still holds what every segment heard. The whole-
+// recording decode can drop a sentence in a second language that the segment
+// decoded alone got right: it leaves no words at that time, or stretches words
+// of the first language over it, or writes the sentence in the other alphabet.
+// So each segment with words needs re-decoded words of its own script (or with
+// no letters of either) whose midpoint lies within 0.5 s of the segment, at
+// least one and at least a quarter as many as it has. Words are matched by
+// time, not by text: the re-decode is there to correct the segments' words.
+// Segments: {s, e, text, words}; words: {w, s, e}; times in seconds.
+template <class Segments, class Words>
+inline bool covers(const Segments & segments, const Words & redecoded) {
+    constexpr double SLACK = 0.5;
+    for (const auto & sg : segments) {
+        if (sg.words.empty()) continue;
+        const int script = script_of(sg.text);
+        size_t found = 0;
+        for (const auto & w : redecoded) {
+            const double mid = (w.s + w.e) / 2.0;
+            const int ws = script_of(w.w);
+            if (mid >= sg.s - SLACK && mid <= sg.e + SLACK && (script == 0 || ws == 0 || ws == script)) ++found;
+        }
+        if (found == 0 || found * 4 < sg.words.size()) return false;
+    }
+    return true;
+}
+
 // What the finish answer's "text" is: the re-decoded text only when the
-// re-decode ran AND produced text. A failed or empty re-decode must never
-// lose the text the streamed segments already decoded — it answers the
-// streamed join (the caller logs why).
+// re-decode ran, produced text AND covers() the segments. A failed, empty or
+// incomplete re-decode must never lose the text the streamed segments already
+// decoded — it answers the streamed join (the caller logs why).
 inline const std::string & final_text(bool redecoded_ok, const std::string & redecoded_text,
                                       const std::string & streamed_text) {
     return redecoded_ok && !redecoded_text.empty() ? redecoded_text : streamed_text;
