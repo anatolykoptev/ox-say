@@ -241,6 +241,15 @@ func TestGleanDedupSchemaBoundsTheIndices(t *testing.T) {
 	}
 }
 
+// Splash answers 400 to a schema keyword its output grammar does not enforce, and uniqueItems is one.
+// Mutation: notes_glean.go gleanDedupSchema, add "uniqueItems": true -> RED.
+func TestGleanDedupSchemaHasNoUniqueItems(t *testing.T) {
+	keep := gleanDedupSchema(7)["properties"].(map[string]any)["keep"].(map[string]any)
+	if _, ok := keep["uniqueItems"]; ok {
+		t.Fatalf("keep schema = %v, want no uniqueItems", keep)
+	}
+}
+
 // Every refusal says which check failed, and the WARN of a failed dedup call names it without quoting the answer.
 // Mutation: stagelog.go errClass, delete the *gleanDedupError case -> RED (the class falls back to gleanDedupError).
 // Mutation: notes_glean.go parseGleanDedupAnswer, key read in the `for dec.More()` loop: `dedupDecodeReasonAfterOpen` -> `dedupDecodeReason` -> RED ("cut off object" reports malformed). value read dec.Decode: dedupDecodeReasonAfterOpen -> dedupDecodeReason -> RED ("cut off after the colon" reports empty or malformed).
