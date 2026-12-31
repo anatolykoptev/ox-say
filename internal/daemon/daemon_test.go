@@ -192,14 +192,13 @@ func inheritFreshPort(t *testing.T) func(*engine.Config) {
 	}
 }
 
-// inheritBoundNotesPort is inheritBoundPort for the notes supervisor. The
-// held socket is itself the proof nothing else took the port, so Prepare
-// drops to its key half — the same work the trial's notesTrialPrepare runs.
+// inheritBoundNotesPort is inheritBoundPort for the notes supervisor: Prepare
+// drops to the key alone — the same work the trial's notesTrialPrepare runs.
 func inheritBoundNotesPort(t *testing.T, ec *engine.Config, cfg *config.Config) {
 	t.Helper()
 	inheritBoundPort(t, ec)
 	if ec.ExtraFiles != nil {
-		ec.Prepare = func() error { return notesPrepareKey(cfg) }
+		ec.Prepare = func() error { return notesPrepare(cfg) }
 	}
 }
 

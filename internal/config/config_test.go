@@ -949,13 +949,11 @@ func TestNotesDefaultsAndIdleFloor(t *testing.T) {
 
 // Only an EXPLICITLY set colliding OX_SAY_NOTES_PORT is a config error: a
 // user who moved another engine to 8098 before notes existed must not lose
-// the daemon to a feature behind a flag — the default collision blocks
-// notes with a reason instead (#243).
-// Mutations: internal/config/config.go loadNotes, drop the `rawPort != ""`
-// distinction (always error) -> RED (Load fails); NotesBlock, drop the
-// NotesPortBlocked check -> RED (code is engine_missing here, not
-// port_blocked).
-func TestDefaultNotesPortCollisionBlocksNotesOnly(t *testing.T) {
+// the daemon (#243). The notes port stays unset and the other listener is in
+// its OtherPorts, so the engine moves off it at spawn.
+// Mutations: config.go loadNotes, drop `c.NotesPortSet &&` -> RED (Load
+// fails); OtherPorts, drop a listener's row -> RED.
+func TestDefaultNotesPortCollisionIsNotALoadError(t *testing.T) {
 	for _, tc := range []struct{ env, val string }{
 		{"OX_SAY_ENGINE_PORT", strconv.Itoa(DefaultNotesPort)},
 		{"OX_SAY_STT_PORT", strconv.Itoa(DefaultNotesPort)},
@@ -969,11 +967,37 @@ func TestDefaultNotesPortCollisionBlocksNotesOnly(t *testing.T) {
 			if err != nil {
 				t.Fatalf("a default notes port colliding with %s must not fail load: %v", tc.env, err)
 			}
-			if !c.NotesPortBlocked {
-				t.Fatal("the default collision was not recorded")
+			if c.NotesPortSet {
+				t.Fatal("the default notes port is marked as set")
 			}
-			if code, _ := c.NotesBlock(c.ResolveNotes(nil, isRegularFile)); code != NotesReasonPortBlocked {
-				t.Fatalf("NotesBlock = %q, want %q", code, NotesReasonPortBlocked)
+			if !slices.Contains(c.OtherPorts("OX_SAY_NOTES_PORT"), DefaultNotesPort) {
+				t.Fatalf("OtherPorts = %v, want %d in it", c.OtherPorts("OX_SAY_NOTES_PORT"), DefaultNotesPort)
+			}
+		})
+	}
+}
+
+// Load records which engine ports were given: those are never moved.
+// Mutation: config.go, drop a `...PortSet = get(` line -> RED.
+func TestSetPortsAreRecorded(t *testing.T) {
+	flags := map[string]func(*Config) bool{
+		"OX_SAY_ENGINE_PORT":  func(c *Config) bool { return c.EnginePortSet },
+		"OX_SAY_STT_PORT":     func(c *Config) bool { return c.STTPortSet },
+		"OX_SAY_VOXCPM2_PORT": func(c *Config) bool { return c.VoxCPM2PortSet },
+		"OX_SAY_NOTES_PORT":   func(c *Config) bool { return c.NotesPortSet },
+	}
+	for env := range flags {
+		t.Run(env, func(t *testing.T) {
+			t.Setenv("OX_SAY_HOME", t.TempDir())
+			t.Setenv(env, "9555")
+			c, err := Load(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for other, set := range flags {
+				if set(c) != (other == env) {
+					t.Fatalf("with %s set, %s set = %v", env, other, set(c))
+				}
 			}
 		})
 	}

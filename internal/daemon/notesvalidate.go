@@ -302,7 +302,7 @@ func (d *Daemon) newNotesTrialSupervisor(path string, tune func(*engine.Config))
 	}
 	keyPath := filepath.Join(d.Cfg.RunDir(), notesTrialKeyFile)
 	ec := engine.Config{
-		Name: "notes-trial", Bin: notesBinPath(d.Cfg), Port: port,
+		Name: "notes-trial", Bin: notesBinPath(d.Cfg), Port: port, Reserved: d.Cfg.OtherPorts(""),
 		StartupTimeout: notesTrialStartupTimeout,
 		IdleStop:       d.Cfg.NotesIdleStop,
 		LogName:        "notes-trial.log", LogDir: d.Cfg.EngineLogDir,

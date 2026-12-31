@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -237,32 +236,27 @@ func TestOnExitFinishesBeforeAReplacementCanSpawn(t *testing.T) {
 	}
 }
 
-// Whatever answers /health on the port, the keyed steps never run unless the child just spawned is the listener.
-// The child serves another port; a foreign listener (this test) holds the configured one.
-// Mutation: supervisor.run, drop the RequireOwnPort check -> RED (Verify, which carries the key, runs).
+// Whatever answers /health on the port, nothing is sent and the keyed steps never run unless the child just
+// spawned is the listener. The child serves another port; a foreign listener (this test) holds the configured one.
+// Mutation: port.go childListens, drop the listenerPIDs check -> RED (/health is sent and Verify runs).
 func TestStartRefusesAPortHeldByAnotherProcess(t *testing.T) {
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	ports := testutil.FreePorts(t, 2)
-	foreign := http.NewServeMux()
-	foreign.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(ports[0]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := &http.Server{Handler: foreign, ReadHeaderTimeout: time.Second}
-	go func() { _ = srv.Serve(ln) }()
-	t.Cleanup(func() { _ = srv.Close() })
+	foreign := serveForeign(t, ports[0])
 	var verified atomic.Bool
 	sup := newTestSupervisor(t, dir, func(c *Config) {
 		c.Port = ports[0]
-		c.RequireOwnPort = true
+		c.PortPinned = true
 		c.Args = func(int) []string { return []string{"--port", strconv.Itoa(ports[1])} } // the child serves elsewhere
 		c.Verify = func(context.Context, string) error { verified.Store(true); return nil }
 	})
-	_, err = sup.EnsureReady(context.Background())
-	if err == nil || !IsVerifyRefusal(err) {
+	_, err := sup.EnsureReady(context.Background())
+	if err == nil || !strings.Contains(err.Error(), PortTaken) {
 		t.Fatalf("EnsureReady = %v, want a refusal: the port is held by another process", err)
+	}
+	if n := foreign.hits.Load(); n != 0 {
+		t.Fatalf("the foreign listener got %d requests, want none", n)
 	}
 	if verified.Load() {
 		t.Fatal("Verify (which sends the key) ran against a listener that is not the child")
@@ -273,7 +267,7 @@ func TestStartRefusesAPortHeldByAnotherProcess(t *testing.T) {
 func TestStartAcceptsAChildThatOwnsItsPort(t *testing.T) {
 	dir := t.TempDir()
 	fakeEnv(t, dir)
-	sup := newTestSupervisor(t, dir, func(c *Config) { c.RequireOwnPort = true })
+	sup := newTestSupervisor(t, dir, nil)
 	if _, err := sup.EnsureReady(context.Background()); err != nil {
 		t.Fatalf("a child listening on its own port was refused: %v", err)
 	}

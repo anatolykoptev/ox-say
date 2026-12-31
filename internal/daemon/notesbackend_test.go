@@ -604,7 +604,7 @@ func TestNotesMLXWithoutItsKeyIsNotSpawned(t *testing.T) {
 	cfg := notesEngineConfig(d.Cfg, d.log, d.notesSpawnPlan)
 	inheritBoundNotesPort(t, &cfg, d.Cfg)
 	cfg.Prepare = func() error { // the key is lost between Prepare and the spawn
-		if err := notesPrepareKey(d.Cfg); err != nil {
+		if err := notesPrepare(d.Cfg); err != nil {
 			return err
 		}
 		return os.Remove(filepath.Join(d.Cfg.RunDir(), notesKeyFile))
@@ -705,7 +705,7 @@ func TestNotesMLXCleanupFollowsNoSymlink(t *testing.T) {
 		t.Fatalf("the cleanup followed the run-dir link and deleted the target's files: %v", err)
 	}
 	// A llama.cpp start is untouched by it: the key half of Prepare no longer clears anything.
-	if err := notesPrepareKey(cfg); err != nil {
+	if err := notesPrepare(cfg); err != nil {
 		t.Fatalf("an MLX cleanup problem blocked the llama.cpp start: %v", err)
 	}
 	if _, err := os.Stat(keep); err != nil {
