@@ -128,9 +128,9 @@ public struct CommandClient: CommandTurning {
     public var baseURL: URL
     public var session: URLSession
 
-    public init(baseURL: URL = DaemonAddress.fallback, session: URLSession = .shared) {
+    public init(baseURL: URL = DaemonAddress.fallback, session: URLSession? = nil) {
         self.baseURL = baseURL
-        self.session = session
+        self.session = session ?? DaemonSession.session(for: baseURL)
     }
 
     /// The app's own client: the daemon's address from the LaunchAgent.

@@ -41,7 +41,7 @@ public struct TranscriptionClient {
     public var send: Send
 
     public init(baseURL: URL = URL(string: "http://127.0.0.1:8094")!, model: String = "parakeet",
-                send: @escaping Send = { try await URLSession.shared.data(for: $0) }) {
+                send: @escaping Send = { try await DaemonSession.session(for: $0.url).data(for: $0) }) {
         self.baseURL = baseURL
         self.model = model
         self.send = send

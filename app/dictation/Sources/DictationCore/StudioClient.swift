@@ -92,8 +92,8 @@ public struct StudioClient {
     public var upload: Upload
 
     public init(baseURL: URL = DaemonAddress.fallback,
-                send: @escaping Send = { try await URLSession.shared.data(for: $0) },
-                upload: @escaping Upload = { try await URLSession.shared.upload(for: $0, fromFile: $1) }) {
+                send: @escaping Send = { try await DaemonSession.session(for: $0.url).data(for: $0) },
+                upload: @escaping Upload = { try await DaemonSession.session(for: $0.url).upload(for: $0, fromFile: $1) }) {
         self.baseURL = baseURL
         self.send = send
         self.upload = upload
