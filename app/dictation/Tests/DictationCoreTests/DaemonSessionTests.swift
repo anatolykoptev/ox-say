@@ -54,6 +54,9 @@ final class DaemonSessionTests: XCTestCase {
         _ = try? await studio.upload(studio.post("v1/upload-probe", body: nil, timeout: 5), file)
 
         XCTAssertEqual(SharedSessionTrap.seen, [], "went through URLSession.shared, which follows the system proxy")
+        // The trap does see the shared session, so its silence above means something.
+        _ = try? await URLSession.shared.data(from: URL(string: "\(listener.origin)/control")!)
+        XCTAssertEqual(SharedSessionTrap.seen, ["/control"])
         XCTAssertEqual(listener.connections.sorted(),
                        ["POST /v1/glossary/abc/approve HTTP/1.1", "POST /v1/upload-probe HTTP/1.1"])
     }
