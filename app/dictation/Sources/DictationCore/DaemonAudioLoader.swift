@@ -45,12 +45,11 @@ public final class DaemonAudioLoader: NSObject, AVAssetResourceLoaderDelegate, @
     private func fetch(_ loading: AVAssetResourceLoadingRequest) {
         let wanted = loading.dataRequest
         let from = wanted?.currentOffset ?? 0
-        var count: Int64 = 2 // a request for the content information alone
-        if let wanted {
-            count = chunkBytes
-            if !wanted.requestsAllDataToEndOfResource {
-                count = min(count, wanted.requestedOffset + Int64(wanted.requestedLength) - from)
-            }
+        let count: Int64 = if let wanted {
+            wanted.requestsAllDataToEndOfResource
+                ? chunkBytes : min(chunkBytes, wanted.requestedOffset + Int64(wanted.requestedLength) - from)
+        } else {
+            2 // a request for the content information alone
         }
         var request = URLRequest(url: url)
         request.setValue("bytes=\(from)-\(from + count - 1)", forHTTPHeaderField: "Range")
