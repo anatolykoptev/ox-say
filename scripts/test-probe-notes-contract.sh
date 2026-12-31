@@ -13,6 +13,7 @@
 #   * probe: read only the first Warning header (awk ... exit) -> "empty first Warning, real second" fails
 #   * probe: drop the finish_reason check -> "finish_reason length" fails
 #   * probe: take jq -e on the last document of the content (no -s) -> "content null then object" fails
+#   * probe: drop --noproxy -> "a proxy in the environment is not asked for a loopback server" fails
 set -u
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -22,6 +23,7 @@ fails=0
 server_pid=
 cleanup() {
     [ -n "$server_pid" ] && kill "$server_pid" 2>/dev/null
+    [ -n "${proxy_pid:-}" ] && kill "$proxy_pid" 2>/dev/null
     find "$tmp" -depth -delete 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -44,6 +46,9 @@ WARN = '299 - "response_format json_schema not enforced"'
 
 class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
+        if len(sys.argv) > 1:  # record the request line and the bearer
+            with open(sys.argv[1], "a") as log:
+                log.write("%s %s\n" % (self.path, self.headers.get("Authorization")))
         mode = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))["model"]
         warnings, status, body = [], 200, json.dumps(OK)
         if mode == "warn":
@@ -134,6 +139,32 @@ expect_fail length "finish_reason length fails"
 expect_fail twodocs "two JSON documents in the body fail"
 expect_fail extrakey "a content object with an extra key fails"
 expect_fail err500 "a non-200 status fails"
+
+# A proxy in the environment: a loopback server is asked directly, any other host still goes through the proxy.
+python3 "$tmp/server.py" "$tmp/proxied" >"$tmp/proxyport" &
+proxy_pid=$!
+i=0
+while [ ! -s "$tmp/proxyport" ] && [ "$i" -lt 50 ]; do
+    sleep 0.1
+    i=$((i + 1))
+done
+: >"$tmp/proxied"
+proxy="http://127.0.0.1:$(cat "$tmp/proxyport")"
+(
+    export http_proxy="$proxy" HTTP_PROXY="$proxy" ALL_PROXY="$proxy"
+    unset no_proxy NO_PROXY
+    run_probe ok
+    [ "$rc" = 0 ] && [ ! -s "$tmp/proxied" ]
+) && pass "a proxy in the environment is not asked for a loopback server" ||
+    fail "a proxy in the environment is not asked for a loopback server ($(cat "$tmp/proxied" "$tmp/out"))"
+: >"$tmp/proxied"
+(
+    export http_proxy="$proxy"
+    unset no_proxy NO_PROXY
+    base="http://notes.invalid"
+    run_probe ok
+)
+if grep -qF "Bearer $secret" "$tmp/proxied"; then pass "another host still goes through the proxy"; else fail "another host still goes through the proxy"; fi
 
 [ "$fails" = 0 ] || {
     echo "$fails check(s) failed" >&2

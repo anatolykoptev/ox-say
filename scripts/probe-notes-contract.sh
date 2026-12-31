@@ -66,7 +66,10 @@ if [ -n "$api_key" ]; then
     escaped=${escaped//\"/\\\"}
     auth_config="header = \"Authorization: Bearer $escaped\""
 fi
-status=$(printf '%s\n' "$auth_config" | curl -s -o "$tmp/body" -D "$tmp/headers" -w '%{http_code}' \
+# A loopback server is asked directly: a proxy named by the environment would get the key in cleartext.
+noproxy=()
+[[ ! $base_url =~ ^https?://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(/|$) ]] || noproxy=(--noproxy '*')
+status=$(printf '%s\n' "$auth_config" | curl ${noproxy[@]+"${noproxy[@]}"} -s -o "$tmp/body" -D "$tmp/headers" -w '%{http_code}' \
     --config - -X POST "$base_url/v1/chat/completions" \
     -H 'Content-Type: application/json' \
     --data @"$tmp/request.json") || status=000
