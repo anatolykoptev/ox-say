@@ -24,25 +24,23 @@ import (
 func TestEveryChildEngineHandlesATakenPort(t *testing.T) {
 	for _, tc := range []struct {
 		env  string
+		fake string // the variable that selects this engine's fake child
 		port func(*config.Config) (*int, *bool)
 		sup  func(*Daemon) *engine.Supervisor
 	}{
-		{"OX_SAY_ENGINE_PORT", func(c *config.Config) (*int, *bool) { return &c.EnginePort, &c.EnginePortSet },
+		{"OX_SAY_ENGINE_PORT", "OXSAY_FAKE_CHILD", func(c *config.Config) (*int, *bool) { return &c.EnginePort, &c.EnginePortSet },
 			func(d *Daemon) *engine.Supervisor { return d.Sup }},
-		{"OX_SAY_STT_PORT", func(c *config.Config) (*int, *bool) { return &c.STTPort, &c.STTPortSet },
+		{"OX_SAY_STT_PORT", "OXSAY_FAKE_STT", func(c *config.Config) (*int, *bool) { return &c.STTPort, &c.STTPortSet },
 			func(d *Daemon) *engine.Supervisor { return d.STTSup }},
-		{"OX_SAY_VOXCPM2_PORT", func(c *config.Config) (*int, *bool) { return &c.VoxCPM2Port, &c.VoxCPM2PortSet },
+		{"OX_SAY_VOXCPM2_PORT", "OXSAY_FAKE_VOX", func(c *config.Config) (*int, *bool) { return &c.VoxCPM2Port, &c.VoxCPM2PortSet },
 			func(d *Daemon) *engine.Supervisor { return d.VoxSup }},
-		{"OX_SAY_NOTES_PORT", func(c *config.Config) (*int, *bool) { return &c.NotesPort, &c.NotesPortSet },
+		{"OX_SAY_NOTES_PORT", "OXSAY_FAKE_LLM", func(c *config.Config) (*int, *bool) { return &c.NotesPort, &c.NotesPortSet },
 			func(d *Daemon) *engine.Supervisor { return d.LLMSup }},
 	} {
 		for _, pinned := range []bool{false, true} {
 			t.Run(tc.env+"_pinned="+strconv.FormatBool(pinned), func(t *testing.T) {
 				dir := t.TempDir()
-				t.Setenv("OXSAY_FAKE_CHILD", "1")
-				t.Setenv("OXSAY_FAKE_LLM", "1")
-				t.Setenv("OXSAY_FAKE_STT", "1")
-				t.Setenv("OXSAY_FAKE_VOX", "1")
+				t.Setenv(tc.fake, "1")
 				t.Setenv("OXSAY_FAKE_DIR", dir)
 				ports := testutil.FreePorts(t, 5)
 				addr := ports[4]

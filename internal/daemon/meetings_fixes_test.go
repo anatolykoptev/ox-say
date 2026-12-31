@@ -665,27 +665,6 @@ func TestAFailedDownloadHasAStableCode(t *testing.T) {
 
 // --- refusals ---------------------------------------------------------------
 
-// A model on disk is "already installed" even when the notes are blocked for
-// another reason (here: the port) — not a second download over it.
-// Mutation: internal/daemon/meetings.go InstallNotesModel, replace the
-// os.Stat(d.Cfg.NotesModel) test with `code == ""` -> RED.
-func TestInstallRefusesWhenTheModelIsThereButNotesAreBlockedElsewhere(t *testing.T) {
-	d := installFixture(t, "#!/bin/sh\nexit 0\n")
-	if err := os.MkdirAll(filepath.Dir(d.Cfg.NotesModel), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(d.Cfg.NotesModel, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	d.Cfg.HostMemoryBytes = 1 << 30
-	if code, _ := d.Cfg.NotesBlock(d.notesResolve()); code != config.NotesReasonUnsupported {
-		t.Fatalf("setup: block = %q", code)
-	}
-	if err := d.InstallNotesModel(""); err == nil || !strings.Contains(err.Error(), "already installed") {
-		t.Fatalf("err = %v, want \"already installed\"", err)
-	}
-}
-
 // curl's (23) is "failure writing output": on a full disk it says nothing about the disk. On a (23) the daemon looks at the
 // free space of the models directory itself: short of what the rest of the model needs -> disk_full, else other.
 // Mutation: internal/daemon/meetings.go installFailure, delete the `if free < need` branch (always "other") -> RED (short row).

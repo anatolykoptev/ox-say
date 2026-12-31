@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -66,13 +67,31 @@ func readyOnAnotherPort(t *testing.T, sup *Supervisor, taken int) string {
 	return base
 }
 
+// syncBuffer is a log sink the supervisor's goroutines and the test share.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // Mutation: port.go pickPort, return the configured port unconditionally -> RED.
 func TestATakenDefaultPortMovesTheChild(t *testing.T) {
 	dir := t.TempDir()
 	fakeEnv(t, dir)
 	port := testutil.FreePort(t)
 	foreign := serveForeign(t, port)
-	var log bytes.Buffer
+	var log syncBuffer
 	sup := newTestSupervisor(t, dir, func(c *Config) {
 		c.Port = port
 		c.Logger = slog.New(slog.NewTextHandler(&log, nil))
