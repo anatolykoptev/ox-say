@@ -363,7 +363,7 @@ if [ "$fails" = 0 ] && [ "$up" = 1 ]; then
             -d '{"model":"x","messages":[{"role":"user","content":"hi"}]}')
         [ "$kc" = 401 ] && record PASS f1-keyless "401 without a key" || record FAIL f1-keyless "keyless request answered $kc, want 401"
         # model id, key via curl config on stdin
-        mdl=$(printf 'header = "Authorization: Bearer %s"\n' "$k" | curl -s -m 20 --config - "$nbase/v1/models" | jq -r '.data[0].id // empty')
+        mdl=$(printf 'header = "Authorization: Bearer %s"\n' "$k" | curl --noproxy '*' -s -m 20 --config - "$nbase/v1/models" | jq -r '.data[0].id // empty')
         if [ -z "$mdl" ]; then
             record FAIL f1-contract "the child lists no model"
         else
@@ -378,7 +378,7 @@ if [ "$fails" = 0 ] && [ "$up" = 1 ]; then
                 record FAIL f1-schema "cannot build the production request: $(head -c 120 "$tmp/gateinfo.err")"
             else
                 post() { # post <body> <out-prefix>: status in $pst; headers and body in files
-                    pst=$(printf 'header = "Authorization: Bearer %s"\n' "$k" | curl -s -o "$2.body" -D "$2.hdr" -w '%{http_code}' -m 600 \
+                    pst=$(printf 'header = "Authorization: Bearer %s"\n' "$k" | curl --noproxy '*' -s -o "$2.body" -D "$2.hdr" -w '%{http_code}' -m 600 \
                         --config - -X POST "$nbase/v1/chat/completions" -H 'Content-Type: application/json' -d "$1") || pst=000
                 }
                 post "$pbody" "$tmp/f1s"
