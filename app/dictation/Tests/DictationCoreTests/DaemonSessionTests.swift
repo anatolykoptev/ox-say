@@ -4,7 +4,7 @@ import XCTest
 
 /// Records the requests to one port that go through `URLSession.shared` (a registered protocol class reaches that
 /// session only) and fails them, so they never reach the server.
-private final class SharedSessionTrap: URLProtocol {
+final class SharedSessionTrap: URLProtocol {
     private static let lock = NSLock()
     private static var port = 0
     private static var trapped: [String] = []

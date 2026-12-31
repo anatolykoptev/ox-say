@@ -213,24 +213,32 @@ final class MainWindowSearchPlayWiringTests: XCTestCase {
         XCTAssertTrue(p.contains("guard self?.player?.currentItem === item else { return } self?.stop()"))
     }
 
-    /// The player is its own thing: the plain URL (no header, no loader delegate), and no code path between it and the
+    /// The player is its own thing: the asset is the loader's, never the plain URL (AVFoundation would load that by the
+    /// system proxy), no header, and no code path between it and the
     /// dictation's sound code (no media pause, no setting read), so playing never starts a dictation and the dictation
     /// code never pauses or stops the player. The system-volume duck of "Lower All Sound" does reach it, as it reaches
     /// every app: that is the user's own setting.
-    /// Mutation: MeetingAudioPlayer, an `AVURLAssetHTTPHeaderFieldsKey` option, or any reference to the duck coordinator -> RED.
+    /// Mutation: MeetingAudioPlayer, `AVURLAsset(url: url)` for the loader's asset, the loader not kept or not cancelled,
+    /// an `AVURLAssetHTTPHeaderFieldsKey` option, or any reference to the duck coordinator -> RED.
     func testThePlayerIsApartFromDictationAndCarriesNoSecret() throws {
         let p = try source("Sources/OxSayDictation/MeetingAudioPlayer.swift")
-        XCTAssertTrue(p.contains("AVPlayerItem(asset: AVURLAsset(url: url))"))
-        for word in ["AVURLAssetHTTPHeaderFieldsKey", "AVAssetResourceLoader", "Authorization", "Duck", "SoundWhileDictating",
+        XCTAssertTrue(flat(p).contains("let loader = DaemonAudioLoader(url: url) self.loader = loader let item = AVPlayerItem(asset: loader.asset)"),
+                      "every meeting is loaded by the app, not by AVFoundation")
+        XCTAssertTrue(flat(p).contains("loader?.cancel() loader = nil"), "stop ends the loader's fetches")
+        XCTAssertFalse(p.contains("AVURLAsset("), "no asset of its own")
+        let loader = try source("Sources/DictationCore/DaemonAudioLoader.swift")
+        for word in ["AVURLAssetHTTPHeaderFieldsKey", "Authorization", "Duck", "SoundWhileDictating",
                      "MediaPause", "DictationController", "MPNowPlayingInfoCenter", "print(", "NSLog", "os_log", "Logger"] {
             XCTAssertFalse(p.contains(word), "\(word) must not appear in the player")
+            XCTAssertFalse(loader.contains(word), "\(word) must not appear in the player's loader")
         }
         let build = try source("build.sh")
-        XCTAssertTrue(build.contains("<key>NSAllowsLocalNetworking</key><true/>"), "ATS lets AVPlayer reach http://127.0.0.1")
+        XCTAssertTrue(build.contains("<key>NSAllowsLocalNetworking</key><true/>"), "ATS lets the loader reach http://127.0.0.1")
         for core in ["Sources/DictationCore/VolumeDuck.swift", "Sources/DictationCore/SoundWhileDictating.swift",
                      "Sources/DictationCore/SoundWhileDictatingWiring.swift", "Sources/DictationCore/MediaPauseCoordinator.swift"] {
             let text = try source(core)
             XCTAssertFalse(text.contains("MeetingAudioPlayer"), "\(core) knows nothing of the meeting player")
+            XCTAssertFalse(text.contains("DaemonAudioLoader"), "\(core) knows nothing of the meeting player's loader")
         }
     }
 

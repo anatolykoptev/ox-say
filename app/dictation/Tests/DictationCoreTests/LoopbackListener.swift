@@ -5,7 +5,8 @@ import Foundation
 /// connection made to it. It is the oracle for "this code never touches the
 /// network": a page whose every link points here proves the claim by the
 /// connection count staying at zero. Nothing else can reach it, and `stop()`
-/// closes it.
+/// closes it. It answers 404 unless `respond` says otherwise; a nil answer
+/// holds the connection open, unanswered.
 final class LoopbackListener {
     /// How long a connection is given to send its request line.
     private static let requestWaitMilliseconds: Int32 = 200
@@ -20,11 +21,14 @@ final class LoopbackListener {
     let port: UInt16
     private let descriptor: Int32
     private let lock = NSLock()
+    private let respond: (String) -> Data?
     private var seen: [String] = []
+    private var held: [Int32] = []
     private var stopping = false
     private let finished = DispatchSemaphore(value: 0)
 
-    init() throws {
+    init(respond: @escaping (String) -> Data? = { _ in Data(LoopbackListener.notFound.utf8) }) throws {
+        self.respond = respond
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw SetupError(step: "socket") }
         var address = sockaddr_in()
@@ -57,10 +61,23 @@ final class LoopbackListener {
     var origin: String { "http://127.0.0.1:\(port)" }
 
     /// One entry per connection so far: its request line, or "(no request)".
-    var connections: [String] {
+    var connections: [String] { heads.map { $0.components(separatedBy: "\r\n").first ?? $0 } }
+
+    /// The same, with the headers.
+    var heads: [String] {
         lock.lock()
         defer { lock.unlock() }
         return seen
+    }
+
+    /// How many held connections the client has given up on.
+    var abandoned: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return held.filter { client in
+            var byte: UInt8 = 0
+            return recv(client, &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 0
+        }.count
     }
 
     /// Stops accepting and closes the socket; returns once the loop has ended.
@@ -69,6 +86,7 @@ final class LoopbackListener {
         stopping = true
         lock.unlock()
         finished.wait()
+        held.forEach { close($0) }
         close(descriptor)
     }
 
@@ -93,20 +111,30 @@ final class LoopbackListener {
     }
 
     private func serve(_ client: Int32) {
-        defer { close(client) }
+        // A client that hangs up in the middle of an answer must not kill the test run with SIGPIPE.
+        var on: Int32 = 1
+        setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         var poller = pollfd(fd: client, events: Int16(POLLIN), revents: 0)
-        var line = "(no request)"
+        var head = "(no request)"
         if poll(&poller, 1, Self.requestWaitMilliseconds) > 0 {
             var buffer = [UInt8](repeating: 0, count: Self.requestBufferBytes)
             let count = read(client, &buffer, buffer.count)
-            if count > 0 {
-                let head = String(decoding: buffer[0..<count], as: UTF8.self)
-                line = head.components(separatedBy: "\r\n").first ?? head
+            if count > 0 { head = String(decoding: buffer[0..<count], as: UTF8.self) }
+        }
+        let answer = respond(head)
+        lock.lock()
+        seen.append(head)
+        if answer == nil { held.append(client) }
+        lock.unlock()
+        guard let answer else { return }
+        answer.withUnsafeBytes { bytes in
+            var sent = 0
+            while sent < bytes.count {
+                let count = write(client, bytes.baseAddress! + sent, bytes.count - sent)
+                if count <= 0 { break }
+                sent += count
             }
         }
-        lock.lock()
-        seen.append(line)
-        lock.unlock()
-        _ = Self.notFound.withCString { write(client, $0, strlen($0)) }
+        close(client)
     }
 }
