@@ -364,15 +364,16 @@ public struct CommandObservation<Element: Equatable> {
             lines.append("\(focusedID) \(role) \(quoted(label))" + stateOf(node, role: role) + " [editing]")
         }
         let selected = selectedText.map { String(collapse($0).prefix(maxSelected)) } ?? ""
+        let agent = collector.finish(idOf: { _, sequence in idBySequence[sequence] })
         let header = [
             "frontmost: \(collapse(appName))",
             "windows: " + (titles.isEmpty ? "none" : titles.joined(separator: "; ")),
             "focused: \(focusedID)",
             "selected text: " + (selected.isEmpty ? "none" : selected),
-        ] + menuLine(source: source, menuBar: menuBar) + ["tree:"]
+        ] + menuLine(source: source, menuBar: menuBar) + (AgentChatLocator.listing(agent).map { ["chats: " + $0] } ?? [])
+            + ["tree:"]
         return CommandObservation(text: (header + lines).joined(separator: "\n"), keptCount: lines.count,
-                                  seenCount: seen, cut: cut,
-                                  agent: collector.finish(idOf: { _, sequence in idBySequence[sequence] }), skeleton: skeleton,
+                                  seenCount: seen, cut: cut, agent: agent, skeleton: skeleton,
                                   elements: elements, labels: labels, roles: roles, byLabel: byLabel)
     }
 

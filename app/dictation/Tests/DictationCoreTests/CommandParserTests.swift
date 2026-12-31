@@ -96,7 +96,7 @@ final class CommandParserTests: XCTestCase {
     func testVerbListIsPinned() {
         XCTAssertEqual(CommandParser.verbs,
                        ["open", "hotkey", "press", "focus", "set", "text", "key", "scroll", "look", "menu", "wait", "confirm", "say", "ask",
-                        "done"])
+                        "done", "handoff"])
     }
 
     func testPunctuationKeysParse() {

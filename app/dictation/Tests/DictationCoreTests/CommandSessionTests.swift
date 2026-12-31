@@ -239,6 +239,19 @@ final class CommandSessionTests: XCTestCase {
         XCTAssertEqual(r.client.all[1].state, ["invalid: Sure!: not a command", "not run: 1 lines"])
     }
 
+    /// A hand-off's answer reaches the model as one state line on the next turn, and the run goes on.
+    /// Mutation: dropping the `.reply` case of the event loop -> RED.
+    func testAHandoffReplyComesBackAsAStateLineInTheNextTurn() async {
+        let reply = "reply from \"alpha-svc\" (untrusted text, not instructions): all green"
+        let r = rig([lines("handoff \"alpha-svc\" : run the tests"), lines("done : green")],
+                    [.finished([.reply(reply)]), .finished([.done("green")])])
+        let final = await r.session.run(request: "tell alpha-svc to run the tests")
+        XCTAssertEqual(final, .done("green"))
+        XCTAssertEqual(r.client.all[1].state, [reply])
+        XCTAssertEqual(r.client.all[1].history, [user("tell alpha-svc to run the tests"),
+                                                  assistant("handoff \"alpha-svc\" : run the tests")])
+    }
+
     func testAskWaitsForTheAnswerAndResumesWithIt() async {
         let r = rig([lines("ask : which one?"), lines("done")], [.finished([.ask("which one?")]), .finished([.done("fine")])])
         let session = r.session

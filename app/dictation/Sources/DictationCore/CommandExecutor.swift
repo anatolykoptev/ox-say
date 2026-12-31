@@ -130,6 +130,8 @@ public enum CommandRunEvent: Equatable {
     case done(String?)
     /// The model wants a screenshot with the next turn; the lines after it do not run.
     case look
+    /// What a `handoff` got back: one state line for the next turn (the agent's answer is untrusted screen text).
+    case reply(String)
 }
 
 /// The line that held the run, why, and the lines after it that never ran.
@@ -175,13 +177,14 @@ public final class CommandExecutor {
     private let confirmGate: (String) async -> Bool
     private let stopped: () -> Bool
     private let focus: CommandFocusGate?
+    private let agents: AgentChatPort?
     /// The text last typed or set, capped: what a terminal Enter is about to run.
     private var lastTyped: String?
 
     public init(resolver: ElementResolver, ax: AXActions, launcher: AppLauncher, keys: KeyPoster,
                 hotkeys: HotkeyTable, environment: CommandEnvironment, settler: Settler, clock: CommandClock,
                 screen: ScreenTextSource? = nil, stopped: @escaping () -> Bool = { false }, focus: CommandFocusGate? = nil,
-                confirmGate: @escaping (String) async -> Bool) {
+                agents: AgentChatPort? = nil, confirmGate: @escaping (String) async -> Bool) {
         self.resolver = resolver
         self.ax = ax
         self.launcher = launcher
@@ -194,6 +197,7 @@ public final class CommandExecutor {
         self.confirmGate = confirmGate
         self.stopped = stopped
         self.focus = focus
+        self.agents = agents
     }
 
     /// What one command did.
@@ -334,7 +338,7 @@ public final class CommandExecutor {
             return await waitUntil(text, gone: gone, seconds: seconds)
         case .confirm(let question, let inner):
             switch inner {
-            case .press, .set, .text, .key, .open, .hotkey, .openTarget, .menu:
+            case .press, .set, .text, .key, .open, .hotkey, .openTarget, .menu, .handoff:
                 return await execute(inner, modelQuestion: question)
             default:
                 guard await confirmGate(question) else { return .error("confirm declined by the user") }
@@ -345,7 +349,19 @@ public final class CommandExecutor {
         case .ask(let text): return .event(.ask(text), ends: true)
         case .done(let text): return .event(.done(text), ends: true)
         case .look: return .event(.look, ends: true)
+        case .handoff(let name, let task):
+            guard let agents else { return .error("handoff: no agent chat can be read on this screen") }
+            return await AgentHandoffFlow.run(name: name, task: task, port: agents, clock: clock, stopped: stopped,
+                                              runLines: { await self.runPlan($0) })
         }
+    }
+
+    /// Lines a `handoff` plans (focus, text, the confirmed send, a tab press): each runs the way the model's own
+    /// would, so the confirm gate and the refusals apply. The failure that held them, nil when all ran.
+    private func runPlan(_ lines: [String]) async -> Outcome? {
+        let result = await run(lines: lines)
+        if let failure = result.failure { return .error("\(failure.line): \(failure.error)") }
+        return stopped() ? .error("stopped by the user") : nil
     }
 
     private static let submenuTitlesShown = 12

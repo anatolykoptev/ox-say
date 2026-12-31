@@ -95,6 +95,8 @@ public indirect enum Command: Equatable {
     case say(String)
     case ask(String)
     case done(String?)
+    /// Hand `task` to the agent chat whose title fits `chat`, then wait for its reply.
+    case handoff(chat: String, task: String)
 }
 
 /// A line that is not a command, with the message the session sends back to the model.
@@ -108,7 +110,7 @@ public struct CommandParseError: Error, Equatable {
 public enum CommandParser {
     /// Verbs the daemon's prompt teaches; the daemon pins the same list in its own test.
     public static let verbs = ["open", "hotkey", "press", "focus", "set", "text", "key", "scroll", "look", "menu",
-                               "wait", "confirm", "say", "ask", "done"]
+                               "wait", "confirm", "say", "ask", "done", "handoff"]
 
     public static func parse(_ raw: String) -> Result<Command, CommandParseError> {
         do { return .success(try parseLine(raw)) } catch let error as CommandParseError { return .failure(error) } catch {
@@ -158,6 +160,19 @@ public enum CommandParser {
         case "done":
             if rest.isEmpty { return .done(nil) }
             return .done(try colonBody(rest, verb: verb))
+        case "handoff":
+            let usage = "handoff needs: handoff \"chat title\" : task"
+            var title = "", after = ""
+            if let quoted = try quotedPrefix(rest) {
+                (title, after) = (quoted.text, quoted.after)
+            } else if let colon = rest.firstIndex(of: ":") {
+                (title, after) = (unquote(String(rest[..<colon]).trimmingCharacters(in: .whitespaces)), String(rest[colon...]))
+            }
+            guard after.hasPrefix(":") else { throw fail(usage) }
+            title = oneLine(title)
+            let task = oneLine(String(after.dropFirst()))
+            guard !title.isEmpty, !task.isEmpty else { throw fail(usage) }
+            return .handoff(chat: title, task: task)
         case "key":
             guard let combo = KeyCombo.parse(rest) else { throw fail("key needs a combo like cmd+shift+n, enter, esc, f5") }
             return .key(combo)
@@ -260,6 +275,10 @@ public enum CommandParser {
 
     private static func isElementID(_ text: String) -> Bool {
         text.count >= 2 && text.first == "e" && text.dropFirst().allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    private static func oneLine(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     /// `: body` -> `body`; a missing colon is an error.
