@@ -211,9 +211,10 @@ func gleanDedupSchema(m int) map[string]any {
 			"type": "array",
 			// The indices are 1..m: a grammar that honours minimum/maximum cannot emit the 0, negative or
 			// out-of-range ids the parser would refuse.
-			"items":       map[string]any{"type": "integer", "minimum": gleanKeepMin, "maximum": m},
-			"maxItems":    m,
-			"uniqueItems": true,
+			// No uniqueItems: a server whose grammar cannot enforce it (Splash) refuses the whole request with a 400.
+			// parseGleanDedupAnswer refuses a repeated index.
+			"items":    map[string]any{"type": "integer", "minimum": gleanKeepMin, "maximum": m},
+			"maxItems": m,
 		}},
 		"required":             []string{"keep"},
 		"additionalProperties": false,
