@@ -45,10 +45,18 @@ var ErrShutdown = errors.New("engine: supervisor shut down")
 
 // Config controls the supervisor.
 type Config struct {
-	Bin      string // child binary (BinFunc overrides it per spawn); reapOrphan matches an orphan's exe to the one recorded at spawn, else to it
-	Model    string // talker GGUF
-	Codec    string // tokenizer GGUF
-	Port     int    // loopback port the child binds
+	Bin   string // child binary (BinFunc overrides it per spawn); reapOrphan matches an orphan's exe to the one recorded at spawn, else to it
+	Model string // talker GGUF
+	Codec string // tokenizer GGUF
+	// Port is the preferred loopback port of the child. Taken by another process (or listed in Reserved), the
+	// child gets a free one instead, unless PortPinned; Status.BaseURL and EnsureReady name the port in use.
+	Port int
+	// PortPinned marks a Port set explicitly: taken, the start is refused.
+	PortPinned bool
+	// PortVar is the variable that sets Port, named in the refusal.
+	PortVar string
+	// Reserved are ports a moved child must never take: the daemon's address and the other engines'.
+	Reserved []int
 	MaxBatch int
 
 	// Name, when non-empty, tags the supervisor's log lines with a
@@ -85,11 +93,7 @@ type Config struct {
 	// ReapBins names, besides Bin, the executables this supervisor may have launched (BinFunc's possible answers). A
 	// pidfile's recorded executable is trusted only when it is one of them; the reaper never kills a process on the
 	// pidfile's say-so alone.
-	ReapBins func() []string
-	// RequireOwnPort makes the start check, before Verify and Replay send anything, that the process listening on Port
-	// is the child just spawned: a local process that won the bind race answers /health like the child would.
-	RequireOwnPort bool
-
+	ReapBins       func() []string
 	StartupTimeout time.Duration // covers first-start Metal shader compile (~60s)
 	IdleStop       time.Duration // 0 = never stop for idleness
 	LogDir         string        // child stdout/stderr destination
@@ -238,6 +242,8 @@ type child struct {
 	done     chan struct{} // closed by the waiter goroutine on exit
 	waitErr  error         // valid once done is closed
 	baseURL  string
+	port     int
+	owned    bool // the listener on port is this child (under s.mu)
 	readyAt  time.Time
 	userStop bool     // daemon-requested stop (idle, shutdown, failed-start cleanup)
 	args     []string // the argv this generation was spawned with
@@ -307,10 +313,6 @@ func orLogger(l *slog.Logger) *slog.Logger {
 		return slog.Default()
 	}
 	return l
-}
-
-func (s *Supervisor) baseURL() string {
-	return fmt.Sprintf("http://127.0.0.1:%d", s.cfg.Port)
 }
 
 func (s *Supervisor) broadcastLocked() {
@@ -561,8 +563,8 @@ func (s *Supervisor) ReadyURL() (string, bool) {
 }
 
 // LiveURL returns the base URL of the spawned child while it is alive —
-// starting (possibly still before /health) or ready — and false when no
-// child exists OR the child is already being stopped: the idle loop and
+// starting (its port verified, possibly still before /health) or ready — and
+// false when no child exists, the child is not yet known to own its port, OR the child is already being stopped: the idle loop and
 // Shutdown stamp userStop before killChild's SIGTERM→SIGKILL completes,
 // and a caller handed that child would register work into a process that
 // is exiting. Daemon code may register work into a still-starting engine;
@@ -570,7 +572,7 @@ func (s *Supervisor) ReadyURL() (string, bool) {
 func (s *Supervisor) LiveURL() (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.child != nil && !s.child.userStop {
+	if s.child != nil && !s.child.userStop && s.child.owned {
 		return s.child.baseURL, true
 	}
 	return "", false
@@ -893,26 +895,24 @@ func (s *Supervisor) run() {
 	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.StartupTimeout)
 	defer cancel()
 
-	var c *child
-	var err error
-	if s.cfg.Prepare != nil {
-		err = s.cfg.Prepare()
-	}
-	if err == nil && s.isDead() {
-		// A shutdown landed before the spawn: nothing is started for a supervisor that is gone (no log file, no
-		// pidfile, no child to kill again).
-		err = ErrShutdown
-	}
-	if err == nil {
-		c, err = s.spawn()
-	}
-	if err == nil {
-		err = s.waitHealthy(ctx, c)
-	}
-	if err == nil && s.cfg.RequireOwnPort {
-		if err = s.checkPortOwner(c); err != nil {
-			err = &verifyFailure{err}
+	c, err := s.start(ctx)
+	// A child that failed while another process holds its port lost the port between the choice and the bind (ours
+	// is killed, so whoever listens now is not it): another child, on another port.
+	for try := 1; err != nil && c != nil; try++ {
+		s.killChild(c)
+		if len(s.cfg.ExtraFiles) > 0 || !listening(c.port) {
+			break
 		}
+		if s.cfg.PortPinned || try == maxPortTries {
+			err = &portTakenError{port: c.port, env: s.cfg.PortVar}
+			break
+		}
+		s.log.Warn("engine: another process took the child's port; trying again", slog.Int("port", c.port))
+		if rerr := s.detach(ctx, c); rerr != nil {
+			err = rerr
+			break
+		}
+		c, err = s.start(ctx)
 	}
 	if err == nil && s.cfg.Verify != nil {
 		// Its own budget: after a slow model load the startup context has
@@ -939,24 +939,54 @@ func (s *Supervisor) run() {
 		}
 	}
 	if err != nil && c != nil {
-		s.killChild(c)
+		s.killChild(c) // a no-op for the child the loop above already ended
 	}
 	// finishStart re-validates ownership under s.mu: a child that died or a
 	// Shutdown that landed mid-start turns the attempt into a failed start.
 	s.finishStart(c, err)
 }
 
-// checkPortOwner refuses a start whose port is held by a process other than the child: whatever answered /health is
-// then not the child, and the keyed requests that follow must not reach it. Fails closed: an unreadable socket table
-// is not a pass.
-func (s *Supervisor) checkPortOwner(c *child) error {
-	pids, err := listenerPIDs(s.cfg.Port)
+// start prepares, spawns and health-gates one child. The child is nil when nothing was spawned.
+func (s *Supervisor) start(ctx context.Context) (*child, error) {
+	if s.cfg.Prepare != nil {
+		if err := s.cfg.Prepare(); err != nil {
+			return nil, err
+		}
+	}
+	if s.isDead() {
+		// A shutdown landed before the spawn: nothing is started for a supervisor that is gone (no log file, no
+		// pidfile, no child to kill again).
+		return nil, ErrShutdown
+	}
+	port, err := s.pickPort()
 	if err != nil {
-		return fmt.Errorf("cannot tell who listens on port %d: %w", s.cfg.Port, err)
+		return nil, err
 	}
-	if !slices.Contains(pids, c.cmd.Process.Pid) {
-		return fmt.Errorf("port %d is held by another process, not the engine just started", s.cfg.Port)
+	c, err := s.spawn(port)
+	if err != nil {
+		return nil, err
 	}
+	return c, s.waitHealthy(ctx, c)
+}
+
+// detach drops a killed child the same start attempt is replacing, and takes the GPU lease back if the child's exit
+// already returned it. Dropped first, so a late onExit cannot release the lease under the replacement.
+func (s *Supervisor) detach(ctx context.Context, c *child) error {
+	s.mu.Lock()
+	if s.child == c {
+		s.child = nil
+	}
+	reclaim := s.cfg.GPU != nil && !s.gpuHeld
+	s.mu.Unlock()
+	if !reclaim {
+		return nil
+	}
+	if _, err := s.cfg.GPU.WaitOrAs(ctx, nil, s.leaseOwner()); err != nil {
+		return &LeaseWaitError{HeldBy: s.cfg.GPU.Owner(), Err: err}
+	}
+	s.mu.Lock()
+	s.gpuHeld = true
+	s.mu.Unlock()
 	return nil
 }
 
@@ -994,8 +1024,8 @@ func IsVerifyRefusal(err error) bool {
 }
 
 // spawn starts the child and installs the waiter goroutine.
-func (s *Supervisor) spawn() (*child, error) {
-	args := s.childArgs()
+func (s *Supervisor) spawn(port int) (*child, error) {
+	args := s.childArgs(port)
 	bin := s.binPath()
 	env, err := s.childEnv()
 	if err != nil {
@@ -1020,7 +1050,8 @@ func (s *Supervisor) spawn() (*child, error) {
 		cmd:     cmd,
 		logf:    logf,
 		done:    make(chan struct{}),
-		baseURL: s.baseURL(),
+		baseURL: "http://" + loopback(port),
+		port:    port,
 		args:    args,
 	}
 	// The pidfile is written before the waiter starts: a child that dies at
@@ -1073,15 +1104,15 @@ func (s *Supervisor) childEnv() ([]string, error) {
 
 // childArgs is the spawned argv: Config.Args when set, else the tts-server
 // flags.
-func (s *Supervisor) childArgs() []string {
+func (s *Supervisor) childArgs(port int) []string {
 	if s.cfg.Args != nil {
-		return s.cfg.Args(s.cfg.Port)
+		return s.cfg.Args(port)
 	}
 	return []string{
 		"--model", s.cfg.Model,
 		"--codec", s.cfg.Codec,
 		"--host", "127.0.0.1",
-		"--port", strconv.Itoa(s.cfg.Port),
+		"--port", strconv.Itoa(port),
 		"--max-batch", strconv.Itoa(s.cfg.MaxBatch),
 	}
 }
@@ -1241,7 +1272,9 @@ func (s *Supervisor) finishStart(c *child, err error) {
 	}
 }
 
-// waitHealthy polls /health until 200, the child exits, or ctx ends. The
+// waitHealthy polls /health until 200, the child exits, or ctx ends. Nothing
+// is sent until the listener on the port is the child itself: another process
+// there answers /health like the child would. The
 // first probe fires immediately and the interval then doubles from
 // healthProbeInit up to healthProbeMax on a fixed grid: a child already
 // serving (a restart that re-binds in tens of ms, or the (250, 500] ms
@@ -1250,6 +1283,7 @@ func (s *Supervisor) finishStart(c *child, err error) {
 func (s *Supervisor) waitHealthy(ctx context.Context, c *child) error {
 	url := c.baseURL + "/health"
 	delay := time.Duration(0)
+	owned := false
 	for {
 		select {
 		case <-c.done:
@@ -1257,6 +1291,20 @@ func (s *Supervisor) waitHealthy(ctx context.Context, c *child) error {
 		case <-ctx.Done():
 			return &startTimeout{s.cfg.StartupTimeout}
 		case <-time.After(delay):
+		}
+		delay = min(max(2*delay, healthProbeInit), healthProbeMax)
+		if !owned {
+			ours, err := childListens(c)
+			if err != nil {
+				return err
+			}
+			if !ours {
+				continue
+			}
+			owned = true
+			s.mu.Lock()
+			c.owned = true
+			s.mu.Unlock()
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
@@ -1269,7 +1317,6 @@ func (s *Supervisor) waitHealthy(ctx context.Context, c *child) error {
 				return nil
 			}
 		}
-		delay = min(max(2*delay, healthProbeInit), healthProbeMax)
 	}
 }
 

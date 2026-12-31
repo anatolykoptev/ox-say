@@ -125,6 +125,9 @@ func notesEngineConfig(cfg *config.Config, logger *slog.Logger, plan func() note
 		// recorded executable only when it is one of them.
 		ReapBins:       func() []string { return []string{llamaBackend{}.Bin(cfg), mlxBackend{}.Bin(cfg)} },
 		Port:           cfg.NotesPort,
+		PortPinned:     cfg.NotesPortSet,
+		PortVar:        "OX_SAY_NOTES_PORT",
+		Reserved:       cfg.OtherPorts("OX_SAY_NOTES_PORT"),
 		StartupTimeout: notesStartupTimeout,
 		// The MLX server loads its model in Verify (a few GB off the disk), not in the one loopback request the
 		// default budget was sized for.
@@ -134,8 +137,6 @@ func notesEngineConfig(cfg *config.Config, logger *slog.Logger, plan func() note
 		LogDir:        cfg.EngineLogDir,
 		PidPath:       filepath.Join(cfg.RunDir(), "notes.pid"),
 		Logger:        logger,
-		// Whatever answers /health must be the child just started before the key is sent anywhere.
-		RequireOwnPort: true,
 		Args: func(port int) []string {
 			var p notesPlan
 			if plan != nil {

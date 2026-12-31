@@ -79,8 +79,10 @@ its text needs (it may contain babble): make another with a different seed.
 **If something is wrong.**
 - `ox-say status` says `unavailable`: read the reason. "Not installed" or "model not downloaded": run the installer
   with `OX_SAY_WITH_VOXCPM2=1`.
-- It crashed at start: read `~/Library/Logs/ox-say/voxcpm2.log`. Usual causes: a damaged model file, or
-  port 8097 taken (`OX_SAY_VOXCPM2_PORT`).
+- It crashed at start: read `~/Library/Logs/ox-say/voxcpm2.log`. The usual cause is a damaged model file.
+  Port 8097 taken by another program is handled: the engine takes a free port. A port you set with
+  `OX_SAY_VOXCPM2_PORT` is never changed, so a taken one fails the start and says so
+  ([engine ports](configuration.md#engine-ports)).
 - A warning about a long take: make another with a different seed, or shorten the line.
 - A request for `voxcpm2` on a Mac that cannot run it is answered with the reason; a saved voice that prefers
   it speaks with the fast voice and says so (`ox-say say` prints the warning, and names any studio-only options

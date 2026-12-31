@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -142,11 +143,14 @@ var daemonExe = os.Executable
 
 // Config is the resolved daemon configuration.
 type Config struct {
-	Home           string // OX_SAY_HOME: engine, models, voices, run dir
-	Addr           string // OX_SAY_ADDR: daemon listen address (host:port, loopback only)
-	Host           string // host part of Addr
-	Port           string // port part of Addr
-	EnginePort     int    // OX_SAY_ENGINE_PORT: loopback port the child binds
+	Home       string // OX_SAY_HOME: engine, models, voices, run dir
+	Addr       string // OX_SAY_ADDR: daemon listen address (host:port, loopback only)
+	Host       string // host part of Addr
+	Port       string // port part of Addr
+	EnginePort int    // OX_SAY_ENGINE_PORT: loopback port the child binds
+	// EnginePortSet, STTPortSet, VoxCPM2PortSet and NotesPortSet: the port was given (variable or flag), so a taken
+	// one is refused; a default one moves to a free port.
+	EnginePortSet  bool
 	EngineBin      string // OX_SAY_ENGINE_BIN: path to tts-server
 	Model          string // OX_SAY_MODEL: talker GGUF
 	Codec          string // OX_SAY_CODEC: tokenizer/codec GGUF
@@ -179,6 +183,7 @@ type Config struct {
 	STTMaxAudio     time.Duration // OX_SAY_STT_MAX_AUDIO_SECS: longer audio is refused (400), not cut
 	STTServer       string        // OX_SAY_STT_SERVER: on | off — resident ox-stt server
 	STTPort         int           // OX_SAY_STT_PORT: loopback port the STT server binds
+	STTPortSet      bool
 	STTIdleStop     time.Duration // OX_SAY_STT_IDLE_STOP_SECS
 	STTBoostAlpha   float64       // OX_SAY_STT_BOOST_ALPHA: decoder boost of glossary terms, 0..100, 0 = off
 
@@ -189,14 +194,16 @@ type Config struct {
 	// discrete.
 	GPUMemory string
 
-	VoxCPM2Bin    string // OX_SAY_VOXCPM2_BIN: path to audiocpp_server
-	VoxCPM2Model  string // OX_SAY_VOXCPM2_MODEL: VoxCPM2 GGUF
-	VoxCPM2Port   int    // OX_SAY_VOXCPM2_PORT: loopback port the child binds
-	TTSModel      string // OX_SAY_TTS_MODEL: default model of a speech request
-	NotesBin      string // OX_SAY_NOTES_BIN: path to ox-llm (llama-server)
-	NotesModel    string // OX_SAY_NOTES_MODEL: the notes GGUF the operator pinned, or the built-in default
-	NotesModelEnv bool   // OX_SAY_NOTES_MODEL (or --notes-model) was given: it wins over a saved choice
-	NotesPort     int    // OX_SAY_NOTES_PORT: loopback port the child binds
+	VoxCPM2Bin     string // OX_SAY_VOXCPM2_BIN: path to audiocpp_server
+	VoxCPM2Model   string // OX_SAY_VOXCPM2_MODEL: VoxCPM2 GGUF
+	VoxCPM2Port    int    // OX_SAY_VOXCPM2_PORT: loopback port the child binds
+	VoxCPM2PortSet bool
+	TTSModel       string // OX_SAY_TTS_MODEL: default model of a speech request
+	NotesBin       string // OX_SAY_NOTES_BIN: path to ox-llm (llama-server)
+	NotesModel     string // OX_SAY_NOTES_MODEL: the notes GGUF the operator pinned, or the built-in default
+	NotesModelEnv  bool   // OX_SAY_NOTES_MODEL (or --notes-model) was given: it wins over a saved choice
+	NotesPort      int    // OX_SAY_NOTES_PORT: loopback port the child binds
+	NotesPortSet   bool
 	// NotesURL is OX_SAY_NOTES_URL: the base URL of a notes model server already running on this Mac (an oMLX, say).
 	// Set, notes calls go to that server and no child is spawned beside it; loopback hosts only. Empty leaves the
 	// daemon to spawn its own child (or find a running one — see notesdiscover.go).
@@ -223,13 +230,6 @@ type Config struct {
 	// dir, never the OX_SAY_NOTES_BIN override: its presence is the package
 	// fact that keeps the llama.cpp transition open (NotesHost).
 	NotesPackagedBin string
-	// NotesPortBlocked is set by load when the DEFAULT notes port collides
-	// with another ox-say listener: an explicitly set colliding port is a
-	// load error, but a colliding default must not take the daemon down for
-	// a feature behind a flag — notes reports itself port_blocked instead
-	// (issue #243).
-	NotesPortBlocked bool
-
 	// HostMemoryBytes is the installed RAM read by load; 0 (a Config literal,
 	// or an unreadable host) means unknown and never blocks VoxCPM2.
 	HostMemoryBytes uint64
@@ -416,6 +416,7 @@ func load(getenv func(string) string, overrides map[string]string) (*Config, err
 	if c.EnginePort, err = intVar(get("OX_SAY_ENGINE_PORT"), DefaultEnginePort); err != nil {
 		return nil, fmt.Errorf("config: OX_SAY_ENGINE_PORT: %w", err)
 	}
+	c.EnginePortSet = get("OX_SAY_ENGINE_PORT") != ""
 	if c.MaxBatch, err = intVar(get("OX_SAY_MAX_BATCH"), DefaultMaxBatch); err != nil {
 		return nil, fmt.Errorf("config: OX_SAY_MAX_BATCH: %w", err)
 	}
@@ -462,6 +463,28 @@ func load(getenv func(string) string, overrides map[string]string) (*Config, err
 		c.AECBin = filepath.Join(engineDir, "ox-aec")
 	}
 	return c, nil
+}
+
+// OtherPorts is every configured ox-say port (the daemon's address and the four engines') but the one the variable
+// except sets ("" keeps all).
+func (c *Config) OtherPorts(except string) []int {
+	addrPort, _ := strconv.Atoi(c.Port)
+	var ports []int
+	for _, p := range []struct {
+		env  string
+		port int
+	}{
+		{"OX_SAY_ADDR", addrPort},
+		{"OX_SAY_ENGINE_PORT", c.EnginePort},
+		{"OX_SAY_STT_PORT", c.STTPort},
+		{"OX_SAY_VOXCPM2_PORT", c.VoxCPM2Port},
+		{"OX_SAY_NOTES_PORT", c.NotesPort},
+	} {
+		if p.env != except {
+			ports = append(ports, p.port)
+		}
+	}
+	return ports
 }
 
 // DiarModelsDir is what ox-diar takes as --models: scripts/fetch-models.sh writes nemotron-3-diarization/ and
@@ -552,6 +575,7 @@ func loadSTT(c *Config, get func(string) string, engineDir string) error {
 	if c.STTPort < 1 || c.STTPort > 65535 {
 		return fmt.Errorf("config: OX_SAY_STT_PORT %d: want 1..65535", c.STTPort)
 	}
+	c.STTPortSet = get("OX_SAY_STT_PORT") != ""
 	sttIdleSecs, err := intVar(get("OX_SAY_STT_IDLE_STOP_SECS"), DefaultSTTIdleStop)
 	if err != nil {
 		return fmt.Errorf("config: OX_SAY_STT_IDLE_STOP_SECS: %w", err)
@@ -587,6 +611,7 @@ func loadVoxCPM2(c *Config, get func(string) string, engineDir string) error {
 	if c.VoxCPM2Port < 1 || c.VoxCPM2Port > 65535 {
 		return fmt.Errorf("config: OX_SAY_VOXCPM2_PORT %d: want 1..65535", c.VoxCPM2Port)
 	}
+	c.VoxCPM2PortSet = get("OX_SAY_VOXCPM2_PORT") != ""
 	addrPort, _ := strconv.Atoi(c.Port)
 	switch c.VoxCPM2Port {
 	case c.EnginePort, c.STTPort, addrPort:
@@ -631,16 +656,12 @@ func loadNotes(c *Config, get func(string) string, engineDir string) error {
 	if c.NotesPort < 1 || c.NotesPort > 65535 {
 		return fmt.Errorf("config: OX_SAY_NOTES_PORT %d: want 1..65535", c.NotesPort)
 	}
-	addrPort, _ := strconv.Atoi(c.Port)
-	switch c.NotesPort {
-	case c.EnginePort, c.STTPort, c.VoxCPM2Port, addrPort:
-		if rawPort != "" {
-			return fmt.Errorf("config: OX_SAY_NOTES_PORT %d collides with another ox-say listener", c.NotesPort)
-		}
-		// Only an explicitly set colliding port is a config error: a user who
-		// moved another engine to the default notes port before notes existed
-		// must not lose the daemon to a feature behind a flag (#243).
-		c.NotesPortBlocked = true
+	// Only an explicitly set colliding port is a config error: a user who
+	// moved another engine to the default notes port before notes existed
+	// must not lose the daemon (#243); the notes port then moves at spawn.
+	c.NotesPortSet = rawPort != ""
+	if c.NotesPortSet && slices.Contains(c.OtherPorts("OX_SAY_NOTES_PORT"), c.NotesPort) {
+		return fmt.Errorf("config: OX_SAY_NOTES_PORT %d collides with another ox-say listener", c.NotesPort)
 	}
 	if c.NotesURL = get("OX_SAY_NOTES_URL"); c.NotesURL != "" {
 		if err := notesURL(c, get); err != nil {
@@ -708,7 +729,7 @@ func pinnedServer(urlVar, raw, idVar, id string) (string, error) {
 // unsupported: this Mac has too little memory; unsupported_os: the macOS
 // version is below the model engine's floor; unsupported_engine: the resolved
 // model's engine cannot run on this architecture any more; port_blocked: the
-// default notes port collides with another listener (set OX_SAY_NOTES_PORT).
+// explicitly set notes port is held by another program (set OX_SAY_NOTES_PORT).
 const (
 	NotesReasonEngineMissing     = "engine_missing"
 	NotesReasonModelMissing      = "model_missing"
@@ -759,9 +780,6 @@ func (c *Config) NotesBlock(res NotesResolution) (code, reason string) {
 	if res.Entry == nil && host.HostMem != 0 && host.HostMem < NotesMinMemoryGB*bytesPerGB {
 		return NotesReasonUnsupported, fmt.Sprintf("Meeting notes need at least %d GB of memory; this Mac has %d GB.",
 			NotesMinMemoryGB, host.HostMem/bytesPerGB)
-	}
-	if c.NotesPortBlocked {
-		return NotesReasonPortBlocked, fmt.Sprintf("The notes port %d is taken by another ox-say listener; set OX_SAY_NOTES_PORT to a free port.", c.NotesPort)
 	}
 	if engineName == NotesEngineMLX {
 		// The MLX server runs from its own pack, which the installer fetches with the model (or alone, when the model is

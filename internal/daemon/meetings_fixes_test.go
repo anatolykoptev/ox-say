@@ -228,16 +228,17 @@ func TestTheDaemonRefusesABlankKey(t *testing.T) {
 	}
 }
 
-// A foreign process on the notes port: nothing is spawned and nothing that
-// answers there is trusted with the meeting text; /status says port_blocked.
-// Mutation: internal/daemon/meetings.go notesPrepare, delete the whole
-// `net.Listen` check -> RED (ox-llm is spawned into the taken port).
+// A foreign process on an explicitly set notes port: nothing is spawned and
+// nothing that answers there is trusted with the meeting text; /status says
+// port_blocked.
+// Mutation: internal/daemon/notesbackend.go, delete the `PortPinned:` line
+// -> RED (the engine moves to a free port and starts).
 func TestAForeignListenerOnTheNotesPortFailsTheStart(t *testing.T) {
 	// The foreign listener the test binds below IS the port's owner: the
 	// port must be free for it to take, so the fixture's bound-port wiring
 	// (#443) is swapped for a plain free one. No child ever spawns — the
 	// probe refuses it — so the pick-then-bind window cannot manifest.
-	d, dir := startNotesFake(t, func(c *config.Config) { c.NotesPort = testutil.FreePort(t) })
+	d, dir := startNotesFake(t, func(c *config.Config) { c.NotesPort, c.NotesPortSet = testutil.FreePort(t), true })
 	ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(d.Cfg.NotesPort))
 	if err != nil {
 		t.Fatal(err)
@@ -254,7 +255,7 @@ func TestAForeignListenerOnTheNotesPortFailsTheStart(t *testing.T) {
 		}
 	}()
 	_, err = d.LLMSup.EnsureReady(context.Background())
-	if err == nil || !strings.Contains(err.Error(), notesPortTaken) {
+	if err == nil || !strings.Contains(err.Error(), engine.PortTaken) {
 		t.Fatalf("err = %v, want the taken port named", err)
 	}
 	if m := spawnStamps(t, dir); len(m) != 0 {
@@ -675,8 +676,8 @@ func TestInstallRefusesWhenTheModelIsThereButNotesAreBlockedElsewhere(t *testing
 	if err := os.WriteFile(d.Cfg.NotesModel, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	d.Cfg.NotesPortBlocked = true
-	if code, _ := d.Cfg.NotesBlock(d.notesResolve()); code != config.NotesReasonPortBlocked {
+	d.Cfg.HostMemoryBytes = 1 << 30
+	if code, _ := d.Cfg.NotesBlock(d.notesResolve()); code != config.NotesReasonUnsupported {
 		t.Fatalf("setup: block = %q", code)
 	}
 	if err := d.InstallNotesModel(""); err == nil || !strings.Contains(err.Error(), "already installed") {

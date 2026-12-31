@@ -248,33 +248,13 @@ var notesKeyWrite = func(f *os.File, key []byte) error {
 	return err
 }
 
-// notesPortTaken marks the start failure for a notes port another process
-// holds; /status turns it into the port_blocked reason.
-const notesPortTaken = "is in use by another process"
-
 // notesPrepare runs before every ox-llm spawn. llama-server reads the key file
 // at start: a missing file stops it, but an EMPTY one yields zero keys and the
 // server then runs with no auth at all — so the file must be written whole or
-// not exist, and is checked before the child is spawned. The port is checked
-// too: whatever else answered on it would receive the private meeting text.
-//
-// Known window: the port is free when checked (listen, then close) and the child binds it a moment later, so another
-// process can take it in between. That cannot leak the key or the text: Verify sends no key, and a foreign server
-// that answers on the port fails the start (the notes engine is not reported ready). There is no way to hand the
-// listening socket to llama-server, so the check narrows the window and does not close it.
+// not exist, and is checked before the child is spawned. The port is the
+// supervisor's: nothing is sent, the key least of all, until the child itself
+// listens on it.
 func notesPrepare(cfg *config.Config) error {
-	ln, err := net.Listen("tcp", net.JoinHostPort(voxLoopbackHost, strconv.Itoa(cfg.NotesPort)))
-	if err != nil {
-		return fmt.Errorf("notes: port %d %s; set OX_SAY_NOTES_PORT to a free port", cfg.NotesPort, notesPortTaken)
-	}
-	_ = ln.Close()
-	return notesPrepareKey(cfg)
-}
-
-// notesPrepareKey is notesPrepare's key half, split so a test that hands the
-// child an already-bound socket (#443) runs the same key work without the
-// port probe — the held socket is itself the proof nothing else took it.
-func notesPrepareKey(cfg *config.Config) error {
 	keyPath := filepath.Join(cfg.RunDir(), notesKeyFile)
 	if err := writeNotesKey(keyPath); err != nil {
 		return fmt.Errorf("notes: cannot write the server key: %w", err)
@@ -1370,7 +1350,7 @@ func (d *Daemon) notesStatus() notesStatus {
 			out.ReasonCode = notesReasonEngineFailed
 			out.Reason = "The notes model did not start: its server check failed. Retry the notes to try again."
 		}
-		if strings.Contains(st.LastErr, notesPortTaken) {
+		if strings.Contains(st.LastErr, engine.PortTaken) {
 			// A foreign listener holds the port: the app shows the same reason
 			// as for a configured collision, and the meetings wait.
 			out.Available, out.ReasonCode = false, config.NotesReasonPortBlocked

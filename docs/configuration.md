@@ -5,7 +5,7 @@ Environment variables (flags on `serve` override them):
 |----------|---------|-------|
 | `OX_SAY_HOME` | `~/Library/Application Support/ox-say` | Engine, models, voices, run dir |
 | `OX_SAY_ADDR` | `127.0.0.1:8094` | Daemon listen address; loopback only, refused otherwise |
-| `OX_SAY_ENGINE_PORT` | `8095` | Loopback port for the engine child |
+| `OX_SAY_ENGINE_PORT` | `8095` | Loopback port for the engine child (see [Engine ports](#engine-ports)) |
 | `OX_SAY_ENGINE_BIN` | `<engine dir>/tts-server` | |
 | `OX_SAY_MODEL` | `$OX_SAY_HOME/models/qwen-talker-0.6b-base-Q8_0.gguf` | |
 | `OX_SAY_CODEC` | `$OX_SAY_HOME/models/qwen-tokenizer-12hz-F32.gguf` | |
@@ -13,10 +13,10 @@ Environment variables (flags on `serve` override them):
 | `OX_SAY_TTS_MODEL` | `qwen3-tts` | Engine for a speech request that names no model and whose voice has no preference: `qwen3-tts` or `voxcpm2` |
 | `OX_SAY_VOXCPM2_BIN` | `<engine dir>/audiocpp_server` | The VoxCPM2 engine (audio.cpp's server); Apple Silicon only |
 | `OX_SAY_VOXCPM2_MODEL` | `$OX_SAY_HOME/models/voxcpm2-q8_0.gguf` | VoxCPM2 weights (`OX_SAY_WITH_VOXCPM2=1` fetch) |
-| `OX_SAY_VOXCPM2_PORT` | `8097` | Loopback port the VoxCPM2 child binds |
+| `OX_SAY_VOXCPM2_PORT` | `8097` | Loopback port the VoxCPM2 child binds (see [Engine ports](#engine-ports)) |
 | `OX_SAY_NOTES_BIN` | `<engine dir>/ox-llm` | The meeting-notes engine (llama.cpp's llama-server); on the GPU with unified memory (Apple Silicon), on the CPU otherwise |
 | `OX_SAY_NOTES_MODEL` | unset (the catalog decides) | The operator's notes-model pin: an absolute path to a `.gguf`, written by the installer. It wins over the user's saved choice in every case. A file name the catalog knows (`Qwen3.5-9B-Q4_K_M.gguf`, `Qwen3.5-4B-Q4_K_M.gguf`, `Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf`), or an MLX model folder the catalog knows (`Inkling-2-Mini-oQ4e-mtp`, `Inkling-2-Mini-oQ3e-mtp`, `Inkling-2-Mini-oQ2.5e-mtp`, `Qwen3.5-9B-MLX-4bit`, `Qwen3.5-4B-MLX-4bit`), pins that model; any other path is the user's own file — reported as `custom`, never downloaded over and never deleted by ox-say. Unset, the model is the saved choice or the automatic pick (see [Meetings](meetings.md)) |
-| `OX_SAY_NOTES_PORT` | `8098` | Loopback port the notes engine binds. Set explicitly, it must differ from the other listeners or the daemon refuses to start; left at the default, a collision turns notes off (`port_blocked` in `/status`) and the rest of the daemon runs |
+| `OX_SAY_NOTES_PORT` | `8098` | Loopback port the notes engine binds (see [Engine ports](#engine-ports)) |
 | `OX_SAY_NOTES_URL` | unset | The base URL of a notes model server already running on this Mac — loopback only (`127.0.0.1`, `::1`, `localhost`), without a path or query, refused otherwise. Set, notes calls go to that server and no child is spawned beside it; it needs `OX_SAY_NOTES_MODEL_ID` |
 | `OX_SAY_NOTES_MODEL_ID` | unset | The model id `OX_SAY_NOTES_URL` serves. Required with the URL: the daemon never asks a pinned server for a model of its own choosing |
 | `OX_SAY_NOTES_KEY_FILE` | unset | A file holding `OX_SAY_NOTES_URL`'s bearer token, read per call. Optional: a server without auth needs none |
@@ -46,7 +46,7 @@ Environment variables (flags on `serve` override them):
 | `OX_SAY_STT_MAX_UPLOAD_MB` | `200` | `file` part cap on the transcriptions route |
 | `OX_SAY_STT_MAX_AUDIO_SECS` | `14400` | Longer audio is refused with 400, not cut (a small compressed upload can expand to hours of PCM). At most 86400 |
 | `OX_SAY_STT_SERVER` | `on` | Resident `ox-stt --serve` for parakeet clips ≤ 300 s; `off` = per-call CLI only |
-| `OX_SAY_STT_PORT` | `8096` | Loopback port the STT server binds; must differ from `OX_SAY_ENGINE_PORT` and the daemon's port |
+| `OX_SAY_STT_PORT` | `8096` | Loopback port the STT server binds (see [Engine ports](#engine-ports)) |
 | `OX_SAY_STT_IDLE_STOP_SECS` | `600` | Stop the STT server after N s idle; its idle cost is RAM, not VRAM |
 | `OX_SAY_STT_BOOST_ALPHA` | `1.5` | Decoder boost of the active glossary terms (0-100; `0` turns it off) |
 
@@ -75,6 +75,20 @@ named again; a failure that says the server is gone discovers again.
 the model id once such a server is pinned or discovered. With neither, the
 daemon spawns its own child as before — never beside a model that is already
 loaded.
+
+## Engine ports
+
+The four engines the daemon starts (speech `OX_SAY_ENGINE_PORT`, STT `OX_SAY_STT_PORT`, VoxCPM2
+`OX_SAY_VOXCPM2_PORT`, notes `OX_SAY_NOTES_PORT`) follow one rule, applied each time an engine starts:
+
+- **Port variable not set:** the default is used while it is free. When another program listens on it, or
+  another OxSay listener is configured on it, the engine takes a free loopback port instead. The daemon logs
+  both ports, and the engine's `base_url` in `/status` names the one in use. The `config` block of
+  `/status` keeps the configured number.
+- **Port variable set:** the engine does not move. Taken, its start fails with `port N is in use by another
+  process` (notes also report `port_blocked`).
+- Two variables set to the same port, or one set to the daemon's port, stop the daemon at startup.
+- Nothing is sent to a listener until the daemon has seen that it is the engine it just started.
 
 ## Floating panels
 
