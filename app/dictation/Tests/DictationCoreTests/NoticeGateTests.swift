@@ -118,6 +118,14 @@ final class NoticePriorityTests: XCTestCase {
         }
     }
 
+    // The error of a failed dictation is held until idle: the release must not drop its "Try Again".
+    // Mutation: DictationNotice.released, drop `offersRetry: held.offersRetry` -> RED.
+    func testAPrefixedReleaseKeepsTheOfferToRetry() {
+        let held = NoticeGate.Notice(message: "The service answered 503", kind: .outcome, offersRetry: true)
+        let resolved = DictationNotice.released(held, flushing: "Recording stopped at the length cap.")
+        XCTAssertTrue(resolved.notice.offersRetry)
+    }
+
     // Nothing pending: the held notice is released untouched.
     func testAReleasedNoticeWithoutAPendingReasonPassesThrough() {
         let held = NoticeGate.Notice.updateRefused("Click the update row again")

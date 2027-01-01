@@ -12,6 +12,8 @@ import ServiceManagement
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let statusLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    /// Under the status line while a failed dictation's recording is held: the pill is gone after a few seconds.
+    private let retryItem = NSMenuItem(title: L10nKey.commonRetry.text, action: #selector(retryDictation), keyEquivalent: "")
     /// Repair for a stale Accessibility grant; sits at the top of the menu
     /// only while the permission does not work (recomputed each open).
     private let allowPastingItem = NSMenuItem(title: L10nKey.menuAllowPasting.text,
@@ -331,7 +333,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.onStartRefused = { [weak self] in
             if let refusal = self?.dictationStartRefusal { self?.notice(refusal.message()) }
         }
-        controller.onError = { [weak self] message in self?.notice(message, kind: .outcome) }
+        controller.onError = { [weak self] message in
+            guard let self else { return }
+            notice(.init(message: message, kind: .outcome, offersRetry: controller.errorOffersRetry))
+        }
+        overlay.onRetry = { [weak self] in self?.retryDictation() }
         controller.onErrorDetail = { [weak self] error in
             self?.errorLog.error("dictation failed: \(LogDetail.publicText(error), privacy: .public) \(LogDetail.privateText(error), privacy: .private)")
         }
@@ -669,6 +675,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // syncTopRows inserts above this separator.
         menu.addItem(.separator())
         menu.addItem(statusLine)
+        retryItem.target = self
+        retryItem.isHidden = true
+        menu.addItem(retryItem)
         speakHint.isEnabled = false
         menu.addItem(speakHint)
         menu.addItem(.separator())
@@ -1101,6 +1110,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             overlay.showListening(owner: .dictation)
         case .transcribing:
             symbol = "ellipsis.circle"
+            // A retry starts without a recording, so the old error is cleared here too.
+            lastNotice = nil
+            statusItem.button?.toolTip = nil
             statusLine.title = L10nKey.statusTranscribing.text
             // The paste goes to the app the user was dictating into, or nowhere.
             output.target = NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -1123,6 +1135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             escapeKey?.onDown = { [weak self] in self?.controller.cancel() }
         }
         refreshPasteLastItem()
+        retryItem.isHidden = !controller.canRetry
         statusSymbol = symbol
         applyStatusIcon()
     }
@@ -1677,9 +1690,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastNotice = merged.message
         statusLine.title = merged.message
         statusItem.button?.toolTip = merged.message
-        overlay.showMessage(merged.message)
+        overlay.showMessage(merged.message, offersRetry: admitted.offersRetry && controller.canRetry)
         // Not into the restore ramp of the dictation that just ended.
         soundWhileDictating.afterSettled { NSSound.beep() }
+    }
+
+    @objc private func retryDictation() {
+        controller.retry()
     }
 
     @objc private func pickShortcut(_ sender: NSMenuItem) {

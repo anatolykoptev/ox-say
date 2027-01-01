@@ -50,6 +50,9 @@ final class Overlay {
     private var pillOwner: PillOwner = .transient
     private let playPauseButton = NSButton()
     private let stopButton = NSButton()
+    /// "Try Again" next to a failed dictation's error.
+    private let retryButton = NSButton(title: "", target: nil, action: nil)
+    var onRetry: (() -> Void)?
     /// True while the pill shows playback controls — the only state where it
     /// accepts mouse events. Everywhere else clicks fall through as before.
     private var playing = false
@@ -129,6 +132,13 @@ final class Overlay {
             button.isHidden = true
             background.addSubview(button)
         }
+        retryButton.bezelStyle = .rounded
+        retryButton.controlSize = .small
+        retryButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        retryButton.target = self
+        retryButton.action = #selector(retryClicked)
+        retryButton.isHidden = true
+        background.addSubview(retryButton)
         // #306.2: a check the lock or a sleeping display skipped runs once more when the screen is back.
         let wake: @Sendable (Notification) -> Void = { [weak self] _ in MainActor.assumeIsolated { self?.screenCameBack() } }
         screenObservers = [
@@ -303,6 +313,10 @@ final class Overlay {
         panel.ignoresMouseEvents = true
     }
 
+    @objc private func retryClicked() {
+        onRetry?()
+    }
+
     @objc private func playbackToggleClicked() {
         onPlaybackToggle?()
         tickPlayback()
@@ -340,7 +354,8 @@ final class Overlay {
     var onMessageExpired: (() -> Bool)?
 
     /// Says what went wrong (or where the text went) for a few seconds.
-    func showMessage(_ text: String) {
+    /// `offersRetry` adds "Try Again" beside the text; the pill takes clicks only while it shows that button.
+    func showMessage(_ text: String, offersRetry: Bool = false) {
         owner += 1
         kind = "message"
         leavePlaying()
@@ -357,8 +372,14 @@ final class Overlay {
         let maxText: CGFloat = 420
         message.preferredMaxLayoutWidth = maxText
         let fit = message.sizeThatFits(NSSize(width: maxText, height: 200))
-        resize(to: NSSize(width: max(pillSize.width, ceil(fit.width) + 40), height: max(pillSize.height, ceil(fit.height) + 18)))
+        retryButton.title = L10nKey.commonRetry.text
+        retryButton.sizeToFit()
+        retryButton.isHidden = !offersRetry
+        panel.ignoresMouseEvents = !offersRetry
+        let buttonRoom = offersRetry ? retryButton.frame.width + 10 : 0
+        resize(to: NSSize(width: max(pillSize.width, ceil(fit.width) + 40 + buttonRoom), height: max(pillSize.height, ceil(fit.height) + 18)))
         message.frame = NSRect(x: 20, y: (size.height - ceil(fit.height)) / 2, width: ceil(fit.width), height: ceil(fit.height))
+        retryButton.frame.origin = NSPoint(x: size.width - retryButton.frame.width - 14, y: (size.height - retryButton.frame.height) / 2)
         showingMessage = true
         show(owner: .transient)
         messageTimeout?.cancel()
@@ -380,6 +401,8 @@ final class Overlay {
         messageTimeout = nil
         showingMessage = false
         message.isHidden = true
+        retryButton.isHidden = true
+        panel.ignoresMouseEvents = true
         hint.isHidden = false
         resize(to: pillSize)
     }

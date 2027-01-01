@@ -32,13 +32,16 @@ public struct NoticeGate {
         /// The release tag this notice announces; remembered as told only once
         /// the notice is actually shown (`AutoUpdateSchedule.noticeShown`).
         public let announces: String?
+        /// The error of a failed dictation whose recording is held: the pill shows "Try Again" next to it.
+        public let offersRetry: Bool
 
         public init(message: String, kind: DictationNotice.Kind, priority: Priority = .normal,
-                    announces: String? = nil) {
+                    announces: String? = nil, offersRetry: Bool = false) {
             self.message = message
             self.kind = kind
             self.priority = priority
             self.announces = announces
+            self.offersRetry = offersRetry
         }
 
         /// The previous dictation's paste that no app read. It is about THAT

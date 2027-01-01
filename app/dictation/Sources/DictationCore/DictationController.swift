@@ -31,6 +31,9 @@ public protocol TextOutput: AnyObject {
     /// Delivers the text and reports how: pasted, or left on the clipboard and
     /// why — the report reaches the timing line as `delivery=`.
     func deliver(_ text: String) -> Delivery
+    /// The app the current dictation's text is meant for, nil when unknown. Set by the app when the recording stops;
+    /// the controller keeps it with a failed recording and puts it back for "Try Again".
+    var target: Int32? { get set }
 }
 
 /// A transcription backend: a one-shot upload after the recording, or a
@@ -213,6 +216,18 @@ public final class DictationController {
     private var route: FeedRoute?
     /// Set while a capture runs: the final goes here instead of the paste. Cleared as it is called, so it fires once.
     private var capture: ((CaptureEnd) -> Void)?
+    /// What a delivery needs from the recording it belongs to.
+    private struct Recording {
+        let samples: [Float]
+        let target: Int32?
+    }
+    /// The last dictation whose transcription failed, for "Try Again". In memory only, never written or logged;
+    /// released by success, by the next dictation, by Esc during its retry, and with the process.
+    private var failed: Recording?
+    /// Whether "Try Again" can run now.
+    public var canRetry: Bool { failed != nil && state == .idle }
+    /// Read from `onError`: true when the error being reported is a failed transcription whose recording is held.
+    public var errorOffersRetry: Bool { failed != nil && state == .transcribing }
 
     public convenience init(recorder: Recorder, output: TextOutput, mode: HotkeyMode = .hold,
                             transcribe: @escaping ([Float]) async throws -> String) {
@@ -255,6 +270,8 @@ public final class DictationController {
             onError?(String(format: localize(.noticeRecordFailed), RecorderError.reason(error, text: localize)))
             return false
         }
+        // A new dictation replaces the failed one. After `prepare`, so a press that cannot record loses nothing.
+        failed = nil
         // Route chunks before the microphone runs, so the first chunk has
         // somewhere to go: a chunk recorded but never fed would make the
         // session's audio differ from the recording that `finish(all:)`
@@ -325,6 +342,8 @@ public final class DictationController {
             transcriber.cancel()
         case .transcribing:
             transcriber.cancel()
+            // Esc on a retry is "never mind": nothing is offered again.
+            failed = nil
         }
         generation += 1
         state = .idle
@@ -367,6 +386,28 @@ public final class DictationController {
             return
         }
         state = .transcribing
+        // Read after the state change: that is when the app records the target.
+        transcribe(Recording(samples: samples, target: output.target), released: released)
+    }
+
+    /// "Try Again": the whole held recording, through the same transcription, delivery and history as the first time.
+    /// The text is meant for the app the user dictated into, so `output` keeps it on the clipboard if another app is
+    /// in front by now. A second press finds the state no longer idle and does nothing.
+    public func retry() {
+        guard state == .idle, let recording = failed else { return }
+        guard startAllowed() else {
+            onStartRefused?()
+            return
+        }
+        let pressed = DispatchTime.now().uptimeNanoseconds
+        recordingSeconds = Double(recording.samples.count) / sampleRate
+        state = .transcribing
+        output.target = recording.target
+        transcribe(recording, released: pressed)
+    }
+
+    private func transcribe(_ recording: Recording, released: UInt64) {
+        let samples = recording.samples
         let started = generation
         let seconds = recordingSeconds
         Task { @MainActor in
@@ -409,6 +450,8 @@ public final class DictationController {
             var delivery: Delivery?
             // A capture's end, handed over once the state is idle: the command it starts must find no dictation.
             var captured: CaptureEnd?
+            // A capture is a command, not a dictation: running it later would surprise, so it is never held.
+            if case .failure = result, capture == nil { failed = recording } else { failed = nil }
             switch result {
             case .success(let text) where !text.isEmpty:
                 if capture != nil {

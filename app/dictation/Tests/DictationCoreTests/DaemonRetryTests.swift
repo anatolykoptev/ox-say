@@ -75,6 +75,7 @@ final class DaemonRetryTests: XCTestCase {
         XCTAssertEqual(errors, [TranscriptionError.daemonUnreachable("connection refused").message(text: ShippedStrings.localizer("en"))],
                        "the failure is reported as before")
         XCTAssertEqual(out.delivered, [])
+        XCTAssertTrue(c.canRetry, "giving up on the daemon keeps the recording")
     }
 
     // Esc during the wait still wins: the dictation is dead, so nothing is
@@ -371,5 +372,189 @@ final class DaemonRetryWiringTests: XCTestCase {
         let source = Self.appDelegateSource
         XCTAssertTrue(source.contains(#"controller.onRetry = { event in timingLog.notice("\(event.line, privacy: .public)") }"#),
                       "the retry leaves no trace in the log")
+    }
+}
+
+/// #890 — a dictation the daemon answers with an error keeps its recording for "Try Again".
+final class FailedDictationRetryTests: XCTestCase {
+    @MainActor private func settle(_ c: DictationController, file: StaticString = #filePath, line: UInt = #line) async {
+        let deadline = Date().addingTimeInterval(2)
+        while c.state != .idle && Date() < deadline { try? await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(c.state, .idle, "stuck", file: file, line: line)
+    }
+
+    /// The daemon's answers in order; text once they run out. Records what each upload carried.
+    private final class Daemon {
+        var failures: Int
+        var uploads: [Int] = []
+        init(failures: Int) { self.failures = failures }
+        func transcribe(_ samples: [Float]) throws -> String {
+            uploads.append(samples.count)
+            if failures > 0 {
+                failures -= 1
+                throw TranscriptionError.http(503, "busy")
+            }
+            return "the held words"
+        }
+    }
+
+    @MainActor private func dictate(failures: Int) async -> (DictationController, Daemon, FakeRecorder, FakeOutput) {
+        let rec = FakeRecorder(); rec.samples = [Float](repeating: 0.1, count: 16000)
+        let out = FakeOutput()
+        let daemon = Daemon(failures: failures)
+        let c = DictationController(recorder: rec, output: out, mode: .hold) { try daemon.transcribe($0) }
+        c.keyDown(); c.keyUp()
+        await settle(c)
+        return (c, daemon, rec, out)
+    }
+
+    // Mutation: DictationController.transcribe, `failed = recording` -> `failed = nil` -> RED.
+    @MainActor
+    func testTryAgainDeliversTheWholeRecordingOnce() async {
+        let (c, daemon, _, out) = await dictate(failures: 1)
+        XCTAssertEqual(out.delivered, [])
+        XCTAssertTrue(c.canRetry, "the recording of a failed dictation is held")
+        c.retry()
+        await settle(c)
+        XCTAssertEqual(daemon.uploads, [16000, 16000], "the whole recording goes up again")
+        XCTAssertEqual(out.delivered, ["the held words"])
+        XCTAssertEqual(c.history.texts, ["the held words"])
+        XCTAssertFalse(c.canRetry, "success releases the recording")
+        c.retry()
+        await settle(c)
+        XCTAssertEqual(daemon.uploads.count, 2, "nothing left to send")
+    }
+
+    // Only a failed transcription offers the action; an error about something else does not.
+    // Mutation: errorOffersRetry -> `failed != nil` -> RED (the microphone error would offer it).
+    @MainActor
+    func testTheOfferGoesWithTheTranscriptionErrorOnly() async {
+        let rec = FakeRecorder(); rec.samples = [Float](repeating: 0.1, count: 16000)
+        let daemon = Daemon(failures: 1)
+        let c = DictationController(recorder: rec, output: FakeOutput(), mode: .hold) { try daemon.transcribe($0) }
+        var offered: [Bool] = []
+        c.onError = { [weak c] _ in offered.append(c?.errorOffersRetry ?? false) }
+        c.keyDown(); c.keyUp()
+        await settle(c)
+        rec.prepareError = TranscriptionError.badResponse
+        c.keyDown(); c.keyUp()
+        XCTAssertEqual(offered, [true, false])
+        XCTAssertTrue(c.canRetry, "a press that could not record loses nothing")
+    }
+
+    @MainActor
+    func testASecondFailureKeepsTheRecording() async {
+        let (c, daemon, _, out) = await dictate(failures: 2)
+        var offered: [Bool] = []
+        c.onError = { [weak c] _ in offered.append(c?.errorOffersRetry ?? false) }
+        c.retry()
+        await settle(c)
+        XCTAssertEqual(offered, [true])
+        XCTAssertTrue(c.canRetry)
+        c.retry()
+        await settle(c)
+        XCTAssertEqual(daemon.uploads.count, 3)
+        XCTAssertEqual(out.delivered, ["the held words"])
+    }
+
+    // Mutation: retry(), drop `state == .idle` from the guard -> RED.
+    @MainActor
+    func testADoublePressSendsOnce() async {
+        let (c, daemon, _, out) = await dictate(failures: 1)
+        c.retry()
+        c.retry()
+        await settle(c)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(daemon.uploads.count, 2)
+        XCTAssertEqual(out.delivered, ["the held words"])
+    }
+
+    // Mutation: start(), delete `failed = nil` -> RED.
+    @MainActor
+    func testTheNextDictationReleasesTheRecording() async {
+        let (c, daemon, rec, _) = await dictate(failures: 1)
+        rec.samples = [] // the next press is only a tap, which keeps nothing of its own
+        c.keyDown(); c.keyUp()
+        await settle(c)
+        XCTAssertFalse(c.canRetry)
+        c.retry()
+        XCTAssertEqual(c.state, .idle)
+        XCTAssertEqual(daemon.uploads.count, 1)
+    }
+
+    // Mutation: cancel(), delete `failed = nil` -> RED.
+    @MainActor
+    func testEscDuringARetryReleasesTheRecording() async {
+        let (c, _, _, out) = await dictate(failures: 1)
+        c.retry()
+        c.cancel()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertFalse(c.canRetry)
+        XCTAssertEqual(out.delivered, [])
+    }
+
+    // A command spoken into a capture must not run later from "Try Again".
+    // Mutation: drop `capture == nil` where the recording is held -> RED.
+    @MainActor
+    func testAFailedCaptureHoldsNothing() async {
+        let rec = FakeRecorder(); rec.samples = [Float](repeating: 0.1, count: 16000)
+        let c = DictationController(recorder: rec, output: FakeOutput(), mode: .hold) { _ in
+            throw TranscriptionError.http(500, "boom")
+        }
+        XCTAssertTrue(c.beginCapture { _ in })
+        c.endCapture()
+        await settle(c)
+        XCTAssertFalse(c.canRetry)
+    }
+
+    // The app records the target when the recording stops, and again at every later `.transcribing`: the retry
+    // must put back the app the words were dictated into.
+    // Mutation: retry(), delete `output.target = recording.target` -> RED.
+    @MainActor
+    func testTryAgainAimsAtTheAppTheWordsWereDictatedInto() async {
+        let rec = FakeRecorder(); rec.samples = [Float](repeating: 0.1, count: 16000)
+        let out = FakeOutput()
+        let daemon = Daemon(failures: 1)
+        let c = DictationController(recorder: rec, output: out, mode: .hold) { try daemon.transcribe($0) }
+        var front: Int32 = 100
+        c.onState = { if $0 == .transcribing { out.target = front } }
+        c.keyDown(); c.keyUp()
+        await settle(c)
+        front = 200
+        c.retry()
+        await settle(c)
+        XCTAssertEqual(out.deliveredTargets, [100])
+    }
+
+    @MainActor
+    func testAnUpdateInstallingRefusesTryAgainAndKeepsTheRecording() async {
+        let (c, daemon, _, _) = await dictate(failures: 1)
+        c.startAllowed = { false }
+        var refused = 0
+        c.onStartRefused = { refused += 1 }
+        c.retry()
+        XCTAssertEqual(refused, 1)
+        XCTAssertEqual(daemon.uploads.count, 1)
+        XCTAssertTrue(c.canRetry)
+    }
+
+    // The real streaming transcriber is asked to finish the same dictation twice.
+    @MainActor
+    func testTryAgainWorksWithTheStreamingTranscriber() async {
+        let daemon = ScriptedSend([])
+        daemon.route("POST", "/v1/audio/sessions", .json(500, #"{"error":"no session"}"#))
+        daemon.route("POST", "/v1/audio/transcriptions", .json(500, #"{"error":"engine died"}"#))
+        let rec = FakeRecorder(); rec.samples = [Float](repeating: 0.1, count: 16000)
+        let out = FakeOutput()
+        let c = DictationController(recorder: rec, output: out, mode: .hold,
+                                    transcriber: StreamingTranscriber(baseURL: URL(string: "http://127.0.0.1:1")!,
+                                                                      send: daemon.send))
+        c.keyDown(); c.keyUp()
+        await settle(c)
+        XCTAssertTrue(c.canRetry)
+        daemon.route("POST", "/v1/audio/transcriptions", .json(200, #"{"text":"after the crash"}"#))
+        c.retry()
+        await settle(c)
+        XCTAssertEqual(out.delivered, ["after the crash"])
     }
 }
