@@ -228,7 +228,7 @@ final class PillOwnershipTests: XCTestCase {
     /// #293.2 — a message hides after a time that scales with its length.
     /// Mutation: restore the flat `.now() + 4` in Overlay.showMessage -> RED.
     func testAMessageHidesAfterTheScaledDelay() {
-        let body = Self.overlayBody("func showMessage(_ text: String) {")
+        let body = Self.overlayBody("func showMessage(_ text: String, offersRetry: Bool = false) {")
         XCTAssertTrue(body.contains("PillTiming.messageSeconds(characters: text.count)"))
         XCTAssertFalse(body.contains(".now() + 4"))
     }
