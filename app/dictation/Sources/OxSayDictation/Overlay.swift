@@ -392,7 +392,8 @@ final class Overlay {
         }
         messageTimeout = timeout
         // Long text needs more than the flat few seconds (the Russian remote-clipboard notice fills all three lines).
-        let seconds = PillTiming.messageSeconds(characters: text.count)
+        var seconds = PillTiming.messageSeconds(characters: text.count)
+        if offersRetry { seconds = max(seconds, PillTiming.retryMessageSeconds) }
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: timeout)
     }
 

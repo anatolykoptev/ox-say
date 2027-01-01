@@ -469,28 +469,133 @@ final class FailedDictationRetryTests: XCTestCase {
         XCTAssertEqual(out.delivered, ["the held words"])
     }
 
-    // Mutation: start(), delete `failed = nil` -> RED.
+    // Mutation: transcribe(), `if retrying || !text.isEmpty` -> `failed = nil` for any success -> RED.
     @MainActor
-    func testTheNextDictationReleasesTheRecording() async {
-        let (c, daemon, rec, _) = await dictate(failures: 1)
-        rec.samples = [] // the next press is only a tap, which keeps nothing of its own
+    func testANewDictationWithNoWordsKeepsTheRecordingAndADeliveredOneReleasesIt() async {
+        let rec = FakeRecorder(); rec.samples = [Float](repeating: 0.1, count: 16000)
+        var answers: [Result<String, Error>] = [.failure(TranscriptionError.http(503, "busy")), .success(""), .success("newer")]
+        let c = DictationController(recorder: rec, output: FakeOutput(), mode: .hold) { _ in try answers.removeFirst().get() }
         c.keyDown(); c.keyUp()
         await settle(c)
-        XCTAssertFalse(c.canRetry)
-        c.retry()
-        XCTAssertEqual(c.state, .idle)
-        XCTAssertEqual(daemon.uploads.count, 1)
+        c.keyDown(); c.keyUp()
+        await settle(c)
+        XCTAssertTrue(c.canRetry, "a dictation that heard nothing replaces nothing")
+        c.keyDown(); c.keyUp()
+        await settle(c)
+        XCTAssertFalse(c.canRetry, "a delivered text releases it")
     }
 
-    // Mutation: cancel(), delete `failed = nil` -> RED.
     @MainActor
-    func testEscDuringARetryReleasesTheRecording() async {
-        let (c, _, _, out) = await dictate(failures: 1)
+    func testARetryThatFindsNoWordsReleasesTheRecording() async {
+        let rec = FakeRecorder(); rec.samples = [Float](repeating: 0.1, count: 16000)
+        var answers: [Result<String, Error>] = [.failure(TranscriptionError.http(503, "busy")), .success("")]
+        let c = DictationController(recorder: rec, output: FakeOutput(), mode: .hold) { _ in try answers.removeFirst().get() }
+        c.keyDown(); c.keyUp()
+        await settle(c)
         c.retry()
-        c.cancel()
-        try? await Task.sleep(nanoseconds: 50_000_000)
+        await settle(c)
         XCTAssertFalse(c.canRetry)
-        XCTAssertEqual(out.delivered, [])
+    }
+
+    // A failed command must not put the old dictation's "Try Again" next to its own error.
+    // Mutation: errorOffersRetry, drop `capture == nil` -> RED.
+    @MainActor
+    func testAFailedCaptureDoesNotOfferTheOlderDictation() async {
+        let (c, daemon, _, _) = await dictate(failures: 1)
+        daemon.failures = 1
+        var offered: [Bool] = []
+        c.onError = { [weak c] _ in offered.append(c?.errorOffersRetry ?? false) }
+        XCTAssertTrue(c.beginCapture { _ in })
+        c.endCapture()
+        await settle(c)
+        XCTAssertEqual(offered, [false])
+        XCTAssertTrue(c.canRetry, "the dictation itself is still held")
+    }
+
+    // The journeys below run the real streaming transcriber: a tap or an Esc leaves it cancelled, which the
+    // one-shot fake cannot show.
+
+    private static let sessionsPath = "/v1/audio/transcriptions/sessions"
+    private static let uploadPath = "/v1/audio/transcriptions"
+    private static let keptSamples = 16000
+
+    /// A controller holding a one-second recording whose session and upload both failed.
+    @MainActor private func failedStreaming() async -> (DictationController, ScriptedSend, FakeRecorder, FakeOutput) {
+        let daemon = ScriptedSend([])
+        daemon.route("POST", Self.sessionsPath, .json(500, #"{"error":"no session"}"#))
+        daemon.route("POST", Self.uploadPath, .json(500, #"{"error":"engine died"}"#))
+        let rec = FakeRecorder(); rec.samples = [Float](repeating: 0.1, count: Self.keptSamples)
+        let out = FakeOutput()
+        let c = DictationController(recorder: rec, output: out, mode: .hold,
+                                    transcriber: StreamingTranscriber(baseURL: URL(string: "http://127.0.0.1:1")!,
+                                                                      send: daemon.send))
+        c.keyDown(); c.keyUp()
+        await settle(c)
+        XCTAssertTrue(c.canRetry)
+        return (c, daemon, rec, out)
+    }
+
+    /// The service is back, with working sessions: the retry must deliver, and stream every kept sample.
+    @MainActor private func assertTryAgainSendsTheKeptRecording(_ c: DictationController, _ daemon: ScriptedSend,
+                                                                 _ out: FakeOutput, file: StaticString = #filePath,
+                                                                 line: UInt = #line) async {
+        XCTAssertTrue(c.canRetry, "the recording is still offered", file: file, line: line)
+        let session = "\(Self.sessionsPath)/s1"
+        daemon.route("POST", Self.sessionsPath, .json(200, #"{"id":"s1"}"#))
+        daemon.route("POST", "\(session)/audio", .json(200, #"{"segments":[]}"#))
+        daemon.route("POST", "\(session)/finish", .json(200, #"{"text":"the held words"}"#))
+        daemon.route("DELETE", session, .json(200, "{}"))
+        let before = daemon.requestCount
+        c.retry()
+        await settle(c, file: file, line: line)
+        XCTAssertEqual(out.delivered, ["the held words"], file: file, line: line)
+        let sent = daemon.recorded().dropFirst(before).filter { $0.path == "\(session)/audio" }.reduce(0) { $0 + $1.body.count }
+        XCTAssertEqual(sent, Self.keptSamples * MemoryLayout<Float>.size, "the whole kept recording", file: file, line: line)
+        XCTAssertFalse(c.canRetry, file: file, line: line)
+    }
+
+    @MainActor
+    func testTryAgainAfterAKeyTapWithTheStreamingTranscriber() async {
+        let (c, daemon, rec, out) = await failedStreaming()
+        rec.samples = [Float](repeating: 0.1, count: 1000)
+        c.keyDown(); c.keyUp()
+        await settle(c)
+        await assertTryAgainSendsTheKeptRecording(c, daemon, out)
+    }
+
+    @MainActor
+    func testTryAgainAfterACommandKeyTapWithTheStreamingTranscriber() async {
+        let (c, daemon, rec, out) = await failedStreaming()
+        rec.samples = [Float](repeating: 0.1, count: 1000)
+        XCTAssertTrue(c.beginCapture { _ in })
+        c.endCapture()
+        await settle(c)
+        await assertTryAgainSendsTheKeptRecording(c, daemon, out)
+    }
+
+    @MainActor
+    func testTryAgainAfterACancelledNewDictationWithTheStreamingTranscriber() async {
+        let (c, daemon, rec, out) = await failedStreaming()
+        rec.samples = [Float](repeating: 0.1, count: 8000)
+        c.keyDown()
+        c.cancel()
+        await assertTryAgainSendsTheKeptRecording(c, daemon, out)
+    }
+
+    // Mutation: retry(), delete `transcriber.begin()` -> RED.
+    @MainActor
+    func testTryAgainAfterEscDuringARetryWithTheStreamingTranscriber() async {
+        let (c, daemon, _, out) = await failedStreaming()
+        let gate = Gate()
+        daemon.route("POST", Self.uploadPath, .gated(gate, .json(200, #"{"text":"too late"}"#)))
+        let before = daemon.requestCount
+        c.retry()
+        let sent = await daemon.waitForRequests(before + 2) // the session create, then the gated upload
+        XCTAssertTrue(sent)
+        c.cancel()
+        XCTAssertEqual(c.state, .idle)
+        gate.open()
+        await assertTryAgainSendsTheKeptRecording(c, daemon, out)
     }
 
     // A command spoken into a capture must not run later from "Try Again".
@@ -542,7 +647,7 @@ final class FailedDictationRetryTests: XCTestCase {
     @MainActor
     func testTryAgainWorksWithTheStreamingTranscriber() async {
         let daemon = ScriptedSend([])
-        daemon.route("POST", "/v1/audio/sessions", .json(500, #"{"error":"no session"}"#))
+        daemon.route("POST", "/v1/audio/transcriptions/sessions", .json(500, #"{"error":"no session"}"#))
         daemon.route("POST", "/v1/audio/transcriptions", .json(500, #"{"error":"engine died"}"#))
         let rec = FakeRecorder(); rec.samples = [Float](repeating: 0.1, count: 16000)
         let out = FakeOutput()

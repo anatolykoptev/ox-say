@@ -13,7 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let statusLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     /// Under the status line while a failed dictation's recording is held: the pill is gone after a few seconds.
-    private let retryItem = NSMenuItem(title: L10nKey.commonRetry.text, action: #selector(retryDictation), keyEquivalent: "")
+    private let retryItem = NSMenuItem(title: L10nKey.menuRetryLastDictation.text, action: #selector(retryDictation), keyEquivalent: "")
     /// Repair for a stale Accessibility grant; sits at the top of the menu
     /// only while the permission does not work (recomputed each open).
     private let allowPastingItem = NSMenuItem(title: L10nKey.menuAllowPasting.text,
@@ -800,6 +800,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.finishHandshakePill()
                     return
                 case .relaunchSelf:
+                    // A held recording lives in this process only. Not part of `appWork`: the daemon may restart.
+                    if self.controller.canRetry {
+                        self.handshakeDeferred = true
+                        self.finishHandshakePill()
+                        return
+                    }
                     self.handshakeDeferred = false
                     await self.relaunch()
                     return

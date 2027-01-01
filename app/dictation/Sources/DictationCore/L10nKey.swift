@@ -8,6 +8,7 @@ public enum L10nKey: String, CaseIterable {
     // The status menu's dictation-recovery rows and the unread-paste notice.
     case menuRecentDictations = "menu.recent_dictations"
     case menuPasteLastDictation = "menu.paste_last_dictation"
+    case menuRetryLastDictation = "menu.retry_last_dictation"
     case noticePasteUnread = "notice.paste_unread"
     // The dictation key: macOS took it, another app holds it, or dictation moved to the other key.
     case noticeHotkeyMacOSMoved = "notice.hotkey.macos_moved"
