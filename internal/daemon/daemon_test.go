@@ -207,7 +207,7 @@ func inheritBoundNotesPort(t *testing.T, ec *engine.Config, cfg *config.Config) 
 // asserting the per-call CLI path switch it off in sttSetup.
 func testCfg(t *testing.T, dir string) *config.Config {
 	t.Helper()
-	ports := []int{boundLoopback(t), boundLoopback(t), boundLoopback(t), boundLoopback(t)}
+	ports := []int{boundLoopback(t), boundLoopback(t), boundLoopback(t), boundLoopback(t), boundLoopback(t)}
 	return &config.Config{
 		Home:           filepath.Join(dir, "home"),
 		Addr:           "127.0.0.1:0",
@@ -227,6 +227,7 @@ func testCfg(t *testing.T, dir string) *config.Config {
 		STTModel:       filepath.Join(dir, "parakeet.bin"),
 		STTPort:        ports[2],
 		NotesPort:      ports[3],
+		STTPackPort:    ports[4],
 		STTGPU:         "auto",
 	}
 }

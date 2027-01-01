@@ -63,21 +63,27 @@ func (d *Daemon) noteSTTSession(id string) {
 func (d *Daemon) dropSTTSession(id string) {
 	d.sessMu.Lock()
 	delete(d.sessSeen, id)
+	delete(d.sessInfo, id)
 	d.sessMu.Unlock()
 }
 
-// sttSessions counts the sessions the resident server still holds, reaping
+// sttSessions counts the sessions the resident servers still hold, reaping
 // entries idle past the server's own window.
 func (d *Daemon) sttSessions() int {
 	d.sessMu.Lock()
 	defer d.sessMu.Unlock()
+	d.reapSessionsLocked()
+	return len(d.sessSeen)
+}
+
+func (d *Daemon) reapSessionsLocked() {
 	cut := time.Now().Add(-sttSessionIdle)
 	for id, seen := range d.sessSeen {
 		if seen.Before(cut) {
 			delete(d.sessSeen, id)
+			delete(d.sessInfo, id)
 		}
 	}
-	return len(d.sessSeen)
 }
 
 // sessionHTTP has no Timeout: the request context governs cancellation,
@@ -95,7 +101,7 @@ func writeSessionErr(w http.ResponseWriter, status int, msg string) {
 }
 
 // handleSTTSessionCreate proxies POST /v1/audio/transcriptions/sessions to
-// the server's POST /sessions. It is the one session route allowed to
+// the server's POST /sessions: the pack server while a language pack is selected. It is the one session route allowed to
 // start the server — with the same backoff fast-fail as the transcription
 // fallback, so a cooling-down server answers 503 at once.
 func (d *Daemon) handleSTTSessionCreate(w http.ResponseWriter, r *http.Request) {
@@ -103,24 +109,36 @@ func (d *Daemon) handleSTTSessionCreate(w http.ResponseWriter, r *http.Request) 
 		writeSessionErr(w, http.StatusServiceUnavailable, "streaming sessions need the STT server (OX_SAY_STT_SERVER=on)")
 		return
 	}
-	if b := d.STTSup.Backoff(); b > 0 {
-		writeSessionErr(w, http.StatusServiceUnavailable, fmt.Sprintf("stt server cooling down (%s)", b))
+	// The body is taken before the wait for the server: the HTTP server's read deadline runs until it is, and a wait
+	// past it (a restart backoff is up to 30 s) would end in a 400.
+	sent, err := io.ReadAll(io.LimitReader(r.Body, sessionMaxJSON+1))
+	if err != nil {
+		writeSessionErr(w, http.StatusBadRequest, fmt.Sprintf("cannot read body: %v", err))
 		return
 	}
-	g := d.STTSup.Acquire()
-	defer g.Release()
-	base, err := d.STTSup.EnsureReady(r.Context())
+	r.Body = io.NopCloser(bytes.NewReader(sent))
+	sess := &sttSession{sup: d.STTSup}
+	ready, boost := d.sttReady, d.sessionBoostBody()
+	if pack := d.Cfg.Route().Pack; pack != nil {
+		// A pack takes no glossary boost: its server is another engine.
+		sess, ready, boost = &sttSession{sup: d.PackSup, rec: *pack}, d.packReady, func([]byte) []byte { return nil }
+	}
+	base, release, err := ready(r.Context())
 	if err != nil {
 		writeSessionErr(w, http.StatusServiceUnavailable, fmt.Sprintf("stt server: %v", err))
 		return
 	}
-	status, body := d.sttSessionProxy(w, r, base, "/sessions", sessionMaxJSON, nil, d.sessionBoostBody())
+	defer release()
+	status, body := d.sttSessionProxy(w, r, base, "/sessions", sessionMaxJSON, nil, boost)
 	if status/100 == 2 {
 		var created struct {
 			ID string `json:"id"`
 		}
 		if json.Unmarshal(body, &created) == nil && sessionIDRe.MatchString(created.ID) {
-			d.noteSTTSession(created.ID)
+			d.openSTTSession(created.ID, sess)
+			if sess.stitches() {
+				d.warmEnglish()
+			}
 		}
 	}
 }
@@ -155,9 +173,10 @@ func (d *Daemon) sttSessionOp(w http.ResponseWriter, r *http.Request, op string,
 		writeSessionErr(w, http.StatusNotFound, "session not found")
 		return
 	}
-	g := d.STTSup.Acquire()
+	sess := d.session(id)
+	g := sess.sup.Acquire()
 	defer g.Release()
-	base, ok := d.STTSup.ReadyURL()
+	base, ok := sess.sup.ReadyURL()
 	if !ok {
 		writeSessionErr(w, http.StatusNotFound, "session not found (the STT server restarted)")
 		return
@@ -166,14 +185,35 @@ func (d *Daemon) sttSessionOp(w http.ResponseWriter, r *http.Request, op string,
 	if op != "" {
 		up += "/" + op
 	}
-	var rewrite func([]byte) []byte
+	var rewrite func([]byte) ([]byte, error)
+	var reqBody func([]byte) []byte
+	var chunk []byte
 	switch op {
 	case "audio":
-		rewrite = d.correctSessionBody
+		reqBody = func(b []byte) []byte { chunk = b; return b }
+		rewrite = func(b []byte) ([]byte, error) {
+			if sess.stitches() {
+				b = sess.keep(chunk, b)
+			}
+			return d.correctSessionBody(b), nil
+		}
 	case "finish":
-		rewrite = d.finishRewrite
+		rewrite = func(b []byte) ([]byte, error) {
+			engine := sess.rec.ID
+			if engine == "" {
+				engine = d.spawnedRecognizer().ID
+			}
+			if sess.stitches() {
+				var err error
+				if b, engine, err = d.stitch(r.Context(), sess, b); err != nil {
+					d.dropSTTSession(id) // the server's finish consumed it, whatever became of the answer
+					return nil, err
+				}
+			}
+			return d.finishAnswered(b, engine), nil
+		}
 	}
-	status, _ := d.sttSessionProxy(w, r, base, up, limit, rewrite, nil)
+	status, _ := d.sttSessionProxy(w, r, base, up, limit, rewrite, reqBody)
 	switch {
 	case op == "audio" && status/100 == 2:
 		d.noteSTTSession(id) // session traffic refreshes its idle clock
@@ -199,7 +239,7 @@ func (d *Daemon) sessionBoostBody() func([]byte) []byte {
 // The status returned is what was written to the client — the upstream's
 // code on a proxy-through, the proxy's own on a local refusal — and the
 // body the one sent back, so the caller can keep the session registry.
-func (d *Daemon) sttSessionProxy(w http.ResponseWriter, r *http.Request, base, path string, limit int64, rewrite func([]byte) []byte, reqBody func([]byte) []byte) (int, []byte) {
+func (d *Daemon) sttSessionProxy(w http.ResponseWriter, r *http.Request, base, path string, limit int64, rewrite func([]byte) ([]byte, error), reqBody func([]byte) []byte) (int, []byte) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
 		writeSessionErr(w, http.StatusBadRequest, fmt.Sprintf("cannot read body: %v", err))
@@ -234,7 +274,11 @@ func (d *Daemon) sttSessionProxy(w http.ResponseWriter, r *http.Request, base, p
 	}
 	d.logSegments(out, r.PathValue("id"))
 	if rewrite != nil && resp.StatusCode/100 == 2 {
-		out = rewrite(out)
+		if out, err = rewrite(out); err != nil {
+			d.log.Warn("stt: the dictation's English speech was not recognized", slog.Any("error", err))
+			writeSessionErr(w, http.StatusBadGateway, fmt.Sprintf("stt: %v", err))
+			return http.StatusBadGateway, nil
+		}
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
 		w.Header().Set("Content-Type", ct)

@@ -90,6 +90,16 @@ jobs:
       - name: terms wire test
         run: c++ -std=c++17 -O1 -Wall -Wextra -Werror -o "$RUNNER_TEMP/terms-wire-test" engine/stt/terms_wire_test.cpp && "$RUNNER_TEMP/terms-wire-test"
 
+      # words.h (ox-gigaam's token-to-word grouping) is pure C++17 too.
+      - name: words test
+        run: c++ -std=c++17 -O1 -Wall -Wextra -Werror -o "$RUNNER_TEMP/words-test" engine/stt/words_test.cpp && "$RUNNER_TEMP/words-test"
+
+      # ox-tinyasr's language choice and its parser of the library's word JSON are pure C++17 too.
+      - name: tinyasr helpers test
+        run: |
+          c++ -std=c++17 -O1 -Wall -Wextra -Werror -o "$RUNNER_TEMP/lang-choice-test" engine/tinyasr/lang_choice_test.cpp && "$RUNNER_TEMP/lang-choice-test"
+          c++ -std=c++17 -O1 -Wall -Wextra -Werror -o "$RUNNER_TEMP/json-pieces-test" engine/tinyasr/json_pieces_test.cpp && "$RUNNER_TEMP/json-pieces-test"
+
       # wav_reader.h (the one WAV reader behind ox-stt and ox-align, #13) is pure C++17 too; its test
       # also diffs it against the pre-move ox-stt reader on a mangled-WAV corpus.
       - name: wav reader test

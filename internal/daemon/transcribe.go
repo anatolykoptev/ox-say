@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anatolykoptev/ox-say/internal/config"
 	"github.com/anatolykoptev/ox-say/internal/stt"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -27,6 +28,8 @@ type TranscribeInput struct {
 	// NoBoost keeps the glossary out of the decoder for this call. Set where the text must follow the audio
 	// literally: voice cloning's reference transcript.
 	NoBoost bool
+	// onSlot is stt.Options.OnSlot: boundedEnglish starts its deadline there.
+	onSlot func(context.Context) context.Context
 }
 
 // Transcribe runs one stt.Transcribe with the daemon's config. On a
@@ -44,17 +47,65 @@ func (d *Daemon) Transcribe(ctx context.Context, in TranscribeInput) (*stt.Resul
 	// MCP transcribe tool and voice_add's STT pass have no HTTP wrapper.
 	d.transcribing.Add(1)
 	defer d.transcribing.Add(-1)
+	if pack := d.Cfg.Route().Pack; pack != nil && in.Engine != "whisper" {
+		return d.transcribePack(ctx, *pack, in)
+	}
+	return d.transcribeMain(ctx, in)
+}
+
+// transcribePack recognizes the user's own language with the selected pack, and hands English speech the pack cannot
+// recognize to the main recognizer. The pack's failure is the request's: there is no backup for its language.
+func (d *Daemon) transcribePack(ctx context.Context, pack config.Recognizer, in TranscribeInput) (*stt.Result, error) {
+	if err := packUnusable(pack); err != nil {
+		return nil, err
+	}
+	res, err := stt.Transcribe(ctx, in.AudioPath, d.packOptions(pack))
+	if err != nil {
+		return nil, err
+	}
+	if res, err = d.englishInFile(ctx, pack, in, res); err != nil {
+		return nil, err
+	}
+	d.noteAnswered(res.Engine)
+	return res, nil
+}
+
+// transcribeEnglish is Parakeet's answer for the English speech a pack cannot recognize. It asks Parakeet by name: the
+// route may have moved on to another recognizer since the dictation began, and the resident server may still hold it.
+func (d *Daemon) transcribeEnglish(ctx context.Context, in TranscribeInput) (*stt.Result, error) {
+	parakeet := d.Cfg.Parakeet()
+	main, _ := d.Cfg.Recognizers()
+	held := d.STTSup != nil && d.spawnedRecognizer().ID != "" && d.spawnedRecognizer().ID != parakeet.ID &&
+		d.sessionsOn(d.STTSup) > 0
+	return d.transcribeWith(ctx, in, parakeet, nil, main.ID == parakeet.ID && !held)
+}
+
+// transcribeMain is one transcription on the main recognizer (or whisper).
+func (d *Daemon) transcribeMain(ctx context.Context, in TranscribeInput) (*stt.Result, error) {
+	main, backup := d.Cfg.Recognizers()
+	return d.transcribeWith(ctx, in, main, backup, true)
+}
+
+func (d *Daemon) transcribeWith(ctx context.Context, in TranscribeInput, main config.Recognizer, backup *config.Recognizer, server bool) (*stt.Result, error) {
 	opts := stt.Options{
 		Engine:       in.Engine,
 		Language:     in.Language,
 		Prompt:       in.Prompt,
-		Bin:          d.Cfg.STTBin,
-		Model:        d.Cfg.STTModel,
+		Bin:          main.Bin,
+		Model:        main.Model,
+		Recognizer:   main.ID,
+		WhisperBin:   d.Cfg.STTBin,
+		OnFallback:   d.noteFallback,
 		WhisperModel: d.Cfg.STTWhisperModel,
+		VADModel:     d.Cfg.STTVADModel,
 		GPU:          d.Cfg.STTGPU,
 		Timeout:      d.Cfg.STTTimeout,
 		MaxAudio:     d.Cfg.STTMaxAudio,
 		Log:          d.log,
+		OnSlot:       in.onSlot,
+	}
+	if backup != nil {
+		opts.Backup = &stt.Backup{Recognizer: backup.ID, Bin: backup.Bin, Model: backup.Model}
 	}
 	if !in.NoBoost {
 		opts.Boost = d.sttBoost()
@@ -64,13 +115,17 @@ func (d *Daemon) Transcribe(ctx context.Context, in TranscribeInput) (*stt.Resul
 	if !d.Cfg.UnifiedMemory() {
 		opts.GPULease = d.gpu
 	}
-	if d.STTSup != nil {
+	if d.STTSup != nil && server {
 		opts.Server = d.sttServer
 		opts.OnServerError = func(err error) {
 			d.log.Warn("stt server failed; retrying via CLI", slog.Any("error", err))
 		}
 	}
-	return stt.Transcribe(ctx, in.AudioPath, opts)
+	res, err := stt.Transcribe(ctx, in.AudioPath, opts)
+	if err == nil && res.Engine != "whisper" {
+		d.noteAnswered(res.Engine)
+	}
+	return res, err
 }
 
 // transcribeFields are the multipart fields /v1/audio/transcriptions reads;

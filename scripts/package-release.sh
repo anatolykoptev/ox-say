@@ -32,7 +32,7 @@ VERSION="$version" "$root/app/dictation/build.sh"
 # i8mm/BF16/SME an M1 lacks. One such instruction is a SIGILL there, and a
 # build machine that has it would slip it in silently. The guards fail
 # closed on an otool error.
-for bin in tts-server ox-stt ox-align ox-llm $( [ -f "$work/out/ox-diar" ] && echo ox-diar ) $( [ -f "$work/out/ox-clean" ] && echo ox-clean ) $( [ -f "$work/out/ox-aec" ] && echo ox-aec ) $( [ -f "$work/out/audiocpp_server" ] && echo audiocpp_server ); do
+for bin in tts-server ox-stt ox-gigaam ox-align ox-llm $( [ -f "$work/out/ox-diar" ] && echo ox-diar ) $( [ -f "$work/out/ox-clean" ] && echo ox-clean ) $( [ -f "$work/out/ox-aec" ] && echo ox-aec ) $( [ -f "$work/out/audiocpp_server" ] && echo audiocpp_server ); do
     "$root/scripts/$baseline" "$work/out/$bin"
 done
 
@@ -40,7 +40,7 @@ rm -rf "$root/build/release" "$dist"
 mkdir -p "$stage/bin" "$stage/engine/licenses" "$stage/launchd" "$stage/scripts" "$dist"
 echo "$version" > "$stage/VERSION"
 cp "$root/build/ox-say-dist" "$stage/bin/ox-say"
-cp "$work"/out/tts-server "$work"/out/ox-stt "$work"/out/ox-align "$work"/out/ox-llm "$stage/engine/"
+cp "$work"/out/tts-server "$work"/out/ox-stt "$work"/out/ox-gigaam "$work"/out/ox-align "$work"/out/ox-llm "$stage/engine/"
 # ox-diar: the arm64 package only (the Intel smoke failed, plan Task 20a).
 if [ -f "$work/out/ox-diar" ]; then
     cp "$work/out/ox-diar" "$stage/engine/"
@@ -57,6 +57,10 @@ if [ ! -x "$work/out/ox-aec" ]; then
     exit 1
 fi
 cp "$work/out/ox-aec" "$stage/engine/"
+# ox-tinyasr (TinyASR language packs): both packages; a distribution build always makes it. It is not in the
+# baseline loop above: its Rust library picks i8mm/AVX-512 kernels at run time, which those scans cannot tell from
+# unguarded instructions.
+cp "$work/out/ox-tinyasr" "$stage/engine/"
 # VoxCPM2's server: the arm64 package only.
 if [ -f "$work/out/audiocpp_server" ]; then
     cp "$work/out/audiocpp_server" "$stage/engine/"
@@ -69,7 +73,7 @@ fi
 # devices; only a macOS 26 SDK toolchain builds them).
 metallibs="tts-server.metallib ox-stt.metallib ox-align.metallib ox-llm.metallib"
 if [ "$arch" = arm64 ]; then
-    metallibs="$metallibs audiocpp_server.metallib tts-server-tensor.metallib ox-stt-tensor.metallib ox-align-tensor.metallib ox-llm-tensor.metallib"
+    metallibs="$metallibs ox-gigaam.metallib ox-gigaam-tensor.metallib audiocpp_server.metallib tts-server-tensor.metallib ox-stt-tensor.metallib ox-align-tensor.metallib ox-llm-tensor.metallib"
 fi
 for lib in $metallibs; do
     if [ -s "$work/out/$lib" ]; then

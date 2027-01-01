@@ -251,6 +251,16 @@ jobs:
           OX_SAY_DIAR_DEVELOPER_DIR: ${{ matrix.diar_xcode }}
         run: DEVELOPER_DIR=$OX_SAY_DIAR_DEVELOPER_DIR "$RUNNER_TEMP/swiftpm-resolve.sh" engine/diar --force-resolved-versions
 
+      # ox-tinyasr's library is Rust, at the version engine/pins.env names (package-release.sh builds with it).
+      - name: Rust toolchain
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          . engine/pins.env
+          command -v rustup >/dev/null
+          rustup toolchain install "$TINYASR_RUST" --profile minimal
+          rustup run "$TINYASR_RUST" cargo --version
+
       - name: Package
         env:
           OX_SAY_DIAR_DEVELOPER_DIR: ${{ matrix.diar_xcode }}
@@ -299,7 +309,10 @@ jobs:
           # by default on every install.
           test -x engine/ox-clean
           test -x engine/ox-aec
-          bins=(bin/ox-say engine/tts-server engine/ox-stt engine/ox-align engine/ox-llm engine/ox-clean engine/ox-aec)
+          test -x engine/ox-gigaam
+          bins=(bin/ox-say engine/tts-server engine/ox-stt engine/ox-gigaam engine/ox-align engine/ox-llm engine/ox-clean engine/ox-aec)
+          test -x engine/ox-tinyasr
+          bins+=(engine/ox-tinyasr)
           if [ "$ARCH" = arm64 ]; then
             test -x engine/audiocpp_server
             test -x engine/ox-diar
@@ -327,7 +340,7 @@ jobs:
           # libraries built by the macOS 26 SDK.
           metallibs=(engine/tts-server.metallib engine/ox-stt.metallib engine/ox-align.metallib engine/ox-llm.metallib)
           if [ "$ARCH" = arm64 ]; then
-            metallibs+=(engine/audiocpp_server.metallib engine/tts-server-tensor.metallib engine/ox-stt-tensor.metallib engine/ox-align-tensor.metallib engine/ox-llm-tensor.metallib)
+            metallibs+=(engine/ox-gigaam.metallib engine/ox-gigaam-tensor.metallib engine/audiocpp_server.metallib engine/tts-server-tensor.metallib engine/ox-stt-tensor.metallib engine/ox-align-tensor.metallib engine/ox-llm-tensor.metallib)
           fi
           # Structural checks, runnable without a Metal device: the container
           # must be a real MetalLib with a function list, and an ordinary

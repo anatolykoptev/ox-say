@@ -498,14 +498,17 @@ prints JSON: `text`, `segments` and `words` (`w`, `s`, `e`, `p`; seconds).
   `/finish` on a session that produced more than one segment and whose audio
   is at most `--redecode-max-s` seconds (15; 0 disables) decodes the whole
   recording once more — the same padded path `/transcribe` runs, under the
-  same `decode_mu` — and answers that text with `"redecoded":true`. The
+  same `decode_mu` — and answers that text with `"redecoded":true`
+  (ox-tinyasr also sends that text's own word times). The
   session keeps its PCM while it can still qualify (the bound plus 1 s of
   slack; ~1 MB) and frees it the moment it runs longer. A failed or empty
   re-decode answers the streamed text instead (one stderr line). So does one
-  that dropped part of the dictation: the whole-recording decode can lose a
+  that dropped a sentence: the whole-recording decode can lose a
   sentence in a second language, so every segment with words must still have
   re-decoded words of its own alphabet at its time (`covers()` in
-  `redecode.h`). A single-segment session never pays the extra decode. The re-decode also
+  `redecode.h`). When one segment is mostly Cyrillic and another mostly
+  Latin, no re-decode runs and the streamed text answers (`two_scripts()`
+  there). A single-segment session never pays the extra decode. The re-decode also
   needs the session's own measured decode speed to predict it inside
   `--redecode-budget-ms` (500; 0 disables), so a slow CPU decode (Intel
   `-ng`) keeps the streamed text and logs why. The decision is
@@ -653,3 +656,37 @@ noise on x86, not a Metal defect; the per-case `2 * hf32_err` gate
 accounts for it.
 
 
+
+## ox-tinyasr (TinyASR language packs)
+
+`ox-tinyasr` is the `ox-stt` server built on [TinyASR](https://github.com/dkaraush/tinyasr): the same HTTP
+contract and CLI, one downloaded language pack per process. It is the engine for languages the main recognizers
+do not speak. The packs are listed in `internal/speechpacks/catalog.json` (`go generate
+./internal/speechpacks`); unpack a pack with `gunzip` before use.
+
+```sh
+ox-tinyasr -m tr.tzf -f audio.wav
+ox-tinyasr --serve -m en-ru-uk.tzf -l uk --lid tinylid.bin --vad ggml-silero.bin --port 8099
+```
+
+`-l` is the user's own language. With `--lid` (unpacked `tinylid.bin`) every decode first chooses between that
+language and English and the JSON `language` says which was heard: English audio is decoded with the pack's
+English when it has one, otherwise the answer is still labelled `en` so the caller can send it to an English
+recognizer. Without `--lid` English speech comes out garbled when the own language is not English.
+
+A stretch of speech under four seconds that the pass wrote nothing for is decoded once more on its own, then in
+the neighbouring language: short replies are otherwise lost among long speech.
+
+Speech the VAD (`--vad`) heard and the pack wrote nothing for still gets a segment, so the caller can send that
+audio to another model: `{"s":86.36,"e":98.095,"text":"","language":"en"}`. It covers a whole stretch of speech
+without a word, or two seconds and more without one inside a stretch. `language` is the label of that audio
+("en" or the own code) and is not proof of what was spoken. Empty segments add nothing to `text` or `words`.
+Without `--vad` there are none. A session reports such speech the same way: a piece holding it comes back as its
+stretches in order, the unheard ones with empty text.
+
+With `--vad` too, the server chooses per stretch of speech (cut as a session cuts its stream, short replies
+included; a stretch the identifier cannot answer for takes its neighbour's language) and labels each segment with `language`; the top-level `language` is null
+when the segments differ. A session heard in two languages is not re-decoded at finish.
+
+Building needs Rust (`TINYASR_RUST` in `pins.env`); a source install without `cargo` skips the engine. The
+binary is CPU only and picks its CPU kernels at run time, so the distribution baseline scans do not apply to it.

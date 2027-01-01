@@ -175,6 +175,8 @@ public struct MainWindowData: Equatable {
     public var hintsOn: Bool
     /// Command mode (Settings): the daemon's switch and the two hook commands.
     public var command: CommandSettingsValues
+    /// The dictation language section (Settings); hidden until the daemon has answered.
+    public var speechLanguage = SpeechLanguageValues()
 
     public init(meetings: [MeetingInfo], meetingsLoad: MeetingsLoad = .loaded, details: [String: MeetingDetail],
                 detailLoading: Set<String> = [], detailError: [String: String] = [:], recordingElapsed: TimeInterval? = nil,
@@ -232,6 +234,11 @@ public struct MainWindowActions {
     public var chooseNotesFolder: () -> Void = {}
     public var openNotesFolder: () -> Void = {}
     public var downloadNotesWriter: () -> Void = {}
+    /// The language picker's confirm, «Download» and «Try Again».
+    public var chooseSpeechLanguage: (String) -> Void = { _ in }
+    public var cancelSpeechDownload: () -> Void = {}
+    /// The `/v1/models` id of a language download nothing uses.
+    public var removeSpeechDownload: (String) -> Void = { _ in }
     /// A one-shot clipboard write (the endpoint URL, the key): only on the user's click.
     public var copyText: (String) -> Void = { _ in }
     /// A fresh per-install bearer for the LLM endpoint; the old one stops working at once.

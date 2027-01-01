@@ -31,7 +31,7 @@ var modelStopWait = 5 * time.Second
 
 // modelEntry is one row of GET /v1/models.
 type modelEntry struct {
-	ID         string `json:"id"`   // qwen3-tts | voxcpm2 | parakeet | whisper | notes
+	ID         string `json:"id"`   // qwen3-tts | voxcpm2 | parakeet | gigaam | whisper | notes
 	Kind       string `json:"kind"` // speech | transcribe | notes
 	Name       string `json:"name"` // real model name, shown only in Advanced
 	Bytes      int64  `json:"bytes"`
@@ -73,6 +73,8 @@ type modelRemoval struct {
 	busy func(d *Daemon) string
 	// engine is the supervisor whose child has the file open; nil when nothing resident does (whisper runs per call).
 	engine func(d *Daemon) *engine.Supervisor
+	// after, when set, runs once the file is removed.
+	after func(d *Daemon)
 }
 
 // modelDef is one model: its row and, for an optional one, its removal. A branch that adds a model appends one def; the
@@ -99,6 +101,7 @@ var modelTable = []modelDef{
 	}},
 	{id: cleanModelID, entry: (*Daemon).cleanModelEntry},
 	{id: "parakeet", entry: (*Daemon).parakeetModelEntry},
+	{id: "gigaam", entry: (*Daemon).gigaamModelEntry},
 	{id: "whisper", entry: (*Daemon).whisperModelEntry, removal: &modelRemoval{
 		file:   func(d *Daemon) string { return d.Cfg.STTWhisperModel },
 		pinned: "ggml-large-v3-turbo.bin",
@@ -160,6 +163,7 @@ func (d *Daemon) modelEntries() []modelEntry {
 	defs := make([]modelDef, 0, len(modelTable)+len(config.NotesCatalog)+2)
 	defs = append(defs, modelTable...)
 	defs = append(defs, d.notesModelDefs()...)
+	defs = append(defs, d.speechPackDefs()...)
 	out := make([]modelEntry, 0, len(defs))
 	for _, def := range defs {
 		e := def.entry(d)
@@ -243,9 +247,25 @@ func (d *Daemon) cleanModelEntry() modelEntry {
 
 func (d *Daemon) parakeetModelEntry() modelEntry {
 	size, ok := fileSize(d.Cfg.STTModel)
+	r := d.Cfg.Route()
 	return modelEntry{
 		ID: "parakeet", Kind: "transcribe", Name: "Parakeet Ultra TDT 0.6B",
-		Bytes: size, Installed: ok, Default: true, Supported: true,
+		Bytes: size, Installed: ok, Default: r.Pack == nil && r.Main.ID == config.RecognizerParakeet, Supported: true,
+	}
+}
+
+// gigaamModelEntry is the main recognizer of users with Russian among their languages; the installer fetches it for
+// them, so it is neither installed nor removed through the API.
+func (d *Daemon) gigaamModelEntry() modelEntry {
+	size, ok := fileSize(d.Cfg.STTGigaAMModel)
+	main, _ := d.Cfg.Recognizers()
+	d.speech.mu.Lock()
+	installing := d.speech.pack == config.RecognizerGigaAM
+	d.speech.mu.Unlock()
+	return modelEntry{
+		Installing: installing,
+		ID:         "gigaam", Kind: "transcribe", Name: "GigaAM-v4 E2E RNNT",
+		Bytes: size, Installed: ok, Default: main.ID == config.RecognizerGigaAM, Supported: true,
 	}
 }
 
@@ -254,7 +274,7 @@ func (d *Daemon) parakeetModelEntry() modelEntry {
 // the VAD model where one is on disk, since the server's argv loads it
 // whenever it stats (STTServeArgs).
 func (d *Daemon) sttModelBytes() int64 {
-	n, _ := fileSize(d.Cfg.STTModel)
+	n, _ := fileSize(d.serverRecognizer().Model)
 	if vad, ok := fileSize(d.Cfg.STTVADModel); ok {
 		n += vad
 	}
@@ -441,6 +461,7 @@ func (d *Daemon) removeModel(ctx context.Context, id string) error {
 	defs := make([]modelDef, 0, len(modelTable)+len(config.NotesCatalog)+2)
 	defs = append(defs, modelTable...)
 	defs = append(defs, d.notesModelDefs()...)
+	defs = append(defs, d.speechPackDefs()...)
 	var def *modelDef
 	for i := range defs {
 		if defs[i].id == id {
@@ -484,6 +505,9 @@ func (d *Daemon) removeModel(ctx context.Context, id string) error {
 			return &modelError{http.StatusNotFound, "this model is not installed"}
 		}
 		return fmt.Errorf("cannot remove the model file: %w", err)
+	}
+	if rm.after != nil {
+		rm.after(d)
 	}
 	d.log.Info("model removed", slog.String("model", def.id), slog.Int64("bytes", size))
 	return nil

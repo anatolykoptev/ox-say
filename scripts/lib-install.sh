@@ -41,8 +41,10 @@ oxs_require() {
 # the daemon reads. oxs_settings and oxs_render_agent refuse to run before it
 # is set: an empty allowlist would silently drop every carried-over setting.
 oxs_env_keys=
+oxs_bin=
 
 oxs_env_keys_from() {
+    oxs_bin=$1
     oxs_env_keys=$("$1" env-keys)
 }
 
@@ -138,6 +140,18 @@ oxs_fetch_models() {
     fi
     if [ "${OX_SAY_WITH_VOXCPM2:-0}" = 1 ] && oxs_voxcpm2_ok; then
         args+=(--with-voxcpm2)
+    fi
+    # The daemon's own rule says which speech models these settings need (GigaAM for users with Russian). Captured
+    # first: under pipefail `| grep -q` can close the pipe early, and a failing command must not read as "no GigaAM".
+    if [ -n "$oxs_bin" ]; then
+        local ids
+        if ids=$("$oxs_bin" recognizers); then
+            case $'\n'$ids$'\n' in
+                *$'\ngigaam\n'*) args+=(--with-gigaam) ;;
+            esac
+        else
+            echo "ox-say: warning: '$oxs_bin recognizers' failed; not fetching the GigaAM model (the next install or update asks again)" >&2
+        fi
     fi
     "$fetch" ${args[@]+"${args[@]}"}
 }
@@ -305,8 +319,9 @@ oxs_install_engines() {
     # optional Swift helper, but both architectures' packages carry it. Its models are not installed here: the
     # daemon fetches them on the first cleanup. ox-aec (meeting echo cancellation) is neither ggml nor
     # model-bound — a static binary both packages must carry — and lands at the path the daemon reads
-    # by default ($home/engine/ox-aec, OX_SAY_AEC_BIN aside).
-    for bin in tts-server ox-stt ox-align ox-llm audiocpp_server; do
+    # by default ($home/engine/ox-aec, OX_SAY_AEC_BIN aside). ox-tinyasr (TinyASR language packs) is CPU only and
+    # optional too: a source install without Rust builds none.
+    for bin in tts-server ox-stt ox-gigaam ox-align ox-llm audiocpp_server; do
         for lib in "$bin.metallib" "$bin-tensor.metallib"; do
             if [ -f "$out/$lib" ]; then
                 oxs_stage "$out/$lib" "$home/engine/$lib" u+w || { oxs_stage_abort; exit 1; }
@@ -315,12 +330,12 @@ oxs_install_engines() {
                 oxs_stage_add rm "$home/engine/$lib"
             fi
         done
-        # Optional: only the arm64 package carries the VoxCPM2 server.
+        # Optional: only the arm64 package carries the VoxCPM2 server, and a build older than ox-gigaam has none.
         [ -x "$out/$bin" ] || continue
         oxs_stage "$out/$bin" "$home/engine/$bin" u+w || { oxs_stage_abort; exit 1; }
         oxs_stage_add say "$home/engine/$bin"
     done
-    for bin in ox-diar ox-clean ox-aec; do
+    for bin in ox-diar ox-clean ox-aec ox-tinyasr; do
         if [ -x "$out/$bin" ]; then
             oxs_stage "$out/$bin" "$home/engine/$bin" u+w || { oxs_stage_abort; exit 1; }
             oxs_stage_add say "$home/engine/$bin"

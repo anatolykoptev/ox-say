@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/anatolykoptev/ox-say/internal/meeting"
+	"github.com/anatolykoptev/ox-say/internal/pcm"
 	"github.com/anatolykoptev/ox-say/internal/stt"
 )
 
@@ -115,7 +116,32 @@ func (d *Daemon) liveDecode(ctx context.Context, wav []byte) (string, error) {
 	dctx, cancel := context.WithTimeout(ctx, liveDecodeTimeout)
 	defer cancel()
 	opts := stt.Options{Boost: d.sttBoost(), Server: server}
-	res, err := stt.TranscribeWAVViaServer(dctx, wav, opts)
+	pack := d.Cfg.Route().Pack
+	var res *stt.Result
+	var err error
+	if pack != nil {
+		res, err = stt.TranscribeWAVViaServer(dctx, wav, stt.Options{Server: d.packReadyNow})
+	}
+	// Parakeet takes the chunk without a pack, and what of it the pack cannot recognize.
+	switch {
+	case pack == nil, err == nil && !labelled(res) && englishOnly(*pack, res):
+		res, err = stt.TranscribeWAVViaServer(dctx, wav, opts)
+	case err == nil:
+		var out *stt.Result
+		if out, err = spliceEnglish(res, pack.English, func(from, to float64) (*stt.Result, error) {
+			if to == 0 {
+				return stt.TranscribeWAVViaServer(dctx, wav, opts)
+			}
+			clip, derr := pcm.Decode(wav)
+			if derr != nil {
+				return nil, derr
+			}
+			clip.S = audioSlice(clip.S, from, to)
+			return stt.TranscribeWAVViaServer(dctx, clip.Encode(), opts)
+		}, d.noteUnheard, nil); err == nil && out != nil {
+			res = out
+		}
+	}
 	var rej *stt.ServerRejection
 	if errors.As(err, &rej) {
 		return "", fmt.Errorf("%w: %v", meeting.ErrLiveRejected, err)

@@ -1,7 +1,7 @@
 import DictationCore
 import SwiftUI
 
-/// Settings: meetings, permissions, general. One grouped Form; every row says what it does in
+/// Settings: dictation language, meetings, permissions, general. One grouped Form; every row says what it does in
 /// plain words, and a permission row says whether it works and opens the right System Settings page.
 struct SettingsPage: View {
     @ObservedObject var model: MainWindowModel
@@ -11,6 +11,7 @@ struct SettingsPage: View {
     var body: some View {
         ScrollViewReader { proxy in
             Form {
+                SpeechLanguageSection(model: model)
                 meetings
                 if model.data.meetingSettings.enabled { callApps }
                 hints

@@ -609,6 +609,18 @@ func (s *Supervisor) Backoff() time.Duration {
 	return max(time.Until(s.nextAttempt), 0)
 }
 
+// ResetBackoff forgets the crash and failed-start backoff, for a caller that changed what the next spawn runs: what
+// failed is not what will start. A live or starting child is left alone.
+func (s *Supervisor) ResetBackoff() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.child != nil || s.state == StateStarting {
+		return
+	}
+	s.failCount, s.nextAttempt = 0, time.Time{}
+	s.broadcastLocked()
+}
+
 // Guard marks an in-flight engine user; the idle loop never stops the child
 // while a guard is alive. Release is idempotent.
 type Guard struct {

@@ -135,7 +135,7 @@ n=$(grep -cE '^check_static\(\)' "$root/engine/build.sh" || true)
 check "build.sh does not define its own check_static" "${n:-x}" 0
 n=$(grep -cE '^check_help_flags "\$out/ox-llm" .*--host' "$root/engine/build.sh" || true)
 check "build.sh checks ox-llm's --help for --host" "${n:-x}" 1
-for bin in tts-server ox-stt ox-align ox-llm audiocpp_server; do
+for bin in tts-server ox-stt ox-gigaam ox-align ox-llm audiocpp_server; do
     n=$(grep -cE "^[[:space:]]*check_patched \"\\\$(out|work)/$bin\"" "$root/engine/build.sh" || true)
     check "build.sh runs check_patched on $bin" "${n:-x}" 1
 done
@@ -157,6 +157,10 @@ mkdir -p "$tmp/stamp-out"
 printf '# a comment\nQWENTTS_REPO=https://example.invalid/q\nQWENTTS_COMMIT=aaa111\nGGML_COMMIT=ggg333\nGGML_REPO=https://example.invalid/g\nNOT_A_PIN=1\nWHISPER_COMMIT=bbb222\nAUDIOCPP_COMMIT=ccc444\nLLAMACPP_COMMIT=lll555\nDIAR_COMMIT=ddd666\n' > "$tmp/pins.env"
 write_pins_stamp "$tmp/pins.env" "$tmp/stamp-out"
 check "the pins stamp holds the pins of the engines that were built, repo and commit lines only" "$(tr '\n' ' ' < "$tmp/stamp-out/pins.env" 2>/dev/null)" "QWENTTS_REPO=https://example.invalid/q QWENTTS_COMMIT=aaa111 GGML_COMMIT=ggg333 GGML_REPO=https://example.invalid/g WHISPER_COMMIT=bbb222 DIAR_COMMIT=ddd666 "
+mkdir -p "$tmp/gg-out"; : > "$tmp/gg-out/ox-gigaam"
+printf 'TRANSCRIBE_REPO=https://example.invalid/t\nTRANSCRIBE_COMMIT=ttt777\nWHISPER_COMMIT=bbb222\n' > "$tmp/gg-pins.env"
+write_pins_stamp "$tmp/gg-pins.env" "$tmp/gg-out"
+check "the pins stamp holds ox-gigaam's transcribe.cpp pin" "$(tr '\n' ' ' < "$tmp/gg-out/pins.env" 2>/dev/null)" "TRANSCRIBE_REPO=https://example.invalid/t TRANSCRIBE_COMMIT=ttt777 "
 rc=0; write_pins_stamp "$tmp/absent.env" "$tmp/stamp-out" >/dev/null 2>&1 || rc=$?
 [ "$rc" = 0 ] || rc=1
 check "no pins.env to stamp from fails" "$rc" 1
@@ -201,7 +205,7 @@ rc=0; { [ -n "$s2" ] && [ "$s2" != "$s3" ]; } || rc=1
 check "a patch content change still changes the rebuild stamp" "$rc" 0
 # Every rebuild stamp must hash the manifest; none may hash the bare contents.
 n=$(grep -c 'stamp=.*stamp_patches' "$root/engine/build.sh" || true)
-check "every rebuild stamp hashes the patch manifest" "${n:-x}" 4
+check "every rebuild stamp hashes the patch manifest" "${n:-x}" 5
 n=$(grep -c 'stamp=.*xargs cat' "$root/engine/build.sh" || true)
 check "no rebuild stamp hashes the bare patch contents" "${n:-x}" 0
 

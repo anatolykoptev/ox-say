@@ -97,7 +97,8 @@
 //	                               OXSAY_FAKE_STT_SESSION_TEXTS_FILE (a JSON
 //	                               array of strings, re-read per chunk) replaces
 //	                               the n-th chunk text
-//	POST   /sessions/{id}/finish -> 200 done with text = the chunks joined;
+//	POST   /sessions/{id}/finish -> 200 done with text = the chunks joined
+//	                               (OXSAY_FAKE_STT_FINISH_JSON's fields laid over it);
 //	                               logs "sess-finish <id>"
 //	DELETE /sessions/{id}        -> 200 {}; logs "sess-del <id>"
 //
@@ -186,6 +187,7 @@
 package testutil
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -317,6 +319,38 @@ func sttResultJSON() string {
 	return `{"engine":"parakeet","language":"en","duration_s":0.05,"elapsed_s":0.01,` +
 		`"text":"hello world.","segments":[{"s":0.0,"e":0.05,"text":"hello world."}],` +
 		`"words":[{"w":"hello","s":0.0,"e":0.03,"p":0.99},{"w":"world.","s":0.03,"e":0.05,"p":0.98}]}`
+}
+
+// fakePack is the language of a fake ox-tinyasr (argv carries --engine tinyasr), "" for any other recognizer.
+func fakePack(args []string) string {
+	if flagValue(args, "--engine") != "tinyasr" {
+		return ""
+	}
+	return flagValue(args, "-l")
+}
+
+// fakePackJSON is the fake ox-tinyasr's result; OXSAY_FAKE_PACK_JSON overrides it.
+func fakePackJSON(lang string) string {
+	if p := os.Getenv("OXSAY_FAKE_PACK_JSON"); p != "" {
+		return p
+	}
+	return `{"engine":"tinyasr","language":"` + lang + `","duration_s":0.05,"elapsed_s":0.01,` +
+		`"text":"own words.","segments":[{"s":0.0,"e":0.05,"text":"own words."}],"words":[]}`
+}
+
+// fakePackSegments marks a fake pack's session segments with their language: a chunk text "en|…" is English speech.
+func fakePackSegments(segs []map[string]any, lang string) []map[string]any {
+	for _, s := range segs {
+		text, english := strings.CutPrefix(s["text"].(string), "en|")
+		s["text"], s["language"] = text, lang
+		// The fake's segments are a second long; a test's chunks are about 0.05 s, and the daemon cuts its audio by
+		// these times.
+		s["s"], s["e"] = s["s"].(float64)*0.049, s["e"].(float64)*0.049
+		if english {
+			s["language"] = "en"
+		}
+	}
+	return segs
 }
 
 // sttLog appends one record line to OXSAY_FAKE_STT_LOG.
@@ -597,6 +631,9 @@ func runFakeSTTServe(args []string) int {
 	if os.Getenv("OXSAY_FAKE_STT_SERVE_EXIT") == "1" {
 		return 1
 	}
+	if fail := os.Getenv("OXSAY_FAKE_STT_SERVE_EXIT_MODEL"); fail != "" && strings.HasSuffix(flagValue(args, "-m"), fail) {
+		return 1
+	}
 
 	status := http.StatusOK
 	if v, err := strconv.Atoi(os.Getenv("OXSAY_FAKE_STT_SERVE_STATUS")); err == nil && v != 0 {
@@ -604,6 +641,7 @@ func runFakeSTTServe(args []string) int {
 	}
 	delay := envMS("OXSAY_FAKE_STT_SERVE_DELAY_MS")
 
+	pack := fakePack(args)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -625,6 +663,17 @@ func runFakeSTTServe(args []string) int {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		sttLog(fmt.Sprintf("bytes %d %d", os.Getpid(), r.ContentLength))
+		// The first posted sample says which stretch of a file arrived.
+		if body, err := io.ReadAll(r.Body); err == nil {
+			if i := bytes.Index(body, []byte("data")); i >= 0 && len(body) >= i+10 {
+				sttLog(fmt.Sprintf("first %d %d", os.Getpid(), int16(uint16(body[i+8])|uint16(body[i+9])<<8)))
+			}
+		}
+		if pack != "" {
+			fmt.Fprintln(w, fakePackJSON(pack))
+			return
+		}
 		fmt.Fprintln(w, sttResultJSON())
 	})
 
@@ -717,6 +766,9 @@ func runFakeSTTServe(args []string) int {
 			sessErr(w, http.StatusNotFound, "unknown session")
 			return
 		}
+		if pack != "" {
+			segs = fakePackSegments(segs, pack)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"segments": segs,
@@ -748,10 +800,16 @@ func runFakeSTTServe(args []string) int {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		if pack != "" {
+			segs = fakePackSegments(segs, pack)
+		}
+		answer := map[string]any{
 			"segments": segs, "words": []any{}, "pending": 0,
-			"done": true, "text": strings.Join(s.texts, " "),
-		})
+			"done": true, "text": strings.ReplaceAll(strings.Join(s.texts, " "), "en|", ""),
+		}
+		// fields a test lays over the answer, as a re-decode's
+		_ = json.Unmarshal([]byte(os.Getenv("OXSAY_FAKE_STT_FINISH_JSON")), &answer)
+		_ = json.NewEncoder(w).Encode(answer)
 	})
 	mux.HandleFunc("DELETE /sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if noVAD {
@@ -820,12 +878,33 @@ func runFakeSTT(args []string) int {
 		fmt.Fprintln(os.Stderr, "fake-stt: transcription failed")
 		return 1
 	}
+	if fail := os.Getenv("OXSAY_FAKE_STT_FAIL_MODEL"); fail != "" && strings.HasSuffix(flagValue(args, "-m"), fail) {
+		fmt.Fprintln(os.Stderr, "fake-stt: decode failed")
+		return 1
+	}
 	if os.Getenv("OXSAY_FAKE_STT_KILL") == "1" {
 		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 		select {} // the signal is not synchronous
 	}
-	fmt.Println(sttResultJSON())
+	out := sttResultJSON()
+	if pack := fakePack(args); pack != "" {
+		out = fakePackJSON(pack)
+	}
+	if flagValue(args, "--engine") == "gigaam" {
+		out = strings.Replace(out, `"engine":"parakeet"`, `"engine":"gigaam"`, 1)
+	}
+	fmt.Println(out)
 	return 0
+}
+
+// flagValue is the argument after name; "" when name is absent.
+func flagValue(args []string, name string) string {
+	for i := range args[:max(len(args)-1, 0)] {
+		if args[i] == name {
+			return args[i+1]
+		}
+	}
+	return ""
 }
 
 // runawayAt reports whether the nth speech request is one the knob

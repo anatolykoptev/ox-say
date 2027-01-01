@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -62,6 +63,8 @@ type Segment struct {
 	S    float64 `json:"s"`
 	E    float64 `json:"e"`
 	Text string  `json:"text"`
+	// Language is what a language pack heard in the segment; other recognizers report none.
+	Language string `json:"language,omitempty"`
 }
 
 // Result is ox-stt's JSON output, times in seconds.
@@ -99,18 +102,31 @@ type Options struct {
 	Language string // whisper only; parakeet auto-detects
 	Prompt   string // whisper only
 
-	Bin          string        // ox-stt binary
-	Model        string        // parakeet model
-	WhisperModel string        // whisper model
-	GPU          string        // config.STTGPUAuto (default) | STTGPUOn | STTGPUOff
-	GPULease     GPULease      // nil → no arbitration (auto/on behave as if the GPU were free)
-	Timeout      time.Duration // fixed allowance: bounds the conversion alone and seeds the engine's base + k×duration budget; 0 → DefaultTimeout
-	MaxAudio     time.Duration // audio past this is not decoded; 0 → DefaultMaxAudio
-	MaxQueue     int           // callers allowed to wait; 0 → DefaultMaxQueue
+	Bin        string // binary of the default recognizer (ox-stt, or ox-gigaam)
+	Model      string // model of the default recognizer
+	Recognizer string // what Bin and Model are, the --engine value: "" → "parakeet" | "gigaam" | "tinyasr"
+	// RecognizerArgs is what that engine's per-call run takes besides the model (a language pack's -l and --lid).
+	RecognizerArgs []string
+	Backup         *Backup       // answers when the default recognizer cannot; nil → none
+	WhisperBin     string        // whisper's ox-stt; empty → Bin
+	WhisperModel   string        // whisper model
+	VADModel       string        // silero VAD model for ox-gigaam's one-shot speech check; absent → no check
+	GPU            string        // config.STTGPUAuto (default) | STTGPUOn | STTGPUOff
+	GPULease       GPULease      // nil → no arbitration (auto/on behave as if the GPU were free)
+	Timeout        time.Duration // fixed allowance: bounds the conversion alone and seeds the engine's base + k×duration budget; 0 → DefaultTimeout
+	MaxAudio       time.Duration // audio past this is not decoded; 0 → DefaultMaxAudio
+	MaxQueue       int           // callers allowed to wait; 0 → DefaultMaxQueue
+
+	// OnSlot, when non-nil, is called once the call holds the recognition slot and returns the context the recognition
+	// then runs under, so a deadline of the caller's does not count the wait for the slot. nil → ctx.
+	OnSlot func(ctx context.Context) context.Context
 
 	// Boost is the glossary term list pushed into the decoder for this one request (parakeet only; see Boost).
 	// The zero value decodes without boosting.
 	Boost Boost
+
+	// OnFallback hears why the backup answered instead of the default recognizer (a Fallback* cause); nil → ignore.
+	OnFallback func(cause string, err error)
 
 	// Log receives the engine/daemon version-skew warning (the unboosted retry); nil → slog.Default().
 	Log *slog.Logger
@@ -120,9 +136,33 @@ type Options struct {
 	// body is read. A nil Server means CLI only. The daemon wires it to the
 	// STT supervisor's Acquire+EnsureReady.
 	Server func(ctx context.Context) (baseURL string, release func(), err error)
+	// ServerOnly never falls back to the CLI (see serveronly.go).
+	ServerOnly bool
 	// OnServerError is called with the error that sent a request back to
 	// the CLI path; nil → ignore.
 	OnServerError func(error)
+}
+
+// Backup is the recognizer behind the default one.
+type Backup struct{ Recognizer, Bin, Model string }
+
+// Why the backup answered.
+const (
+	FallbackModelMissing  = "model_missing"
+	FallbackEngineMissing = "engine_missing"
+	FallbackEngineStart   = "engine_start_failed" // reported by the daemon, whose server it is
+	FallbackDecodeFailed  = "decode_failed"
+)
+
+// Unusable says why a recognizer cannot run at all: a FallbackModelMissing or FallbackEngineMissing cause, or "".
+func Unusable(bin, model string) (string, error) {
+	if _, err := os.Stat(model); err != nil {
+		return FallbackModelMissing, err
+	}
+	if _, err := exec.LookPath(bin); err != nil {
+		return FallbackEngineMissing, err
+	}
+	return "", nil
 }
 
 // Defaults and bounds.
@@ -176,6 +216,9 @@ var ErrBusy = errors.New("stt: busy, too many transcriptions queued")
 type ModelError struct{ msg string }
 
 func (e *ModelError) Error() string { return e.msg }
+
+// NewModelError is a ModelError for a caller that knows why a recognizer's files are not usable.
+func NewModelError(msg string) *ModelError { return &ModelError{msg} }
 
 // TimeoutError means the transcription hit a phase budget — the
 // conversion's base allowance or the engine's scaled deadline; After
@@ -245,9 +288,22 @@ func Transcribe(ctx context.Context, audioPath string, opts Options) (*Result, e
 	if engine != "parakeet" && engine != "whisper" {
 		return nil, &InputError{fmt.Sprintf("stt: unsupported engine %q (want parakeet|whisper)", engine)}
 	}
-	model := opts.Model
+	// The request's "parakeet" is the default recognizer, whichever model that is (opts.Recognizer).
+	rec, bin, model := cmp.Or(opts.Recognizer, "parakeet"), opts.Bin, opts.Model
+	backup := opts.Backup
 	if engine == "whisper" {
-		model = opts.WhisperModel
+		rec, bin, model, backup = "whisper", cmp.Or(opts.WhisperBin, opts.Bin), opts.WhisperModel, nil
+	}
+	if backup != nil {
+		if c, _ := Unusable(backup.Bin, backup.Model); c != "" {
+			backup = nil // nothing to fall back to: the default recognizer's own error is the answer
+		}
+	}
+	if backup != nil {
+		if cause, err := Unusable(bin, model); cause != "" {
+			opts.fellBack(cause, err)
+			rec, bin, model, backup = backup.Recognizer, backup.Bin, backup.Model, nil
+		}
 	}
 	if _, err := os.Stat(model); err != nil {
 		return nil, &ModelError{fmt.Sprintf("stt: model %s not found — fetch it with scripts/fetch-models.sh", filepath.Base(model))}
@@ -258,6 +314,16 @@ func Transcribe(ctx context.Context, audioPath string, opts Options) (*Result, e
 		waiting.Add(-1)
 		return nil, ErrBusy
 	}
+	// A server-only recognizer's server may be waiting out a restart for half a minute: it is waited for here, before
+	// the slot every other recognition queues on. A server that cannot start is not waited for a second time.
+	if opts.ServerOnly && opts.Server != nil {
+		_, release, err := opts.Server(ctx)
+		if err != nil {
+			waiting.Add(-1)
+			return nil, err
+		}
+		release()
+	}
 	select {
 	case sem <- struct{}{}:
 		waiting.Add(-1)
@@ -266,6 +332,9 @@ func Transcribe(ctx context.Context, audioPath string, opts Options) (*Result, e
 		return nil, ctx.Err()
 	}
 	defer func() { <-sem }()
+	if opts.OnSlot != nil {
+		ctx = opts.OnSlot(ctx)
+	}
 
 	base := opts.Timeout
 	if base <= 0 {
@@ -304,10 +373,20 @@ func Transcribe(ctx context.Context, audioPath string, opts Options) (*Result, e
 	// a deadline of ours, not the caller going away
 	timedOut := func() bool { return ctx.Err() != nil && parent.Err() == nil }
 
-	// The resident server decodes parakeet only and returns the CLI's JSON
-	// shape; short clips go to it whatever the GPU state is (the server
-	// never holds the lease). Long files stay on the CLI: a
-	// cancelled CLI run is killed, a cancelled server decode is not.
+	if opts.ServerOnly {
+		res, err := transcribeServerOnly(ctx, wav, secs, opts)
+		switch {
+		case err == nil:
+			return res, nil
+		case timedOut():
+			return nil, &TimeoutError{After: timeout}
+		}
+		return nil, err
+	}
+
+	// The resident server serves the default recognizer (or its backup, when that is what it started) and returns
+	// the CLI's JSON shape; short clips go to it whatever the GPU state is (the server never holds the lease). Long
+	// files stay on the CLI: a cancelled CLI run is killed, a cancelled server decode is not.
 	if engine == "parakeet" && opts.Server != nil && secs <= serverMaxAudio.Seconds() {
 		res, err := transcribeServer(ctx, wav, opts)
 		switch {
@@ -323,15 +402,6 @@ func Transcribe(ctx context.Context, audioPath string, opts Options) (*Result, e
 		}
 	}
 
-	args := []string{"-m", model, "-f", wav, "--engine", engine}
-	if engine == "whisper" {
-		if opts.Language != "" {
-			args = append(args, "-l", opts.Language)
-		}
-		if opts.Prompt != "" {
-			args = append(args, "--prompt", opts.Prompt)
-		}
-	}
 	// A run without -ng must hold the shared GPU lease for its whole
 	// lifetime: the TTS engine start waits on the same token before it may
 	// spawn (issue #11). A transcription only tries the lease and falls
@@ -350,19 +420,70 @@ func Transcribe(ctx context.Context, audioPath string, opts Options) (*Result, e
 			defer l.Release()
 		}
 	}
+
+	res, err := decodeCLI(ctx, wav, engine, Backup{rec, bin, model}, gpu, opts)
+	if err != nil && backup != nil && ctx.Err() == nil {
+		opts.fellBack(FallbackDecodeFailed, err)
+		res, err = decodeCLI(ctx, wav, engine, *backup, gpu, opts)
+	}
+	switch {
+	case err == nil:
+		return res, nil
+	case timedOut():
+		return nil, &TimeoutError{After: timeout}
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	}
+	return nil, err
+}
+
+func (o Options) fellBack(cause string, err error) {
+	if o.OnFallback != nil {
+		o.OnFallback(cause, err)
+	}
+}
+
+// decodeCLI runs one per-call engine child over the converted WAV.
+func decodeCLI(ctx context.Context, wav, engine string, r Backup, gpu bool, opts Options) (*Result, error) {
+	name := "ox-stt"
+	switch r.Recognizer {
+	case "gigaam":
+		name = "ox-gigaam"
+	case "tinyasr":
+		name = "ox-tinyasr"
+	}
+	// r.Recognizer is the --engine value; for a whisper request it is "whisper".
+	args := []string{"-m", r.Model, "-f", wav, "--engine", r.Recognizer}
+	if engine == "whisper" {
+		if opts.Language != "" {
+			args = append(args, "-l", opts.Language)
+		}
+		if opts.Prompt != "" {
+			args = append(args, "--prompt", opts.Prompt)
+		}
+	}
+	if engine != "whisper" {
+		args = append(args, opts.RecognizerArgs...)
+	}
 	if !gpu {
 		args = append(args, "-ng")
 	}
+	// only ox-gigaam's CLI takes --vad; the server gets it at spawn
+	if r.Recognizer == "gigaam" && opts.VADModel != "" {
+		if _, err := os.Stat(opts.VADModel); err == nil {
+			args = append(args, "--vad", opts.VADModel)
+		}
+	}
 
 	oo := oneshot.Options{StderrTail: stderrTail}
-	boosted := engine == "parakeet" && opts.Boost.Active()
+	boosted := r.Recognizer == "parakeet" && opts.Boost.Active()
 	baseArgs := args
 	if boosted {
 		// the terms are the user's glossary text: stdin, never argv
 		args = append(slices.Clone(baseArgs), "--terms-stdin", "--boost-alpha", strconv.FormatFloat(opts.Boost.Alpha, 'g', -1, 64))
 		oo.Stdin = strings.NewReader(opts.Boost.Stdin())
 	}
-	out, err := oneshot.Run(ctx, opts.Bin, args, oo)
+	out, err := oneshot.Run(ctx, r.Bin, args, oo)
 	var exitErr *oneshot.ExitError
 	if boosted && errors.As(err, &exitErr) && exitErr.Code() == usageExit {
 		// An ox-stt that predates the boost flags refuses them with a usage error: decode without the list
@@ -372,23 +493,17 @@ func Transcribe(ctx context.Context, audioPath string, opts Options) (*Result, e
 		if warnedUnboosted.Swap(lg) != lg {
 			lg.Warn("stt: ox-stt refused the boost flags (engine older than the daemon?); decoding without the glossary list", slog.Int("exit", exitErr.Code()))
 		}
-		out, err = oneshot.Run(ctx, opts.Bin, baseArgs, oneshot.Options{StderrTail: stderrTail})
+		out, err = oneshot.Run(ctx, r.Bin, baseArgs, oneshot.Options{StderrTail: stderrTail})
 	}
 	if err != nil {
-		if timedOut() {
-			return nil, &TimeoutError{After: timeout}
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
 		if errors.As(err, &exitErr) {
-			return nil, &EngineError{"stt: ox-stt failed: " + engineFailureReason(exitErr)}
+			return nil, &EngineError{"stt: " + name + " failed: " + engineFailureReason(exitErr)}
 		}
-		return nil, fmt.Errorf("stt: cannot run %s: %w", opts.Bin, err)
+		return nil, fmt.Errorf("stt: cannot run %s: %w", r.Bin, err)
 	}
 	var res Result
 	if err := json.Unmarshal(out, &res); err != nil {
-		return nil, &EngineError{fmt.Sprintf("stt: ox-stt returned invalid JSON: %v", err)}
+		return nil, &EngineError{fmt.Sprintf("stt: %s returned invalid JSON: %v", name, err)}
 	}
 	return &res, nil
 }
@@ -496,6 +611,27 @@ func queueLimit(n int) int {
 // QueueFull reports whether a new transcription would be refused with ErrBusy
 // right now; the HTTP route checks it before accepting an upload.
 func QueueFull(maxQueue int) bool { return waiting.Load() >= int32(queueLimit(maxQueue)) }
+
+// CutWAV writes the stretch of audioPath between from and to (seconds) as a 16 kHz mono PCM16 WAV temp file; the caller
+// removes it.
+func CutWAV(ctx context.Context, audioPath string, from, to float64) (string, error) {
+	tmp, err := os.CreateTemp("", "ox-say-stt-*.wav")
+	if err != nil {
+		return "", fmt.Errorf("stt: %w", err)
+	}
+	_ = tmp.Close()
+	args := []string{
+		"-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file",
+		"-ss", strconv.FormatFloat(from, 'f', 3, 64), "-t", strconv.FormatFloat(to-from, 'f', 3, 64),
+		"-i", "file:" + audioPath,
+		"-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", tmp.Name(),
+	}
+	if _, err := oneshot.Run(ctx, ffmpeg, args, oneshot.Options{StderrTail: stderrTail}); err != nil {
+		_ = os.Remove(tmp.Name())
+		return "", fmt.Errorf("stt: ffmpeg cannot cut the audio: %w", err)
+	}
+	return tmp.Name(), nil
+}
 
 // convert turns any input ffmpeg reads into a 16 kHz mono PCM16 WAV temp
 // file of at most maxAudio and reports the decoded duration. A clip ffmpeg

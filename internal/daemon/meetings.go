@@ -687,10 +687,16 @@ func (d *Daemon) initMeetings() {
 			return ready
 		},
 		TranscribeReady: func() string {
-			if _, err := os.Stat(d.Cfg.STTModel); err != nil {
-				return meeting.WaitSTTModel
+			main, backup := d.Cfg.Recognizers()
+			if _, err := os.Stat(main.Model); err == nil {
+				return ""
 			}
-			return ""
+			if backup != nil {
+				if _, err := os.Stat(backup.Model); err == nil {
+					return ""
+				}
+			}
+			return meeting.WaitSTTModel
 		},
 		Before: func(ctx context.Context) error { return d.waitQuiet(ctx, func() {}) },
 		Log:    d.log,
@@ -708,6 +714,7 @@ func (d *Daemon) initMeetings() {
 		// Without unified memory the recognizer runs on the CPU, far slower than
 		// real time, and one call holds it for dictation too: short pieces.
 		PieceSeconds: d.pieceSeconds(),
+		PackSelected: func() bool { return d.Cfg.Route().Pack != nil },
 		// The glossary, loaded once per meeting: a pair filed while a meeting
 		// transcribes applies from the next one.
 		Correct: func() (func(string) string, []string) {
@@ -1353,7 +1360,7 @@ func (d *Daemon) notesStatus() notesStatus {
 			// A foreign listener holds the port: the app shows the same reason
 			// as for a configured collision, and the meetings wait.
 			out.Available, out.ReasonCode = false, config.NotesReasonPortBlocked
-			out.Reason = fmt.Sprintf("The notes port %d is taken by another program; set OX_SAY_NOTES_PORT to a free port.", d.Cfg.NotesPort)
+			out.Reason = "The notes " + st.LastErr + "." // names the port that failed, which may be a moved one
 		}
 	}
 	if out.Available && out.ReasonCode == "" && d.notesMemWait.Load() > 0 {

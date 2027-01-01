@@ -45,6 +45,11 @@ type Daemon struct {
 	// STTServeArgs.
 	STTSup *engine.Supervisor
 
+	// PackSup supervises the resident ox-tinyasr server of the selected language pack; nil when STTSup is.
+	PackSup *engine.Supervisor
+
+	speech speechState // the pack download and the pack server's bookkeeping
+
 	// VoxSup supervises audiocpp_server (VoxCPM2); nil on a discrete card,
 	// see config.VoxCPM2Unavailable.
 	VoxSup *engine.Supervisor
@@ -253,10 +258,15 @@ type Daemon struct {
 	designing    atomic.Int64
 	transcribing atomic.Int64
 
+	rec recognizerState // the resident server's recognizer and the backup's bookkeeping
+
 	// sessSeen is the daemon's mirror of the resident STT server's open
 	// sessions (they live inside the server's process): id → last traffic.
 	sessMu   sync.Mutex
 	sessSeen map[string]time.Time
+	// sessInfo is what the daemon keeps of a session beyond its clock: the server that holds it and, for a language
+	// pack without English, its audio and segments.
+	sessInfo map[string]*sttSession
 }
 
 // New builds the supervisor (reaping any orphaned engine) and the voice
@@ -291,7 +301,12 @@ func sttStartupTimeout(d time.Duration) time.Duration {
 // there is no lease and room for both engines: the server decodes on the
 // GPU unless OX_SAY_STT_GPU=off.
 func STTServeArgs(cfg *config.Config, port int) []string {
-	args := []string{"--serve", "--port", strconv.Itoa(port), "-m", cfg.STTModel}
+	main, _ := cfg.Recognizers()
+	return sttServeArgs(cfg, port, main)
+}
+
+func sttServeArgs(cfg *config.Config, port int, r config.Recognizer) []string {
+	args := []string{"--serve", "--port", strconv.Itoa(port), "-m", r.Model}
 	if !cfg.UnifiedMemory() || cfg.STTGPU == config.STTGPUOff {
 		args = append(args, "-ng")
 	}
@@ -326,7 +341,9 @@ func newDaemon(cfg *config.Config, logger *slog.Logger, tune, tuneSTT, tuneVox, 
 		log:      logger,
 		gpu:      engine.NewGPULease(),
 		sessSeen: map[string]time.Time{},
+		sessInfo: map[string]*sttSession{},
 	}
+	d.speech.warmCtx, d.speech.warmCancel = context.WithCancel(context.Background())
 	store.SetTranscriber(d.voiceWords)
 	// Single-instance lock: taken BEFORE the supervisor reaps orphaned
 	// engines so a second daemon on the same home cannot kill the first
@@ -366,6 +383,8 @@ func newDaemon(cfg *config.Config, logger *slog.Logger, tune, tuneSTT, tuneVox, 
 		ec.GPU = d.gpu
 	}
 	logger.Info("gpu memory model", slog.Bool("unified", cfg.UnifiedMemory()))
+	main, _ := cfg.Recognizers()
+	logger.Info("speech recognizer", slog.String("main", main.ID), slog.Any("languages", cfg.STTLanguages))
 	if tune != nil {
 		tune(&ec)
 	}
@@ -389,8 +408,10 @@ func newDaemon(cfg *config.Config, logger *slog.Logger, tune, tuneSTT, tuneVox, 
 			LogDir:         cfg.EngineLogDir,
 			PidPath:        filepath.Join(cfg.RunDir(), "stt.pid"),
 			Logger:         logger,
-			// GPU or CPU per the memory model; see STTServeArgs.
-			Args: func(port int) []string { return STTServeArgs(cfg, port) },
+			// GPU or CPU per the memory model; see STTServeArgs. Args and BinFunc pick the recognizer per spawn.
+			Args:     d.sttSpawnArgs,
+			BinFunc:  d.sttSpawnBin,
+			ReapBins: func() []string { return []string{cfg.STTBin, cfg.STTGigaAMBin} },
 		}
 		if tuneSTT != nil {
 			tuneSTT(&sc)
@@ -402,12 +423,36 @@ func newDaemon(cfg *config.Config, logger *slog.Logger, tune, tuneSTT, tuneVox, 
 			return nil, err
 		}
 		d.STTSup = ssup
+		// A Config literal (tests) may name no pack binary: then there is no pack server.
+		if cfg.STTPackBin != "" {
+			pc := sc
+			pc.Name, pc.LogName, pc.Port = "stt-pack", "stt-pack.log", cfg.STTPackPort
+			pc.PortPinned, pc.PortVar = cfg.STTPackPortSet, "OX_SAY_STT_PACK_PORT"
+			pc.Reserved = cfg.OtherPorts("OX_SAY_STT_PACK_PORT")
+			pc.PidPath = filepath.Join(cfg.RunDir(), "stt-pack.pid")
+			pc.Bin, pc.Args, pc.BinFunc, pc.ReapBins = cfg.STTPackBin, d.packSpawnArgs, nil, nil
+			pc.ExtraFiles = nil
+			if tuneSTT != nil {
+				tuneSTT(&pc)
+			}
+			psup, err := engine.New(pc)
+			if err != nil {
+				sup.Shutdown()
+				ssup.Shutdown()
+				_ = lockF.Close()
+				return nil, err
+			}
+			d.PackSup = psup
+		}
 	}
 	if cfg.UnifiedMemory() {
 		if d.VoxSup, err = newVoxSupervisor(cfg, logger, tuneVox); err != nil {
 			sup.Shutdown()
 			if d.STTSup != nil {
 				d.STTSup.Shutdown()
+			}
+			if d.PackSup != nil {
+				d.PackSup.Shutdown()
 			}
 			_ = lockF.Close()
 			return nil, err
@@ -545,25 +590,11 @@ func (d *Daemon) engineBase(ctx context.Context) (base string, release func(), e
 	return base, func() { g.Release(); leave() }, nil
 }
 
-// sttServer is the Options.Server closure for the resident ox-stt server —
+// sttServer is the Options.Server closure for the resident server —
 // same acquire-then-ready shape as engineBase, but the release func travels
 // with the URL so stt can drop the guard once the response body is read.
 func (d *Daemon) sttServer(ctx context.Context) (base string, release func(), err error) {
-	// A server cooling down after a crash or a failed start would make this
-	// caller sleep out the rest of the restart backoff inside EnsureReady —
-	// under stt's serialization sem, so every queued dictation would pay it
-	// too. The CLI fallback is cheaper; the first request past the window
-	// still launches the next start attempt, so recovery is automatic.
-	if b := d.STTSup.Backoff(); b > 0 {
-		return "", nil, fmt.Errorf("stt server cooling down (%s)", b)
-	}
-	g := d.STTSup.Acquire()
-	base, err = d.STTSup.EnsureReady(ctx)
-	if err != nil {
-		g.Release()
-		return "", nil, err
-	}
-	return base, g.Release, nil
+	return d.sttReady(ctx)
 }
 
 // AddVoice persists a voice and registers it into the child when the engine
@@ -860,6 +891,10 @@ type statusSummary struct {
 	// STTServer is the resident ox-stt server's engine.Status, or
 	// {"state":"off"} when OX_SAY_STT_SERVER=off.
 	STTServer any `json:"stt_server"`
+	// STTPackServer is the language pack server's, or {"state":"off"}.
+	STTPackServer any `json:"stt_pack_server"`
+	// Recognizer is which speech model answers, its backup and why the backup does.
+	Recognizer recognizerStatus `json:"recognizer"`
 	// VoxCPM2 is the studio-voice engine: available or not (with the reason
 	// in plain words), and its stopped/starting/ready state.
 	VoxCPM2 voxCPM2Status `json:"voxcpm2"`
@@ -930,22 +965,29 @@ func (d *Daemon) Status() statusSummary {
 	if d.STTSup != nil {
 		sttServer = d.STTSup.Status()
 	}
+	var packServer any = map[string]string{"state": "off"}
+	if d.PackSup != nil {
+		packServer = d.PackSup.Status()
+	}
 	busy := d.busy()
 	enabled := d.codePacks()
+	recognizer, _ := d.Cfg.Recognizers()
 	return statusSummary{
-		Engine:      d.Sup.Status(),
-		STTServer:   sttServer,
-		VoxCPM2:     d.voxStatus(),
-		Notes:       d.notesStatus(),
-		LLMEndpoint: d.llmStatus(),
-		VoiceClean:  d.cleanStatus(),
-		AEC:         d.aecStatus(),
-		Voices:      list,
+		Engine:        d.Sup.Status(),
+		STTServer:     sttServer,
+		STTPackServer: packServer,
+		Recognizer:    d.recognizerStatus(),
+		VoxCPM2:       d.voxStatus(),
+		Notes:         d.notesStatus(),
+		LLMEndpoint:   d.llmStatus(),
+		VoiceClean:    d.cleanStatus(),
+		AEC:           d.aecStatus(),
+		Voices:        list,
 		Config: map[string]any{
 			"addr":              d.Cfg.Addr,
 			"engine_port":       d.Cfg.EnginePort,
 			"engine_bin":        d.Cfg.EngineBin,
-			"stt_bin":           d.Cfg.STTBin,
+			"stt_bin":           recognizer.Bin,
 			"voxcpm2_bin":       d.Cfg.VoxCPM2Bin,
 			"notes_bin":         d.Cfg.NotesBin,
 			"diar_bin":          d.Cfg.DiarBin,
@@ -963,8 +1005,9 @@ func (d *Daemon) Status() statusSummary {
 			"home":              d.Cfg.Home,
 			"stt_server":        d.Cfg.STTServer,
 			"stt_port":          d.Cfg.STTPort,
+			"stt_pack_port":     d.Cfg.STTPackPort,
 			"stt_idle_stop_s":   d.Cfg.STTIdleStop.Seconds(),
-			"stt_model":         d.Cfg.STTModel,
+			"stt_model":         recognizer.Model,
 			"stt_vad_model":     d.Cfg.STTVADModel,
 			"tts_model":         d.Cfg.TTSModel,
 			// What a client uploading a file must stay inside: the per-transcription timeout and the upload cap,
@@ -996,6 +1039,7 @@ func (d *Daemon) Status() statusSummary {
 func (d *Daemon) Shutdown() {
 	d.StopMeetings()
 	d.StopNotesInstall()
+	d.stopSpeech()
 	d.stopTrialSup()
 	d.StopCleanInstall()
 	d.StopProducer()
@@ -1003,6 +1047,9 @@ func (d *Daemon) Shutdown() {
 	d.Sup.Shutdown()
 	if d.STTSup != nil {
 		d.STTSup.Shutdown()
+	}
+	if d.PackSup != nil {
+		d.PackSup.Shutdown()
 	}
 	if d.VoxSup != nil {
 		d.VoxSup.Shutdown()

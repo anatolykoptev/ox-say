@@ -4,6 +4,7 @@
 # GPU, CPU fallback):
 #   tts-server  from the pinned qwentts.cpp            (text-to-speech)
 #   ox-stt      from engine/stt on the pinned whisper.cpp (speech-to-text: Parakeet, Whisper)
+#   ox-gigaam   from engine/stt on the pinned transcribe.cpp, own ggml (speech-to-text: GigaAM-v4)
 #   ox-align    from engine/align on the pinned whisper.cpp (wav2vec2 CTC emissions)
 #   audiocpp_server from the pinned audio.cpp, arm64, dist build or OX_SAY_WITH_VOXCPM2=1 (VoxCPM2 quality text-to-speech)
 #   ox-llm      from the pinned llama.cpp's llama-server, own ggml (meeting notes: Qwen3.5 GGUF)
@@ -18,7 +19,7 @@
 #
 # Usage: [OX_SAY_ONLY=stt|aec] [OX_SAY_WITH_AEC=1] engine/build.sh [work-dir]  (default: build/engine)
 # Output: <work-dir>/out/{tts-server,ox-stt,ox-align,ox-llm,ox-diar (arm64),ox-clean,audiocpp_server (arm64),ox-aec (OX_SAY_WITH_AEC=1),
-#                        each <bin>.metallib (+<bin>-tensor.metallib on a
+#                        ox-gigaam, ox-tinyasr (with Rust), each <bin>.metallib (+<bin>-tensor.metallib on a
 #                        macOS 26 SDK) when the Metal toolchain is present,
 #                        licenses/, pins.env (the repo and commit pins this build used)}
 set -euo pipefail
@@ -32,6 +33,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/want-diar.sh"
 # shellcheck source=want-aec.sh
 . "$here/want-aec.sh"
+# shellcheck source=want-tinyasr.sh
+. "$here/want-tinyasr.sh"
 # shellcheck source=lib-check.sh
 . "$here/lib-check.sh"
 
@@ -326,7 +329,7 @@ mkdir -p "$out/licenses"
 # An interrupted build must not leave the previous build's pins next to new binaries; the stamp is written last.
 rm -f "$out/pins.env"
 
-# OX_SAY_ONLY=stt builds ox-stt alone (the Parakeet spike, eval harness): everything before and after the
+# OX_SAY_ONLY=stt builds ox-stt and ox-gigaam alone (the Parakeet spike, eval harness): everything before and after the
 # ox-stt block is skipped. OX_SAY_ONLY=aec likewise builds ox-aec alone. Never set for a release build.
 only_stt=0
 if [ "${OX_SAY_ONLY:-}" = stt ]; then only_stt=1; fi
@@ -442,6 +445,60 @@ check_dist "$out/ox-stt"
 check_patched "$out/ox-stt"
 cp "$stt/LICENSE" "$out/licenses/whisper.cpp.LICENSE"
 echo "built $out/ox-stt"
+
+# --- ox-gigaam (the ox-stt server source on transcribe.cpp, which vendors its own ggml) ---
+# GigaAM-v4. Metal on Apple Silicon, CPU on x86_64 (transcribe.cpp's own default, forced here). The ggml patches
+# are the ones every engine needs for a metallib of its own (0003) with the bf16 kernels (0005); patches/transcribe
+# carries the tensor metallib's deployment flags (patches/ggml/0004 does not apply to this ggml). The other ggml
+# patches fix kernels of an older ggml. httplib is the header whisper.cpp's tree vendors. All apply to ggml/.
+gg="$work/transcribe.cpp"
+gg_patches() {
+    printf '%s\n' "$here/patches/ggml/0003-metal-per-binary-metallib.patch" "$here/patches/ggml/0005-metallib-bf16-kernels.patch" \
+        "$here/patches/transcribe/0001-metallib-tensor-deployment-flags.patch"
+}
+stamp=$( { echo "$TRANSCRIBE_REPO $TRANSCRIBE_COMMIT"; gg_patches | stamp_patches; } | shasum -a 256 | cut -d' ' -f1)
+if ! fresh "$gg" "$stamp"; then
+    rm -rf "$gg"
+    git clone --quiet "$TRANSCRIBE_REPO" "$gg"
+    git -C "$gg" checkout --quiet "$TRANSCRIBE_COMMIT"
+    actual=$(git -C "$gg" rev-parse HEAD)
+    if [ "$actual" != "$TRANSCRIBE_COMMIT" ]; then
+        echo "transcribe.cpp is $actual, expected the commit $TRANSCRIBE_COMMIT" >&2
+        exit 1
+    fi
+    printf '%s\n' "$here/patches/ggml/0003-metal-per-binary-metallib.patch" "$here/patches/ggml/0005-metallib-bf16-kernels.patch" |
+        while read -r p; do git -C "$gg" apply --directory=ggml "$p"; done
+    # patches/transcribe are written against the tree root
+    git -C "$gg" apply "$here/patches/transcribe/0001-metallib-tensor-deployment-flags.patch"
+    echo "$stamp" > "$gg/.ox-say-stamp"
+fi
+grep -q 'getenv("GGML_METAL_DEVICES")' "$gg/ggml/src/ggml-metal/ggml-metal.cpp" || {
+    echo "engine/build.sh: the pinned ggml no longer reads GGML_METAL_DEVICES; ox-gigaam -ng would compile Metal again (#37)" >&2
+    exit 1
+}
+include_copy "$gg/ggml" "$work/ggml-include-gigaam"
+set_cmake_flags "$work/ggml-include-gigaam"
+gg_metal=ON
+if [ "$arch" = x86_64 ]; then gg_metal=OFF; fi
+cmake -S "$here/stt" -B "$work/gigaam-build-$arch" -DTRANSCRIBE_SRC="$gg" -DHTTPLIB_DIR="$stt/examples/server" \
+    "${cmake_flags[@]}" -DTRANSCRIBE_METAL="$gg_metal" > "$work/gigaam-configure.log"
+cmake --build "$work/gigaam-build-$arch" --target ox-gigaam -j "$jobs" > "$work/gigaam-build.log"
+cp "$work/gigaam-build-$arch/ox-gigaam" "$out/ox-gigaam"
+if [ -n "$metal_lib" ] && [ "$gg_metal" = ON ]; then
+    build_metal_lib "$here/stt" "$work/gigaam-metallib-$arch" -DTRANSCRIBE_SRC="$gg" -DHTTPLIB_DIR="$stt/examples/server" \
+        -DTRANSCRIBE_METAL=ON
+    copy_metal_libs "$work/gigaam-metallib-$arch/bin" ox-gigaam
+fi
+strip -x "$out/ox-gigaam"
+check_static "$out/ox-gigaam"
+check_dist "$out/ox-gigaam"
+# A CPU-only build (x86_64) carries no Metal code to check.
+if [ "$gg_metal" = ON ]; then
+    check_patched "$out/ox-gigaam"
+fi
+cp "$gg/LICENSE" "$out/licenses/transcribe.cpp.LICENSE"
+cp "$gg/THIRD-PARTY-LICENSES.md" "$out/licenses/transcribe.cpp.THIRD-PARTY-LICENSES.md"
+echo "built $out/ox-gigaam"
 if [ "$only_stt" = 1 ]; then exit 0; fi
 
 # --- ox-align (same whisper.cpp tree as ox-stt; only ggml is linked) ---
@@ -457,6 +514,25 @@ check_static "$out/ox-align"
 check_dist "$out/ox-align"
 check_patched "$out/ox-align"
 echo "built $out/ox-align"
+
+# --- ox-tinyasr (TinyASR language packs): libtinyasr plus the ox-stt server source and whisper.cpp's Silero VAD ---
+# CPU only, so no Metal in this binary. The library chooses its CPU kernels at run time (i8mm, AVX-512), so the
+# binary holds instructions past the distribution baseline by design and check_dist does not apply to it.
+if want_tinyasr "$out"; then
+    build_tinyasr_lib "$here" "$work" "$arch"
+    set_cmake_flags "$work/ggml-include-stt"
+    cmake -S "$here/stt" -B "$work/tinyasr-build-$arch" -DWHISPER_SRC="$stt" -DWHISPER_BUILD_TESTS=OFF \
+        -DWHISPER_BUILD_EXAMPLES=OFF -DTINYASR_LIB="$tinyasr_lib" -DTINYASR_INCLUDE="$tinyasr_src/include" \
+        -DTINYASR_GEN_DIR="$tinyasr_gen" "${cmake_flags[@]}" -DGGML_METAL=OFF -DGGML_BLAS=OFF \
+        > "$work/tinyasr-configure.log"
+    cmake --build "$work/tinyasr-build-$arch" --target ox-tinyasr -j "$jobs" > "$work/tinyasr-build.log"
+    cp "$work/tinyasr-build-$arch/ox-tinyasr" "$out/ox-tinyasr"
+    strip -x "$out/ox-tinyasr"
+    check_static "$out/ox-tinyasr"
+    cp "$tinyasr_src/LICENSE" "$out/licenses/tinyasr.LICENSE"
+    cp "$here/tinyasr/silero-vad.LICENSE" "$out/licenses/silero-vad.LICENSE"
+    echo "built $out/ox-tinyasr"
+fi
 
 # --- ox-llm (llama.cpp's llama-server; the meeting-notes model server) ---
 # llama.cpp carries its own ggml, so this engine takes none of engine/patches/ggml

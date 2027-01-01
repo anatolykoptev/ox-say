@@ -1,5 +1,17 @@
 // ox-stt: speech-to-text with word timings, JSON out. Parakeet TDT (default) or Whisper via whisper.cpp.
 //
+//   ox-gigaam is this same source built against transcribe.cpp (-DOX_STT_GIGAAM): GigaAM-v4, the same HTTP
+//   contract, sessions and JSON ("engine":"gigaam", word "p" 0: the port reports none), --engine gigaam only,
+//   the CLI takes --vad too (a clip with no speech prints empty text),
+//   default --chunk-s 1800 (the library windows long audio itself); terms (--terms-stdin, X-Ox-Terms, a session body) are accepted and ignored.
+//
+//   ox-tinyasr is this same source built against TinyASR (-DOX_STT_TINYASR): one language pack (-m, unpacked
+//   .tzf), the same HTTP contract, sessions and JSON ("engine":"tinyasr", word "p" 0: the library reports none),
+//   --engine tinyasr only; terms are accepted and ignored. -l <code> is the user's own language (required by a pack
+//   with more than one), also with --serve; --lid <tinylid.bin> makes it choose between that language and English
+//   for each decode. "language" then names what was heard ("en" or the own language); a session's finish answer
+//   and segments carry it too.
+//
 //   ox-stt -m <model> -f <16 kHz mono WAV> [--engine parakeet|whisper] [-l lang] [--prompt text]
 //          [-t threads] [-ng] [--chunk-s 30] [-o out.json] [-v]
 //
@@ -50,11 +62,14 @@
 //                                 200 with the same fields plus "done":true and the whole "text";
 //                                 500 "decode failed" (the session is deleted) after a decode
 //                                 failure, 504 when the 60 s drain bound is hit. Re-decode at
-//                                 release (#88): a session that was cut (more than one segment)
-//                                 and whose audio fits --redecode-max-s (15; 0 disables) is
+//                                 release (#88): a session that was cut (more than one segment),
+//                                 whose audio fits --redecode-max-s (15; 0 disables) and whose
+//                                 segments are not in two alphabets (redecode.h; two
+//                                 alphabets keep the streamed text, one stderr line) is
 //                                 decoded once more whole, through the same padded decode path
 //                                 as /transcribe, and that text answers as "text" with
-//                                 "redecoded":true; a failed or empty re-decode, or one that
+//                                 "redecoded":true (ox-tinyasr adds "redecoded_words",
+//                                 that text's own timing); a failed or empty re-decode, or one that
 //                                 dropped part of a segment (redecode.h), answers the
 //                                 streamed text instead (one stderr line says why). The
 //                                 re-decode also needs the session's own measured decode speed
@@ -74,9 +89,6 @@
 // Parakeet runs on chunks of at most --chunk-s seconds, cut at the quietest 10 ms frame near the end of
 // each window: one graph per chunk keeps every GPU command buffer short (a GPU that drives the display
 // is killed by the macOS watchdog after a few seconds) and the encoder's attention cost linear in length.
-#include "parakeet.h"
-#include "whisper.h"
-
 #include "../common/wav_reader.h"
 #include "boost.h"
 #include "terms_wire.h"
@@ -111,11 +123,40 @@ namespace {
 
 constexpr int SR = 16000;
 
+// The recognizer this binary is built around. The server, sessions, CLI and JSON below are shared; only the
+// model load, the decode, the boost plan and the VAD calls differ, in backend_parakeet.h (ox-stt, on
+// whisper.cpp), backend_gigaam.h (ox-gigaam, on transcribe.cpp: two ggml copies cannot share a process) and
+// backend_tinyasr.h (ox-tinyasr, on libtinyasr with the Silero VAD of whisper.cpp).
+#if defined(OX_STT_TINYASR)
+constexpr const char * kEngine = "tinyasr";
+constexpr double kDefaultChunkS = 30.0;  // unused: the library windows long audio itself
+constexpr bool kTakesLanguage = true;
+constexpr bool kCliTakesVad = false;  // no one-shot speech check: a run with --vad stays with the server
+bool engine_ok(const std::string & e) { return e == kEngine; }
+#elif defined(OX_STT_GIGAAM)
+constexpr const char * kEngine = "gigaam";
+constexpr bool         kCliTakesVad = true;  // the one-shot speech check (words.h)
+// transcribe.cpp encodes GigaAM past its 25 s window in overlapping windows and decodes them in one pass, which
+// scored better on an 11-minute file (WER 2.0%) than cutting it here (2.3-3.8% at 20-30 s). The cut only bounds
+// one decode's memory on recordings of hours.
+constexpr double kDefaultChunkS = 1800.0;
+constexpr bool kTakesLanguage = false;
+bool engine_ok(const std::string & e) { return e == kEngine; }
+#else
+constexpr const char * kEngine = "parakeet";
+constexpr bool         kCliTakesVad = false;
+constexpr double kDefaultChunkS = 30.0;
+constexpr bool kTakesLanguage = false;
+bool engine_ok(const std::string & e) { return e == kEngine || e == "whisper"; }
+#endif
+
 using word = edge_pad::word;  // {w, s, e, p}
 
 struct segment {
     double s, e;
     std::string text;
+    std::string lang;  // the language it was heard as; only ox-tinyasr says it
+    bool unheard = false;  // speech nothing was written for, its text empty; only ox-tinyasr reports it
 };
 
 // A decoded token as the boost reports it: raw (unboosted) probability, and whether the boost changed it.
@@ -128,6 +169,7 @@ struct token_rec {
 
 struct result {
     std::string language;
+    std::string want_language;  // input: ox-tinyasr decodes the whole buffer in it (the finish re-decode)
     std::vector<segment> segments;
     std::vector<word> words;
     bool has_tokens = false;  // set when a boost graph was active; the JSON then carries "tokens"
@@ -136,11 +178,12 @@ struct result {
 };
 
 struct args {
-    std::string model, file, out, engine = "parakeet", lang, prompt, vad;
+    std::string model, file, out, engine = kEngine, lang, prompt, vad;
+    std::string lid;  // ox-tinyasr only: the language identification model
     int threads = 6;
     bool gpu = true, verbose = false, serve = false;
     int port = 0;  // set to a valid 1..65535 value by parse, or flagged invalid
-    double chunk_s = 30.0;
+    double chunk_s = kDefaultChunkS;
     double redecode_max_s = 15.0;  // --serve only: re-decode at finish, 0 disables
     double redecode_budget_ms = 500.0;  // --serve only: re-decode only if predicted to fit, 0 disables
     bool terms_stdin = false;  // CLI only: read boost terms from stdin
@@ -154,6 +197,7 @@ void usage(const char * argv0) {
             "       %s -m parakeet-model -f audio.wav --terms-stdin [--boost-alpha 1]   (terms on stdin)\n"
             "       %s --serve -m model --port port [--vad silero-vad.bin] [-t threads] [-ng]\n"
             "          [--chunk-s 30] [--redecode-max-s 15] [--redecode-budget-ms 500] [-v]\n"
+            "ox-tinyasr: -m pack.tzf -l own-language [--lid tinylid.bin], also with --serve\n"
             "audio must be a 16 kHz mono WAV (PCM16 or float32): ffmpeg -i in -ar 16000 -ac 1 out.wav\n"
             "--vad enables the /sessions routes: POST /sessions, then raw little-endian float32\n"
             "mono 16 kHz PCM chunks to /sessions/<id>/audio, POST /sessions/<id>/finish or\n"
@@ -182,6 +226,8 @@ bool parse(int argc, char ** argv, args & a) {
             if (!next(a.engine)) return false;
         } else if (k == "-l" || k == "--language") {
             if (!next(a.lang)) return false;
+        } else if (kTakesLanguage && k == "--lid") {
+            if (!next(a.lid)) return false;
         } else if (k == "--prompt") {
             if (!next(a.prompt)) return false;
         } else if (k == "-t" || k == "--threads") {
@@ -220,20 +266,20 @@ bool parse(int argc, char ** argv, args & a) {
             return false;
         }
     }
-    if (a.model.empty() || (a.engine != "parakeet" && a.engine != "whisper") ||
+    if (a.model.empty() || !engine_ok(a.engine) ||
         !std::isfinite(a.chunk_s) || a.chunk_s < 5.0 || !std::isfinite(a.redecode_max_s) ||
         a.redecode_max_s < 0.0 || !std::isfinite(a.redecode_budget_ms) || a.redecode_budget_ms < 0.0) {
         return false;
     }
-    if ((a.terms_stdin || a.boost_alpha != 0.0f) && (a.serve || a.engine != "parakeet")) {
-        return false;  // boosting is a parakeet CLI feature for now
+    if ((a.terms_stdin || a.boost_alpha != 0.0f) && (a.serve || a.engine != kEngine)) {
+        return false;  // boost flags are CLI only; ox-gigaam accepts and ignores them
     }
     if (a.serve) {
-        // serve mode is parakeet only and takes audio over HTTP, not from flags
-        return a.engine == "parakeet" && a.file.empty() && a.out.empty() && a.lang.empty() &&
+        // serve mode never runs whisper and takes audio over HTTP, not from flags
+        return a.engine == kEngine && a.file.empty() && a.out.empty() && (kTakesLanguage || a.lang.empty()) &&
                a.prompt.empty() && a.port >= 1 && a.port <= 65535;
     }
-    return a.port == 0 && !a.file.empty() && a.vad.empty();
+    return a.port == 0 && !a.file.empty() && (a.vad.empty() || kCliTakesVad);
 }
 
 // 16 kHz mono PCM16 or float32 WAV -> float samples (the reader ox-align shares: engine/common/wav_reader.h)
@@ -287,114 +333,6 @@ std::vector<size_t> chunk_bounds(const std::vector<float> & x, size_t max_len) {
     return b;
 }
 
-void no_log(ggml_log_level, const char *, void *) {}
-
-// Loads the model and checks --chunk-s against its audio context once; the returned context is
-// reused for every decode (CLI: one run; --serve: one per request).
-parakeet_context * load_parakeet(const args & a, std::string & err) {
-    parakeet_context_params cp = parakeet_context_default_params();
-    cp.use_gpu = a.gpu;
-    parakeet_context * ctx = parakeet_init_from_file_with_params(a.model.c_str(), cp);
-    if (!ctx) {
-        err = "failed to load parakeet model " + a.model;
-        return nullptr;
-    }
-    // Longer chunks than the model's audio context take parakeet's dynamic-encoder path, whose segment
-    // times are in encoder frames (80 ms), not mel frames; stay on the fixed-context path.
-    // A chunk of n samples has n/160 + 1 mel frames: at most n_audio_ctx - 1 hops, i.e. 49.99 s,
-    // and decode_parakeet adds an edge pad on both sides of every chunk (edge_pad.h): 47.99 s.
-    const double max_s = (parakeet_n_audio_ctx(ctx) - 1) / 100.0 - 2.0 * edge_pad::kPadSamples / SR;
-    if (a.chunk_s > max_s) {
-        parakeet_free(ctx);
-        char msg[96];
-        snprintf(msg, sizeof(msg), "--chunk-s must be at most %.2f s for this model", max_s);
-        err = msg;
-        return nullptr;
-    }
-    return ctx;
-}
-
-// Hooks of one chunk's decode: the boost run is reset when the encoder starts, advanced on every emitted
-// token and asked for the bias at every step that would emit one.
-bool boost_encoder_begin(parakeet_context *, parakeet_state *, void * ud) {
-    static_cast<oxstt::boost::run *>(ud)->reset();
-    return true;
-}
-void boost_new_token(parakeet_context *, parakeet_state *, const parakeet_token_data * d, void * ud) {
-    static_cast<oxstt::boost::run *>(ud)->on_token(d->id);
-}
-void boost_token_bias(parakeet_context *, parakeet_state *, const float * logits, float * bias, int n_vocab,
-                      void * ud) {
-    static_cast<oxstt::boost::run *>(ud)->fill(logits, bias, n_vocab);
-}
-
-// graph: optional boost graph (null = today's decode, byte for byte), applied with weight alpha.
-bool decode_parakeet(parakeet_context * ctx, const args & a, const std::vector<float> & x, result & r,
-                     std::string & err, const std::shared_ptr<const oxstt::boost::graph> & graph = nullptr,
-                     float alpha = 0.0f) {
-    const std::vector<size_t> b = chunk_bounds(x, (size_t) (a.chunk_s * SR));
-    std::vector<float> padded;
-    for (size_t c = 0; c + 1 < b.size(); ++c) {
-        const double off = (double) b[c] / SR;
-        const size_t n   = b[c + 1] - b[c];
-        // Edge context (#123, edge_pad.h): decode noise | chunk | noise and map the tokens back.
-        // A chunk with no frame above the silence floor is decoded as it is, so silence stays empty.
-        edge_pad::layout lay;
-        const bool    is_padded = edge_pad::pad(x.data() + b[c], n, padded, lay);
-        const float * in        = is_padded ? padded.data() : x.data() + b[c];
-        const int     n_in      = (int) (is_padded ? padded.size() : n);
-        parakeet_full_params fp = parakeet_full_default_params(PARAKEET_SAMPLING_GREEDY);
-        fp.n_threads  = a.threads;
-        fp.no_context = true;
-        std::unique_ptr<oxstt::boost::run> brun;  // one run per chunk: parakeet_full restarts the decoder
-        if (graph) {
-            brun = std::make_unique<oxstt::boost::run>(graph, alpha);
-            fp.encoder_begin_callback           = boost_encoder_begin;
-            fp.encoder_begin_callback_user_data = brun.get();
-            fp.new_token_callback               = boost_new_token;
-            fp.new_token_callback_user_data     = brun.get();
-            fp.token_bias_callback              = boost_token_bias;
-            fp.token_bias_callback_user_data    = brun.get();
-        }
-        if (parakeet_full(ctx, fp, in, n_in) != 0) {
-            err = "parakeet failed on chunk " + std::to_string(c) + " at " + std::to_string(off) + " s";
-            return false;
-        }
-        const double end = (double) b[c + 1] / SR;
-        size_t n_tok = 0;
-        r.has_tokens = r.has_tokens || brun != nullptr;
-        int n_dropped = 0;  // tokens the decoder made out of a pad alone
-        for (int i = 0; i < parakeet_full_n_segments(ctx); ++i) {
-            std::vector<edge_pad::token> toks;
-            for (int j = 0; j < parakeet_full_n_tokens(ctx, i); ++j) {
-                const parakeet_token_data d = parakeet_full_get_token_data(ctx, i, j);
-                toks.push_back({ parakeet_full_get_token_text(ctx, i, j), d.t0, d.t1, d.p, d.is_word_start });
-                if (brun) {
-                    // d.p is the raw probability (the hook keeps the logits unbiased); the run recorded,
-                    // in emission order, which tokens the bias changed
-                    const size_t k = n_tok++;
-                    const bool agrees = k < brun->ids().size() && brun->ids()[k] == d.id;
-                    if (!agrees) {
-                        fprintf(stderr, "ox-stt: boost record out of step with the decode at token %zu\n", k);
-                    }
-                    r.tokens.push_back({ d.id, toks.back().piece, d.p, agrees && brun->changed()[k] });
-                }
-            }
-            const edge_pad::segment_result sr = edge_pad::map_segment(
-                toks, parakeet_full_get_segment_text(ctx, i), parakeet_full_get_segment_t0(ctx, i),
-                parakeet_full_get_segment_t1(ctx, i), is_padded ? &lay : nullptr, off, end, r.words);
-            n_dropped += sr.n_dropped;
-            if (sr.keep) {
-                r.segments.push_back({ sr.s, sr.e, sr.text });
-            }
-        }
-        if (n_dropped > 0) {
-            fprintf(stderr, "ox-stt: chunk at %.2f s: dropped %d token(s) decoded from the edge pad\n", off, n_dropped);
-        }
-    }
-    return true;
-}
-
 // One request's boost: the graph, the spoken->written speller built from the same terms, and alpha. Empty
 // (graph == nullptr) means decode without boosting.
 struct boost_plan {
@@ -403,25 +341,17 @@ struct boost_plan {
     float alpha = 0.0f;
 };
 
-// Builds a plan from parsed wire terms. Fail-open: no terms, alpha 0 or a list nothing of which the
-// vocabulary can spell give an empty plan; diagnostics carry counts and line numbers, never term text.
-boost_plan make_plan(parakeet_context * ctx, const std::vector<oxstt::boost::term> & terms, float alpha) {
-    boost_plan p;
-    if (!(alpha > 0.0f) || terms.empty()) return p;
-    oxstt::boost::vocab_view v;
-    v.n_vocab = parakeet_n_vocab(ctx);
-    v.piece   = [ctx](int i) { return parakeet_token_to_str(ctx, i); };
-    std::vector<std::string> skipped;
-    const auto t_build = std::chrono::steady_clock::now();
-    p.graph = oxstt::boost::graph::build(terms, v, oxstt::boost::params{}, &skipped);
-    p.sp    = std::make_shared<const oxstt::boost::speller>(terms);
-    fputs(oxstt::boost::skip_report(skipped).c_str(), stderr);
-    // counts and time only, never the terms; one line per list actually built (an unchanged list is cached)
-    fprintf(stderr, "ox-stt: boost: graph of %zu term(s) built in %.1f ms\n", terms.size(),
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_build).count());
-    p.alpha = alpha;
-    return p;
-}
+}  // namespace
+
+#if defined(OX_STT_TINYASR)
+#include "backend_tinyasr.h"
+#elif defined(OX_STT_GIGAAM)
+#include "backend_gigaam.h"
+#else
+#include "backend_parakeet.h"
+#endif
+
+namespace {
 
 // The last list built: an unchanged list (same text, same alpha) reuses its graph. One entry is enough, the
 // daemon sends the same glossary with every request until the glossary file changes.
@@ -432,7 +362,7 @@ struct plan_cache {
 };
 
 // Wire (session body or header) -> plan. nullptr wire (nothing sent) and every refusal give an empty plan.
-boost_plan plan_from_wire(parakeet_context * ctx, plan_cache & pc, const oxstt::boost::wire * w) {
+boost_plan plan_from_wire(model_t * ctx, plan_cache & pc, const oxstt::boost::wire * w) {
     if (!w) return {};
     const std::string key = std::to_string(w->alpha) + "\n" + w->lines;
     {
@@ -460,76 +390,6 @@ void apply_plan(result & r, const boost_plan & p) {
     // form ("Окс Сей") is mapped in the segment and text above but its words keep the decoder's spelling. The app
     // reads "text"; the per-word timings stay exactly what the decoder emitted.
     for (word & w : r.words) w.w = p.sp->map(w.w);
-}
-
-bool run_parakeet(const args & a, const std::vector<float> & x, result & r, std::string & err,
-                  const std::vector<oxstt::boost::term> & terms = {}) {
-    parakeet_context * ctx = load_parakeet(a, err);
-    if (!ctx) {
-        return false;
-    }
-    const boost_plan plan = make_plan(ctx, terms, a.boost_alpha);
-    const auto t_dec = std::chrono::steady_clock::now();
-    const bool ok = decode_parakeet(ctx, a, x, r, err, plan.graph, plan.alpha);
-    if (ok) apply_plan(r, plan);
-    if (a.verbose) {
-        fprintf(stderr, "ox-stt: decode_ms=%.1f\n",
-                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_dec).count());
-    }
-    parakeet_free(ctx);
-    return ok;
-}
-
-bool run_whisper(const args & a, const std::vector<float> & x, result & r, std::string & err) {
-    whisper_context_params cp = whisper_context_default_params();
-    cp.use_gpu    = a.gpu;
-    cp.flash_attn = true;
-    whisper_context * ctx = whisper_init_from_file_with_params(a.model.c_str(), cp);
-    if (!ctx) {
-        err = "failed to load whisper model " + a.model;
-        return false;
-    }
-    whisper_full_params fp = whisper_full_default_params(WHISPER_SAMPLING_BEAM_SEARCH);
-    fp.n_threads        = a.threads;
-    fp.beam_search.beam_size = 5;
-    fp.greedy.best_of   = 5;
-    fp.language         = a.lang.empty() ? "auto" : a.lang.c_str();
-    fp.detect_language  = false;
-    fp.initial_prompt   = a.prompt.empty() ? nullptr : a.prompt.c_str();
-    fp.token_timestamps = true;
-    fp.max_len          = 1;  // one segment per word
-    fp.split_on_word    = true;
-    fp.print_progress   = false;
-    fp.print_realtime   = false;
-    fp.print_timestamps = false;
-    if (whisper_full(ctx, fp, x.data(), (int) x.size()) != 0) {
-        whisper_free(ctx);
-        err = "whisper failed";
-        return false;
-    }
-    r.language = whisper_lang_str(whisper_full_lang_id(ctx));
-    for (int i = 0; i < whisper_full_n_segments(ctx); ++i) {
-        const double s = whisper_full_get_segment_t0(ctx, i) / 100.0;
-        const double e = whisper_full_get_segment_t1(ctx, i) / 100.0;
-        std::string t = whisper_full_get_segment_text(ctx, i);
-        const size_t first = t.find_first_not_of(' ');
-        t = first == std::string::npos ? "" : t.substr(first);
-        if (t.empty()) {
-            continue;
-        }
-        double p = 0;
-        int n = 0;
-        for (int j = 0; j < whisper_full_n_tokens(ctx, i); ++j) {
-            if (whisper_full_get_token_id(ctx, i, j) < whisper_token_eot(ctx)) {
-                p += whisper_full_get_token_p(ctx, i, j);
-                ++n;
-            }
-        }
-        r.words.push_back({ t, s, e, n ? p / n : 0.0 });
-        r.segments.push_back({ s, e, t });
-    }
-    whisper_free(ctx);
-    return true;
 }
 
 // length of the well-formed UTF-8 sequence at s[i] (RFC 3629: no overlongs, no surrogates,
@@ -613,6 +473,7 @@ std::string num(double v) {
 std::string result_json(const std::string & engine, const result & r, size_t n_samples, double elapsed) {
     std::string text;
     for (const segment & s : r.segments) {
+        if (s.text.empty()) continue;  // speech with nothing written for it
         text += (text.empty() ? "" : " ") + s.text;
     }
     std::string o = "{\"engine\":";
@@ -629,6 +490,10 @@ std::string result_json(const std::string & engine, const result & r, size_t n_s
     for (size_t i = 0; i < r.segments.size(); ++i) {
         o += (i ? "," : "") + std::string("{\"s\":") + num(r.segments[i].s) + ",\"e\":" + num(r.segments[i].e) + ",\"text\":";
         json_str(o, r.segments[i].text);
+        if (!r.segments[i].lang.empty()) {
+            o += ",\"language\":";
+            json_str(o, r.segments[i].lang);
+        }
         o += "}";
     }
     o += "],\"words\":[";
@@ -671,7 +536,16 @@ struct decoded_seg {
     oxstt::seg_cut cut;
     float min_p;
     int quiet_ms;
+    std::string lang;  // the language this piece was heard as; empty when the engine does not report it
 };
+
+oxstt::session_language heard_language(const std::vector<decoded_seg> & segs) {
+    oxstt::session_language h;
+    for (const decoded_seg & d : segs) {
+        oxstt::hear_language(h, d.text, d.lang);
+    }
+    return h;
+}
 
 const char * cut_name(oxstt::seg_cut c) {
     switch (c) {
@@ -687,15 +561,21 @@ const char * cut_name(oxstt::seg_cut c) {
 // the session's full "text" (segments joined with single spaces, as
 // result_json joins them); `redecoded` marks that text as the whole-recording
 // re-decode the finish ran (#88), not the join of the streamed segments —
-// those stay in the answer for their cut diagnostics.
+// those stay in the answer for their cut diagnostics. `re`, ox-tinyasr's only, is that re-decode: its words go out
+// as "redecoded_words", so a caller can tell where in the text a stretch falls; "words" are the segments'.
 std::string session_json(const std::vector<decoded_seg> & segs, size_t from, size_t pending, bool done,
-                         const std::string & text, bool redecoded = false) {
+                         const std::string & text, bool redecoded = false, const std::string & language = "",
+                         const result * re = nullptr) {
     std::string o = "{\"segments\":[";
     for (size_t i = from; i < segs.size(); ++i) {
         o += (i > from ? "," : "") + std::string("{\"s\":") + num(segs[i].s) + ",\"e\":" +
              num(segs[i].e) + ",\"cut\":\"" + cut_name(segs[i].cut) + "\",\"min_p\":" +
              num(segs[i].min_p) + ",\"quiet_ms\":" + std::to_string(segs[i].quiet_ms) + ",\"text\":";
         json_str(o, segs[i].text);
+        if (!segs[i].lang.empty()) {
+            o += ",\"language\":";
+            json_str(o, segs[i].lang);
+        }
         o += "}";
     }
     o += "],\"words\":[";
@@ -715,6 +595,20 @@ std::string session_json(const std::vector<decoded_seg> & segs, size_t from, siz
         if (redecoded) {
             o += ",\"redecoded\":true";
         }
+        if (redecoded && re) {
+            o += ",\"redecoded_words\":[";
+            for (size_t i = 0; i < re->words.size(); ++i) {
+                const word & w = re->words[i];
+                o += (i ? "," : "") + std::string("{\"w\":");
+                json_str(o, w.w);
+                o += ",\"s\":" + num(w.s) + ",\"e\":" + num(w.e) + ",\"p\":" + num(w.p) + "}";
+            }
+            o += "]";
+        }
+        if (!language.empty()) {
+            o += ",\"language\":";
+            json_str(o, language);
+        }
     }
     o += "}";
     return o;
@@ -727,7 +621,7 @@ std::string session_json(const std::vector<decoded_seg> & segs, size_t from, siz
 struct session {
     std::mutex mu;
     std::condition_variable cv;
-    whisper_vad_context * vad = nullptr;
+    vad_t * vad = nullptr;
     oxstt::segmenter   seg;
     std::vector<float> audio;        // samples [audio_base, audio_base+size)
     uint64_t           audio_base = 0;
@@ -746,7 +640,7 @@ struct session {
 
     ~session() {
         if (vad) {
-            whisper_vad_free(vad);
+            vad_close(vad);
         }
     }
 };
@@ -838,13 +732,13 @@ bool is_loopback_host(const std::string & h) {
     return false;
 }
 
-// Loopback HTTP front for the resident parakeet context. No SIGTERM handler: the default action
+// Loopback HTTP front for the resident recognizer context. No SIGTERM handler: the default action
 // kills the process, which is what the supervisor's TERM-then-KILL expects — prompt exit regardless
-// of what the session decode worker is doing. parakeet_context is not thread-safe while httplib
+// of what the session decode worker is doing. the recognizer context is not thread-safe while httplib
 // serves on a thread pool, so decodes run one at a time under decode_mu.
 int serve(const args & a) {
     std::string err;
-    parakeet_context * ctx = load_parakeet(a, err);
+    model_t * ctx = load_model(a, err);
     if (!ctx) {
         fprintf(stderr, "ox-stt: %s\n", err.c_str());
         return 1;
@@ -855,20 +749,18 @@ int serve(const args & a) {
     // loaded.
     {
         result r;
-        if (!decode_parakeet(ctx, a, std::vector<float>(SR, 0.0f), r, err)) {
+        if (!decode_audio(ctx, a, std::vector<float>(SR, 0.0f), r, err)) {
             fprintf(stderr, "ox-stt: warm-up decode failed: %s\n", err.c_str());
-            parakeet_free(ctx);
+            free_model(ctx);
             return 1;
         }
     }
     // The VAD model gates the session routes; fail like the parakeet model before listening.
     if (!a.vad.empty()) {
-        whisper_vad_context_params vp = whisper_vad_default_context_params();
-        vp.use_gpu = false;  // the VAD stays on the CPU even when parakeet uses the GPU
-        whisper_vad_context * probe = whisper_vad_init_from_file_with_params(a.vad.c_str(), vp);
+        vad_t * probe = vad_open(a.vad, 0);
         if (!probe) {
             fprintf(stderr, "ox-stt: failed to load VAD model %s\n", a.vad.c_str());
-            parakeet_free(ctx);
+            free_model(ctx);
             return 1;
         }
         // The model's window comes from the file but SEG_WIN is compiled into
@@ -876,14 +768,14 @@ int serve(const args & a) {
         // and pump_session would index past the samples it copied. One silent
         // window must yield exactly one prob.
         std::vector<float> zwin(oxstt::SEG_WIN, 0.0f);
-        if (!whisper_vad_detect_speech_no_reset(probe, zwin.data(), oxstt::SEG_WIN) ||
-            whisper_vad_n_probs(probe) != 1) {
+        if (!vad_feed(probe, zwin.data(), oxstt::SEG_WIN) ||
+            vad_n_probs(probe) != 1) {
             fprintf(stderr, "ox-stt: VAD model window is not 512 samples\n");
-            whisper_vad_free(probe);
-            parakeet_free(ctx);
+            vad_close(probe);
+            free_model(ctx);
             return 1;
         }
-        whisper_vad_free(probe);
+        vad_close(probe);
     }
     std::mutex decode_mu;
 
@@ -977,12 +869,12 @@ int serve(const args & a) {
             return true;
         }
         const float * pcm = s.audio.data() + (size_t) (s.vad_pos - s.audio_base);
-        if (!whisper_vad_detect_speech_no_reset(s.vad, pcm, (int) (n_win * oxstt::SEG_WIN))) {
+        if (!vad_feed(s.vad, pcm, (int) (n_win * oxstt::SEG_WIN))) {
             return false;
         }
-        const int np = whisper_vad_n_probs(s.vad);
+        const int np = vad_n_probs(s.vad);
         std::vector<oxstt::seg_range> segs;
-        s.seg.feed(whisper_vad_probs(s.vad), (size_t) np, pcm, (size_t) np * oxstt::SEG_WIN, segs);
+        s.seg.feed(vad_probs(s.vad), (size_t) np, pcm, (size_t) np * oxstt::SEG_WIN, segs);
         s.vad_pos += (uint64_t) np * oxstt::SEG_WIN;
         for (const oxstt::seg_range & r : segs) {
             enqueue_segment(sp, r);
@@ -1017,7 +909,7 @@ int serve(const args & a) {
                 bool ok;
                 {
                     std::lock_guard<std::mutex> dl(decode_mu);
-                    ok = decode_parakeet(ctx, a, j.pcm, r, werr);
+                    ok = decode_audio(ctx, a, j.pcm, r, werr);
                 }
                 last_decode.store(now_s());
                 warm_queued.store(false);
@@ -1049,7 +941,7 @@ int serve(const args & a) {
                 std::lock_guard<std::mutex> dl(decode_mu);
                 last_decode.store(now_s());
                 const auto dt0 = std::chrono::steady_clock::now();
-                ok = decode_parakeet(ctx, a, j.pcm, r, derr, j.sess->plan.graph, j.sess->plan.alpha);
+                ok = decode_audio(ctx, a, j.pcm, r, derr, j.sess->plan.graph, j.sess->plan.alpha);
                 if (ok) apply_plan(r, j.sess->plan);
                 dec_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dt0).count();
             }
@@ -1058,21 +950,13 @@ int serve(const args & a) {
                 std::lock_guard<std::mutex> sl(j.sess->mu);
                 if (ok) {
                     if (!j.sess->dead) {
-                        decoded_seg d;
-                        d.s = (double) j.s / SR;
-                        d.e = (double) j.e / SR;
-                        d.cut = j.cut;
-                        d.min_p = j.min_p;
-                        d.quiet_ms = j.quiet_ms;
-                        for (const segment & sg : r.segments) {
-                            d.text += (d.text.empty() ? "" : " ") + sg.text;
+                        for (decoded_seg & d : oxstt::piece_split<decoded_seg>(
+                                 r.segments, r.words, (double) j.s / SR, (double) j.e / SR, r.language)) {
+                            d.cut = j.cut;
+                            d.min_p = j.min_p;
+                            d.quiet_ms = j.quiet_ms;
+                            j.sess->results.push_back(std::move(d));
                         }
-                        d.words = std::move(r.words);
-                        for (word & w : d.words) {
-                            w.s += d.s;
-                            w.e += d.s;
-                        }
-                        j.sess->results.push_back(std::move(d));
                         // the session's own decode speed, for the finish
                         // re-decode budget (pre-warm jobs never get here)
                         j.sess->dec_ms_sum += dec_ms;
@@ -1202,7 +1086,7 @@ int serve(const args & a) {
         {
             std::lock_guard<std::mutex> lock(decode_mu);
             last_decode.store(now_s());
-            ok = decode_parakeet(ctx, a, x, r, err, plan.graph, plan.alpha);
+            ok = decode_audio(ctx, a, x, r, err, plan.graph, plan.alpha, /*one_shot=*/true);
             if (ok) apply_plan(r, plan);
         }
         last_decode.store(now_s());
@@ -1212,7 +1096,7 @@ int serve(const args & a) {
             res.set_content(error_json(err), "application/json");
             return;
         }
-        res.set_content(result_json("parakeet", r, x.size(), elapsed), "application/json");
+        res.set_content(result_json(kEngine, r, x.size(), elapsed), "application/json");
     });
 
     // find a live session by hex id: the shared_ptr, or nullptr (404 already
@@ -1239,10 +1123,7 @@ int serve(const args & a) {
         // the VAD context is built before taking the lock: init reads the
         // model file and would serialize every session route behind
         // sessions_mu. A rejected session frees it via ~session.
-        whisper_vad_context_params vp = whisper_vad_default_context_params();
-        vp.n_threads = a.threads;
-        vp.use_gpu   = false;
-        s->vad = whisper_vad_init_from_file_with_params(a.vad.c_str(), vp);
+        s->vad = vad_open(a.vad, a.threads);
         if (!s->vad) {
             res.status = 500;
             res.set_content(error_json("failed to init VAD context"), "application/json");
@@ -1262,7 +1143,7 @@ int serve(const args & a) {
             do {
                 id = new_session_id();
             } while (sessions.count(id) != 0);
-            whisper_vad_reset_state(s->vad);
+            vad_reset(s->vad);
             s->touch.store(now_s());
             sessions.emplace(id, s);
         } catch (...) {
@@ -1402,6 +1283,7 @@ int serve(const args & a) {
         std::vector<float> re_pcm;       // the whole recording when a re-decode stays possible
         bool   budget_stop = false;      // the time budget alone stopped the re-decode
         double predicted_ms = -1.0;      // its predicted cost (-1: nothing measured)
+        bool   two_scripts_stop = false; // two alphabets alone stopped it
         {
             std::unique_lock<std::mutex> sl(s->mu);
             if (s->failed) {
@@ -1417,11 +1299,11 @@ int serve(const args & a) {
                     float pad[oxstt::SEG_WIN];
                     memcpy(pad, s->audio.data() + (size_t) (s->vad_pos - s->audio_base), rem * 4);
                     memset(pad + rem, 0, (oxstt::SEG_WIN - rem) * 4);
-                    if (!whisper_vad_detect_speech_no_reset(s->vad, pad, oxstt::SEG_WIN)) {
+                    if (!vad_feed(s->vad, pad, oxstt::SEG_WIN)) {
                         vad_ok = false;
                     } else {
                         std::vector<oxstt::seg_range> segs;
-                        s->seg.feed(whisper_vad_probs(s->vad), 1, pad, rem, segs);
+                        s->seg.feed(vad_probs(s->vad), 1, pad, rem, segs);
                         for (const oxstt::seg_range & r : segs) {
                             enqueue_segment(s, r);
                         }
@@ -1441,7 +1323,7 @@ int serve(const args & a) {
                             emsg = "decode failed";
                         } else {
                             for (const decoded_seg & d : s->results) {
-                                text += (text.empty() ? "" : " ") + d.text;
+                                if (!d.text.empty()) text += (text.empty() ? "" : " ") + d.text;
                             }
                             segs_from = s->returned;
                             s->returned = s->results.size();
@@ -1452,7 +1334,8 @@ int serve(const args & a) {
                                 s->audio_base + (uint64_t) s->audio.size();
                             const double total_s = (double) drained_total / SR;
                             if (!s->re_dropped && oxstt::redecode_buffer_complete(s->re_pcm.size(), drained_total) &&
-                                oxstt::should_redecode(s->results.size(), total_s, a.redecode_max_s)) {
+                                oxstt::should_redecode(s->results, total_s, a.redecode_max_s,
+                                                       kTakesLanguage && heard_language(s->results).mixed)) {
                                 // Budget gate: the session's own decode speed
                                 // (sums taken under this same mu) must predict
                                 // the whole-recording decode inside the budget.
@@ -1471,6 +1354,9 @@ int serve(const args & a) {
                                     budget_stop = true;
                                     predicted_ms = s->dec_ms_sum / s->dec_s_sum * total_s;
                                 }
+                            } else if (!s->re_dropped && total_s <= a.redecode_max_s && a.redecode_max_s > 0.0 &&
+                                       a.redecode_budget_ms > 0.0 && oxstt::two_scripts(s->results)) {
+                                two_scripts_stop = true;
                             }
                             // The answer is built after the re-decode, outside
                             // mu — an /audio that found this session before
@@ -1499,6 +1385,12 @@ int serve(const args & a) {
             }
         }
         bool redecoded = false;
+        result rr;  // the re-decode, when one runs
+        std::string language = heard_language(segs_snap).lang;
+        if (status == 0 && two_scripts_stop) {
+            fprintf(stderr, "ox-stt: session %s re-decode skipped: two alphabets; answering the streamed text\n",
+                    id.c_str());
+        }
         if (status == 0 && budget_stop) {
             fprintf(stderr,
                     "ox-stt: session %s re-decode skipped: predicted %.0f ms exceeds the %.0f ms budget"
@@ -1507,16 +1399,16 @@ int serve(const args & a) {
         }
         if (status == 0 && !re_pcm.empty()) {
             // The whole recording once, exactly the decode /transcribe runs —
-            // same chunking and edge pad inside decode_parakeet — serialized
+            // same chunking and edge pad inside decode_audio — serialized
             // with the session worker and /transcribe by decode_mu.
             const auto t0 = std::chrono::steady_clock::now();
-            result rr;
+            rr.want_language = language;  // decode in what the pieces agreed on, not in a fresh guess
             std::string rerr;
             bool rok;
             {
                 std::lock_guard<std::mutex> dl(decode_mu);
                 last_decode.store(now_s());
-                rok = decode_parakeet(ctx, a, re_pcm, rr, rerr, s->plan.graph, s->plan.alpha);
+                rok = decode_audio(ctx, a, re_pcm, rr, rerr, s->plan.graph, s->plan.alpha);
                 if (rok) apply_plan(rr, s->plan);
             }
             last_decode.store(now_s());
@@ -1526,11 +1418,12 @@ int serve(const args & a) {
             std::string rtext;
             if (rok) {
                 for (const segment & sg : rr.segments) {
-                    rtext += (rtext.empty() ? "" : " ") + sg.text;
+                    if (!sg.text.empty()) rtext += (rtext.empty() ? "" : " ") + sg.text;
                 }
             }
             const bool whole = rok && oxstt::covers(segs_snap, rr.words);
             redecoded = whole && !rtext.empty();
+            if (redecoded) language = rr.language;
             text = oxstt::final_text(whole, rtext, text);
             if (redecoded) {
                 fprintf(stderr, "ox-stt: session %s re-decoded %.2f s in %lld ms\n",
@@ -1549,7 +1442,8 @@ int serve(const args & a) {
             // hold it: dead (set under mu) turns it away, and the answer
             // builds from the mu-held snapshot — s->results and s->inflight
             // are never read unlocked.
-            out = session_json(segs_snap, segs_from, pending_snap, true, text, redecoded);
+            out = session_json(segs_snap, segs_from, pending_snap, true, text, redecoded, language,
+                               kTakesLanguage ? &rr : nullptr);
             res.set_content(out, "application/json");
         } else {
             res.status = status;
@@ -1583,11 +1477,11 @@ int serve(const args & a) {
     if (!srv.listen("127.0.0.1", a.port)) {
         fprintf(stderr, "ox-stt: cannot bind 127.0.0.1:%d\n", a.port);
         join_worker();
-        parakeet_free(ctx);
+        free_model(ctx);
         return 1;
     }
     join_worker();
-    parakeet_free(ctx);
+    free_model(ctx);
     return 0;
 }
 
@@ -1611,8 +1505,7 @@ int main(int argc, char ** argv) {
         fprintf(stderr, "ox-stt: parakeet detects the language itself and takes no prompt; -l/--prompt ignored\n");
     }
     if (!a.verbose) {
-        parakeet_log_set(no_log, nullptr);
-        whisper_log_set(no_log, nullptr);
+        quiet_logs();
     }
     if (a.serve) {
         return serve(a);
@@ -1640,7 +1533,7 @@ int main(int argc, char ** argv) {
     }
     const auto t0 = std::chrono::steady_clock::now();
     result r;
-    const bool ok = a.engine == "whisper" ? run_whisper(a, x, r, err) : run_parakeet(a, x, r, err, terms);
+    const bool ok = run_cli(a, x, r, err, terms);
     if (!ok) {
         fprintf(stderr, "ox-stt: %s\n", err.c_str());
         return 1;

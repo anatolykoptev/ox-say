@@ -78,15 +78,17 @@ check_help_flags() {
 write_pins_stamp() {
     local src=$1 out=$2 prefixes="" bin p
     [ -f "$src" ] || { echo "engine/lib-check.sh: $src is missing; cannot stamp the pins" >&2; return 1; }
-    for bin in tts-server ox-stt ox-align ox-llm ox-diar audiocpp_server ox-aec; do
+    for bin in tts-server ox-stt ox-gigaam ox-align ox-llm ox-diar audiocpp_server ox-aec ox-tinyasr; do
         [ -f "$out/$bin" ] || continue
         case $bin in
             tts-server) p="QWENTTS|GGML" ;;
             ox-stt | ox-align) p="WHISPER" ;;
+            ox-gigaam) p="TRANSCRIBE" ;;
             ox-llm) p="LLAMACPP" ;;
             ox-diar) p="DIAR|FLUIDAUDIO" ;;
             audiocpp_server) p="AUDIOCPP" ;;
             ox-aec) p="WEBRTC_APM" ;;
+            ox-tinyasr) p="TINYASR|WHISPER" ;;
         esac
         prefixes="${prefixes:+$prefixes|}$p"
     done

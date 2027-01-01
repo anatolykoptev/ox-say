@@ -468,3 +468,28 @@ func TestUnreadableScriptIsWarned(t *testing.T) {
 		t.Fatalf("warnings = %v, want %s", got.Warnings, WarnLanguage)
 	}
 }
+
+// With a language pack recognizing the speech, any script is expected.
+// Mutation: in the language check, ignore PackSelected -> RED.
+func TestPackScriptIsNotWarned(t *testing.T) {
+	f := newFixture(t)
+	f.r.PackSelected = func() bool { return true }
+	f.r.Transcribe = func(context.Context, string) (*stt.Result, error) {
+		var w []stt.Word
+		for i := 0; i < 40; i++ {
+			w = append(w, stt.Word{W: "\u0645\u0631\u062d\u0628\u0627", S: float64(i) * 0.4, E: float64(i)*0.4 + 0.3})
+		}
+		return &stt.Result{Words: w}, nil
+	}
+	id := f.start(t, 20, 0, 5000, false)
+	_ = f.r.Process(context.Background(), id)
+	got := f.load(t, id)
+	for _, w := range got.Warnings {
+		if w == WarnLanguage {
+			t.Fatalf("warnings = %v", got.Warnings)
+		}
+	}
+	if got.Status == StatusFailed {
+		t.Fatalf("failed: %+v", got)
+	}
+}
