@@ -60,6 +60,14 @@ text. If the extra decode fails, comes back empty or drops part of what the piec
 used: a whole-recording decode can lose a sentence in a second language
 ([engine/README.md](../engine/README.md), "Re-decode at release").
 
+## When the service answers an error
+If a transcription fails, the app keeps that recording in memory and offers **Try Again** on the pill, and
+**Try Last Dictation Again** under the status line in the menu. It sends the whole recording again; if you have
+switched to another app by then, the text is left on the clipboard instead of being pasted. Only one recording
+is kept, and it is never written to disk. It is dropped once a dictation delivers text (a retry that finds no
+words drops it too), replaced when a newer dictation fails, and gone when the app quits. A key tap, a command,
+or Esc keeps it: Esc during a retry only stops waiting. Command-mode requests are not kept.
+
 ## Speak selection
 The same app speaks selected text in any app — pick the way that reaches it:
 press the **Speak Selection** key (⌃⌥Space by default, change it under **Keyboard Shortcuts** in the app's menu) with

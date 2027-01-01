@@ -26,7 +26,8 @@ public enum DictationNotice {
         guard held.priority != .lostText else { return (held, nil) }
         guard let endedReason else { return (held, nil) }
         return (NoticeGate.Notice(message: "\(endedReason) \(held.message)", kind: held.kind,
-                                priority: held.priority, announces: held.announces), nil)
+                                priority: held.priority, announces: held.announces,
+                                offersRetry: held.offersRetry), nil)
     }
 
     /// The message to show and the ended-reason still pending after it. An

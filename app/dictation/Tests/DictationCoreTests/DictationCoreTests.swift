@@ -329,10 +329,14 @@ final class FakeRecorder: Recorder {
 
 final class FakeOutput: TextOutput {
     var delivered: [String] = []
+    var target: Int32?
+    /// The `target` in force at each delivery.
+    var deliveredTargets: [Int32?] = []
     /// What `deliver` reports; set it to play a clipboard delivery.
     var delivery: Delivery = .paste
     func deliver(_ text: String) -> Delivery {
         delivered.append(text)
+        deliveredTargets.append(target)
         return delivery
     }
 }

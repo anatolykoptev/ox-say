@@ -153,6 +153,8 @@ public enum PillTiming {
 
     public static let baseMessageSeconds: Double = 4
     public static let maxMessageSeconds: Double = 12
+    /// The least a message with a "Try Again" button stays: time to read it and reach the button.
+    public static let retryMessageSeconds: Double = 10
     /// A comfortable reading speed for a short notice.
     private static let charactersPerSecond = 20.0
 
