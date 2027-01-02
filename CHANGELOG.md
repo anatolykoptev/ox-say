@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.53](https://github.com/anatolykoptev/ox-say/compare/v0.1.52...v0.1.53) (2027-01-02)
+
+
+### Added
+
+* choose the speech recognizer by language (GigaAM-v4, Parakeet, TinyASR) ([#894](https://github.com/anatolykoptev/ox-say/issues/894)) ([22efc19](https://github.com/anatolykoptev/ox-say/commit/22efc19f6c97b5ffac6407c26260ad3e7adf8e57))
+
+
+### Fixed
+
+* **dictation:** keep a recording the service could not transcribe ([#891](https://github.com/anatolykoptev/ox-say/issues/891)) ([915ad19](https://github.com/anatolykoptev/ox-say/commit/915ad1967edf4ad54dd9d20dab2d8ce08fbefe00))
+
 ## [0.1.52](https://github.com/anatolykoptev/ox-say/compare/v0.1.51...v0.1.52) (2026-12-31)
 
 
