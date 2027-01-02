@@ -49,7 +49,7 @@ parakeet-ultra in v0.1.39.
 
 ## GigaAM-v4 for Russian (2026-12-30 and 31, M5 Pro)
 
-With Russian among your languages the recognizer is GigaAM-v4 E2E RNNT Q8_0, with Parakeet-ultra as its backup
+When you choose Russian, or list none of Parakeet's other languages with it, the recognizer is GigaAM-v4 E2E RNNT Q8_0, with Parakeet-ultra as its backup
 ([which recognizer runs](configuration.md#speech-recognizers)). Word error rate, lower is better. "Synthetic" is a
 text-to-speech voice; FLEURS is people reading sentences aloud.
 

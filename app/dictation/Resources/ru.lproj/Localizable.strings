@@ -1078,6 +1078,10 @@
 "settings.speech.english_only" = "Распознаётся английский.";
 "settings.speech.together" = "%@ и английский распознаются вместе.";
 "settings.speech.together_after" = "%@ и английский будут распознаваться вместе после загрузки.";
+"settings.speech.russian_now" = "Русский уже распознаётся — вместе с английским и другими европейскими языками.";
+"settings.speech.russian_offer.title" = "По желанию: русский точнее";
+"settings.speech.russian_offer.detail" = "Понимает только русский и английский.";
+"settings.speech.russian_offer.switch" = "Переключить";
 "settings.speech.not_downloaded" = "Язык ещё не скачан";
 "settings.speech.download" = "Скачать (%@)";
 "settings.speech.progress" = "Скачано %1$@ из %2$@";

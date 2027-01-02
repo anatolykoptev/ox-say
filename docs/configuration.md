@@ -176,7 +176,7 @@ English speech, which goes to the pack itself when it includes English and to Pa
 
 - English shorter than about 1 s is taken for the other language about a third of the time.
 - A dictation, a file and a meeting are judged per spoken segment: each English stretch goes to Parakeet and the rest
-  keeps the pack's text. If Parakeet fails on a stretch, the request fails rather than returning text with a gap. An
+  keeps the pack's text. If Parakeet fails on a stretch, the pack's text is kept there and one line is logged. An
   engine answer with no language on its segments is judged once for the whole recording.
 - The daemon keeps up to 10 minutes of its audio; a longer one with English
   in it fails at finish, and the client transcribes the recording as a file.

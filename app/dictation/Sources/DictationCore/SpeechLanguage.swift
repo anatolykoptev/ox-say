@@ -59,11 +59,15 @@ public struct SpeechLanguageStatus: Equatable, Decodable {
 
     public var language: String
     public var locked: Bool
+    /// What recognizes the language right now.
+    public var recognizer: String?
     public var pack: Pack?
     public var languages: [Language]
 
-    public init(language: String, locked: Bool = false, pack: Pack? = nil, languages: [Language]) {
+    public init(language: String, locked: Bool = false, recognizer: String? = nil, pack: Pack? = nil,
+                languages: [Language]) {
         self.language = language
+        self.recognizer = recognizer
         self.locked = locked
         self.pack = pack
         self.languages = languages
@@ -321,9 +325,21 @@ public enum SpeechLanguageText {
         return status.languages.first { $0.code == code }?.pack != pack.id
     }
 
+    /// Parakeet is recognizing Russian (a Mac that also lists Ukrainian or German, a pinned model, or no GigaAM file):
+    /// GigaAM is then a switch on offer, not a download the language waits for. A download that runs or failed is an
+    /// explicit choice's and keeps its own words.
+    public static func russianOnParakeet(_ status: SpeechLanguageStatus) -> Bool {
+        guard status.language == "ru", status.recognizer == "parakeet" else { return false }
+        switch SpeechDownloadPhase.of(status.pack) {
+        case .ready, .missing: return true
+        case .checking, .downloading, .failed: return false
+        }
+    }
+
     /// The one sentence under the language's name.
     public static func summary(_ status: SpeechLanguageStatus, locale: Locale, text: (L10nKey) -> String = { $0.text }) -> String {
         if status.language == "en" { return text(.speechEnglishOnly) }
+        if russianOnParakeet(status) { return text(.speechRussianNow) }
         let phase = SpeechDownloadPhase.of(status.pack)
         if phase == .checking { return text(.speechChecking) }
         let key: L10nKey = phase == .ready ? .speechTogether : .speechTogetherAfter

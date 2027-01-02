@@ -4,9 +4,10 @@ import XCTest
 
 /// The dictation language section: the daemon's answer, what the person is shown for each state, and what is asked back.
 final class SpeechLanguageTests: XCTestCase {
-    static func json(language: String = "tr", locked: Bool = false, pack: String? = nil) -> String {
+    static func json(language: String = "tr", locked: Bool = false, pack: String? = nil,
+                     recognizer: String? = nil) -> String {
         """
-        {"language":"\(language)","source":"saved","locked":\(locked),"recognizer":"parakeet","english_recognizer":"parakeet",
+        {"language":"\(language)","source":"saved","locked":\(locked),"recognizer":"\(recognizer ?? (language == "ru" ? "gigaam" : "parakeet"))","english_recognizer":"parakeet",
          \(pack.map { "\"pack\":\($0)," } ?? "")
          "languages":[
           {"code":"tr","native_name":"Türkçe","english_name":"Turkish","recognizer":"tinyasr","pack":"tr-az","download_bytes":35191492,"installed":false},
@@ -21,8 +22,10 @@ final class SpeechLanguageTests: XCTestCase {
         """
     }
 
-    private func status(_ language: String = "tr", locked: Bool = false, pack: String? = nil) throws -> SpeechLanguageStatus {
-        try XCTUnwrap(SpeechLanguageStatus.decode(Data(Self.json(language: language, locked: locked, pack: pack).utf8)))
+    private func status(_ language: String = "tr", locked: Bool = false, pack: String? = nil,
+                        recognizer: String? = nil) throws -> SpeechLanguageStatus {
+        try XCTUnwrap(SpeechLanguageStatus.decode(Data(Self.json(language: language, locked: locked, pack: pack,
+                                                                 recognizer: recognizer).utf8)))
     }
 
     private let en = Locale(identifier: "en")
@@ -61,6 +64,25 @@ final class SpeechLanguageTests: XCTestCase {
             XCTAssertEqual(SpeechLanguageText.summary(try status("tr", pack: Self.pack(state)), locale: en, text: text("en")),
                            "Turkish and English will be recognized together after the download.", state)
         }
+    }
+
+    func testRussianThatParakeetRecognizesIsNotSaidToWaitForADownload() throws {
+        let now = "Russian is recognized now, together with English and other European languages."
+        for state in [nil, "missing", "installed"] {
+            let s = try status("ru", pack: state.map { Self.pack($0, id: "gigaam") }, recognizer: "parakeet")
+            XCTAssertTrue(SpeechLanguageText.russianOnParakeet(s), state ?? "no pack")
+            XCTAssertEqual(SpeechLanguageText.summary(s, locale: en, text: text("en")), now, state ?? "no pack")
+            XCTAssertEqual(SpeechLanguageText.summary(s, locale: ru, text: text("ru")),
+                           "Русский уже распознаётся — вместе с английским и другими европейскими языками.")
+        }
+        // A download asked for, and its failure, keep their own words.
+        for state in ["downloading", "failed", "a_new_state"] {
+            let s = try status("ru", pack: Self.pack(state, id: "gigaam"), recognizer: "parakeet")
+            XCTAssertFalse(SpeechLanguageText.russianOnParakeet(s), state)
+        }
+        XCTAssertFalse(SpeechLanguageText.russianOnParakeet(try status("ru", recognizer: "gigaam")))
+        XCTAssertFalse(SpeechLanguageText.russianOnParakeet(try status("en", recognizer: "parakeet")))
+        XCTAssertFalse(SpeechLanguageText.russianOnParakeet(try status("tr", recognizer: "parakeet")))
     }
 
     func testThePickerSortsSearchesAndShowsWhatWouldDownload() throws {
@@ -504,8 +526,8 @@ final class SpeechLanguageWiringTests: XCTestCase {
         XCTAssertTrue(try source("MainWindowUI/SettingsPage.swift").contains("SpeechLanguageSection(model: model)"))
         let v = try source("MainWindowUI/SpeechLanguageSection.swift")
         XCTAssertTrue(v.contains("if let picked { model.actions.chooseSpeechLanguage(picked) }"))
-        XCTAssertEqual(v.components(separatedBy: "model.actions.chooseSpeechLanguage(status.language)").count - 1, 2,
-                       "«Download» and «Try Again»")
+        XCTAssertEqual(v.components(separatedBy: "model.actions.chooseSpeechLanguage(status.language)").count - 1, 3,
+                       "«Download», «Try Again» and the offer of the recognizer made for Russian")
         XCTAssertEqual(v.components(separatedBy: "model.actions.cancelSpeechDownload()").count - 1, 2,
                        "during the download and after a failed one")
         XCTAssertTrue(v.contains("model.actions.removeSpeechDownload(item.id)"))

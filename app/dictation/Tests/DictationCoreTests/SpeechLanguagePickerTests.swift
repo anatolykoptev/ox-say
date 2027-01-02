@@ -147,7 +147,8 @@ final class SpeechLanguagePickerTests: XCTestCase {
         spin(until: { !model.speechPickerOpen })
     }
 
-    private func click(at point: NSPoint, count: Int = 1) {
+    private func click(at point: NSPoint, count: Int = 1, in target: NSWindow? = nil) {
+        let sheet = target ?? self.sheet
         func mouse(_ type: NSEvent.EventType) -> NSEvent {
             NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber,
@@ -156,7 +157,7 @@ final class SpeechLanguagePickerTests: XCTestCase {
         // The release is queued first: a control tracks the mouse until it sees one.
         NSApp.postEvent(mouse(.leftMouseUp), atStart: false)
         sheet.sendEvent(mouse(.leftMouseDown))
-        spin(0.2)
+        spin(target == nil ? 0.2 : 0.05)
     }
 
     // MARK: tests
@@ -196,6 +197,10 @@ final class SpeechLanguagePickerTests: XCTestCase {
         let row = table.rect(ofRow: 2)
         let point = table.convert(NSPoint(x: row.midX, y: row.midY), to: nil)
         click(at: point)
+        // The first click on a window of an app in the background only activates the app.
+        if model.speechPicker.selection != wanted { click(at: point) }
+        XCTAssertEqual(model.speechPicker.selection, wanted)
+        XCTAssertEqual(chosen, [], "one click only marks the line")
         click(at: point, count: 2)
         spin(until: { !model.speechPickerOpen })
         XCTAssertEqual(chosen, [wanted])
@@ -217,6 +222,26 @@ final class SpeechLanguagePickerTests: XCTestCase {
         click(at: NSPoint(x: sheet.contentView!.bounds.width - 32, y: 31))
         spin(until: { !model.speechPickerOpen })
         XCTAssertEqual(chosen, ["de"])
+    }
+
+    /// Russian on Parakeet: the recognizer made for Russian is offered with a button, to download or, when it is here,
+    /// to switch to. The picker cannot do it, since Russian is the current line there. SwiftUI draws a form's buttons
+    /// itself, so the button is found by clicking up the buttons' column until one answers; the offer is the lowest.
+    func testRussianOnParakeetOffersASwitchWhetherItIsDownloadedOrNot() throws {
+        for state in [SpeechLanguageStatus.Pack.State.missing, .installed] {
+            chosen = []
+            var shown = status!
+            shown.recognizer = "parakeet"
+            shown.pack = .init(id: "gigaam", state: state, totalBytes: 255_076_352)
+            model.data.speechLanguage = SpeechLanguageValues(availability: .ready, status: shown)
+            spin(0.5)
+            for y in stride(from: CGFloat(6), to: window.contentView!.bounds.height, by: 8) {
+                click(at: NSPoint(x: window.contentView!.bounds.width - 60, y: y), in: window)
+                if !chosen.isEmpty || model.speechPickerOpen { break }
+            }
+            XCTAssertEqual(chosen, ["ru"], "\(state)")
+            XCTAssertFalse(model.speechPickerOpen, "\(state): no button below «Change…»")
+        }
     }
 
     func testLeavingSettingsClosesThePicker() throws {

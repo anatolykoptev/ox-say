@@ -106,8 +106,8 @@ and Moondream (parakeet-ultra). Neither has reviewed, endorsed or sponsored the 
 Russian speech-to-text (the ox-gigaam engine, engine/stt built on transcribe.cpp, MIT, Copyright (c) the
 transcribe.cpp authors, https://github.com/handy-computer/transcribe.cpp) runs GigaAM-v4 E2E RNNT by SaluteDevices
 (https://github.com/salute-developers/GigaAM, MIT), in the GGUF conversion handy-computer/gigaam-v4-e2e-rnnt-gguf, which
-scripts/fetch-models.sh downloads at a pinned revision. Their licence texts ship next to the installed binary
-(engine/licenses/).
+scripts/fetch-models.sh downloads at a pinned revision. transcribe.cpp's licence texts ship next to the installed
+binary (engine/licenses/).
 
 Meeting echo cancellation (engine/aec, the ox-aec engine) statically links freedesktop's webrtc-audio-processing
 (https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing), the WebRTC AudioProcessing module's AEC3 echo

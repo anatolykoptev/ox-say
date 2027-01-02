@@ -14,7 +14,11 @@ struct SpeechLanguageSection: View {
             Section {
                 if let status = values.status {
                     current(status)
-                    download(status)
+                    if SpeechLanguageText.russianOnParakeet(status) {
+                        russianOffer(status)
+                    } else {
+                        download(status)
+                    }
                 }
                 if let problem = values.problem {
                     warning(problem)
@@ -52,6 +56,21 @@ struct SpeechLanguageSection: View {
                 model.speechPickerOpen = false
                 if let picked { model.actions.chooseSpeechLanguage(picked) }
             }
+        }
+    }
+
+    private func russianOffer(_ status: SpeechLanguageStatus) -> some View {
+        var bytes: Int64?
+        if case .missing(let total) = SpeechDownloadPhase.of(status.pack) { bytes = total }
+        return LabeledContent {
+            Button(bytes.map { L10nKey.speechDownload.text(SpeechLanguageText.size($0, locale: locale)) }
+                   ?? L10nKey.speechRussianSwitch.text) {
+                model.actions.chooseSpeechLanguage(status.language)
+            }
+            .disabled(!values.canChange || status.locked)
+        } label: {
+            Text(L10nKey.speechRussianOfferTitle.text)
+            Text(L10nKey.speechRussianOfferDetail.text)
         }
     }
 
