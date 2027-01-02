@@ -364,6 +364,13 @@ jobs:
             fi
             case $lib in
               *-tensor.metallib)
+                # GigaAM's encoder calls this one on an M5; without it the engine aborts (0.1.53), and no runner has an M5
+                if [ "$lib" = engine/ox-gigaam-tensor.metallib ]; then
+                  grep -Eq 'Name: kernel_conv_2d_mm_tensor_f32_f32( |$)' air-symbols.txt || {
+                    echo "$lib has no tensor convolution kernels" >&2
+                    exit 1
+                  }
+                fi
                 echo "$lib: $n functions (tensor library, macOS 26 target by design)"
                 ;;
               *)

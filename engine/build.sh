@@ -449,12 +449,14 @@ echo "built $out/ox-stt"
 # --- ox-gigaam (the ox-stt server source on transcribe.cpp, which vendors its own ggml) ---
 # GigaAM-v4. Metal on Apple Silicon, CPU on x86_64 (transcribe.cpp's own default, forced here). The ggml patches
 # are the ones every engine needs for a metallib of its own (0003) with the bf16 kernels (0005); patches/transcribe
-# carries the tensor metallib's deployment flags (patches/ggml/0004 does not apply to this ggml). The other ggml
-# patches fix kernels of an older ggml. httplib is the header whisper.cpp's tree vendors. All apply to ggml/.
+# carries the tensor metallib's deployment flags (patches/ggml/0004 does not apply to this ggml) and its convolution
+# kernels, which the encoder calls on an M5 and upstream leaves out. The other ggml patches fix kernels of an older ggml.
+# httplib is the header whisper.cpp's tree vendors. All apply to ggml/.
 gg="$work/transcribe.cpp"
 gg_patches() {
     printf '%s\n' "$here/patches/ggml/0003-metal-per-binary-metallib.patch" "$here/patches/ggml/0005-metallib-bf16-kernels.patch" \
-        "$here/patches/transcribe/0001-metallib-tensor-deployment-flags.patch"
+        "$here/patches/transcribe/0001-metallib-tensor-deployment-flags.patch" \
+        "$here/patches/transcribe/0002-metallib-conv-tensor-kernels.patch"
 }
 stamp=$( { echo "$TRANSCRIBE_REPO $TRANSCRIBE_COMMIT"; gg_patches | stamp_patches; } | shasum -a 256 | cut -d' ' -f1)
 if ! fresh "$gg" "$stamp"; then
@@ -469,7 +471,8 @@ if ! fresh "$gg" "$stamp"; then
     printf '%s\n' "$here/patches/ggml/0003-metal-per-binary-metallib.patch" "$here/patches/ggml/0005-metallib-bf16-kernels.patch" |
         while read -r p; do git -C "$gg" apply --directory=ggml "$p"; done
     # patches/transcribe are written against the tree root
-    git -C "$gg" apply "$here/patches/transcribe/0001-metallib-tensor-deployment-flags.patch"
+    git -C "$gg" apply "$here/patches/transcribe/0001-metallib-tensor-deployment-flags.patch" \
+        "$here/patches/transcribe/0002-metallib-conv-tensor-kernels.patch"
     echo "$stamp" > "$gg/.ox-say-stamp"
 fi
 grep -q 'getenv("GGML_METAL_DEVICES")' "$gg/ggml/src/ggml-metal/ggml-metal.cpp" || {
