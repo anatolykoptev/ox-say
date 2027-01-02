@@ -197,8 +197,14 @@ final class SpeechLanguagePickerTests: XCTestCase {
         let row = table.rect(ofRow: 2)
         let point = table.convert(NSPoint(x: row.midX, y: row.midY), to: nil)
         click(at: point)
-        // The first click on a window of an app in the background only activates the app.
-        if model.speechPicker.selection != wanted { click(at: point) }
+        // A list can ignore a click (macOS 15 and 26 do) while the app is in the background. Activating takes the focus from
+        // whoever works on this Mac, so only when the click was not taken.
+        if model.speechPicker.selection != wanted {
+            NSApp.activate(ignoringOtherApps: true)
+            sheet.makeKey()
+            spin(until: { NSApp.isActive })
+            click(at: point)
+        }
         XCTAssertEqual(model.speechPicker.selection, wanted)
         XCTAssertEqual(chosen, [], "one click only marks the line")
         click(at: point, count: 2)
