@@ -459,6 +459,25 @@ chmod +x "$d/fetch"
 env -u OX_SAY_WITH_VOXCPM2 bash -c ". '$root/scripts/lib-install.sh'; oxs_fetch_models '$d/fetch'" >/dev/null 2>&1
 check "voxcpm2 not requested" "$(cat "$d/fetch-args")" ""
 
+# --- H2: the GigaAM model is fetched when the daemon's own rule names it -----
+# A stub ox-say answers `recognizers`, a stub fetch records its argv. Mutation (lib-install.sh oxs_fetch_models): drop
+# the `args+=(--with-gigaam)` arm -> the russian case fails; match any output -> the english case fails; drop the else
+# branch -> the failing case says nothing.
+rec_case() { # name recognizers-body want
+    local d="$tmp/rec-$1"
+    mkdir -p "$d"
+    printf '#!/bin/sh\necho "$@" > "%s/fetch-args"\n' "$d" > "$d/fetch"
+    printf '#!/bin/sh\n[ "$1" = recognizers ] || exit 9\n%s\n' "$2" > "$d/ox-say"
+    chmod +x "$d/fetch" "$d/ox-say"
+    env -u OX_SAY_WITH_VOXCPM2 -u OX_SAY_WITH_WHISPER bash -c "set -euo pipefail; . '$root/scripts/lib-install.sh'; oxs_bin='$d/ox-say'; oxs_fetch_models '$d/fetch'" >"$d/log" 2>&1
+    check "speech models: $1: exit status" "$?" 0
+    check "speech models: $1" "$(cat "$d/fetch-args")" "$3"
+}
+rec_case russian 'printf "gigaam\nparakeet\n"' "--with-gigaam"
+rec_case english 'echo parakeet' ""
+rec_case failing 'echo gigaam; exit 3' ""
+check_in_log "a failing recognizers command is said out loud" "$tmp/rec-failing/log" "recognizers' failed"
+
 # --- I: audiocpp_server is an optional engine --------------------------------
 # The arm64 package carries it, the x86_64 one does not. Mutation: drop the
 # optional block in oxs_install_engines -> the binary is missing -> RED.
@@ -887,13 +906,13 @@ audiocpp_server"
 # count falls; drop the separate EMBED_LIBRARY=OFF metallib configure or the
 # 14.0 library floor flag -> the count falls.
 n=$(grep -cE '^[^#]*copy_metal_libs ' "$root/engine/build.sh" || true)
-check "build.sh copies metallibs for all five engines" "${n:-x}" 5
+check "build.sh copies metallibs for all six engines" "${n:-x}" 6
 n=$(grep -cE '^[^#]*-DGGML_METAL_EMBED_LIBRARY=ON' "$root/engine/build.sh" || true)
 check "build.sh configures every engine binary with the embedded library" "${n:-x}" 2
 n=$(grep -cE '^[^#]*-DGGML_METAL_EMBED_LIBRARY=OFF' "$root/engine/build.sh" || true)
 check "build.sh keeps the separate EMBED_LIBRARY=OFF metallib configure" "${n:-x}" 1
 n=$(grep -cE '^[^#]*build_metal_lib ' "$root/engine/build.sh" || true)
-check "build.sh builds a metallib per ggml tree" "${n:-x}" 4
+check "build.sh builds a metallib per ggml tree" "${n:-x}" 5
 n=$(grep -cE 'GGML_METAL_MACOSX_VERSION_MIN=14.0' "$root/engine/build.sh" || true)
 check "build.sh pins the metallib AIR target at 14.0" "${n:-x}" 1
 # package-release.sh refuses to ship without every engine's metallib, and the
@@ -903,6 +922,10 @@ n=$(grep -c 'ox-llm\.metallib' "$root/scripts/package-release.sh" || true)
 check "package-release.sh requires ox-llm.metallib" "${n:-x}" 1
 n=$(grep -c 'engine/ox-llm\.metallib' "$root/.github/workflows/release.yml" || true)
 check "the release package check requires ox-llm.metallib" "${n:-x}" 1
+n=$(grep -c 'ox-gigaam\.metallib' "$root/scripts/package-release.sh" || true)
+check "package-release.sh requires ox-gigaam.metallib" "${n:-x}" 1
+n=$(grep -c 'engine/ox-gigaam\.metallib' "$root/.github/workflows/release.yml" || true)
+check "the release package check requires ox-gigaam.metallib" "${n:-x}" 1
 
 # --- L: get.sh refuses a macOS below 14.2 before it downloads or writes ------
 # The app's updater runs get.sh from main, so its refusal is the only thing

@@ -7,6 +7,10 @@
 #                                                 English, about twice as slow. Also fetched, with no flag, when
 #                                                 OX_SAY_STT_MODEL names a file called ggml-parakeet-ultra-f16.bin, so an
 #                                                 update keeps it. The q8_0 file above is always fetched too (default, fallback).
+#   GigaAM-v4 E2E RNNT Q8_0 (MIT), --with-gigaam  speech-to-text for Russian (ox-gigaam, 255 MB). The installers pass
+#                                                 the flag when `ox-say recognizers` names gigaam: the daemon's own rule.
+#                                                 A failed download or a wrong file warns and the run goes on (Parakeet
+#                                                 answers without it); the next run tries again.
 #   Silero VAD v5.1.2 (MIT)                      ox-stt --serve --vad streaming sessions
 #   Whisper large-v3-turbo (MIT), --with-whisper  speech-to-text, 99 languages (1.6 GB)
 #   VoxCPM2 Q8_0 (Apache-2.0), --with-voxcpm2    quality text-to-speech, Apple Silicon only (3.0 GB)
@@ -31,7 +35,7 @@
 #                                                 the daemon runs --clean-only on the user's first use of cleanup. Apple Silicon
 #                                                 and Intel alike (no hardware test here; the daemon decides what runs).
 #
-# Usage: scripts/fetch-models.sh [--with-whisper] [--with-voxcpm2] [--with-parakeet-f16] [--notes <file> <sha256> <url>] [--notes-dir <dir> <url> <name:sha256:bytes>...] [--diar-only] [--nemotron-only] [--clean-only] [dest]   (any order)
+# Usage: scripts/fetch-models.sh [--with-whisper] [--with-voxcpm2] [--with-parakeet-f16] [--with-gigaam] [--notes <file> <sha256> <url>] [--notes-dir <dir> <url> <name:sha256:bytes>...] [--diar-only] [--nemotron-only] [--clean-only] [dest]   (any order)
 #   dest defaults to "$OX_SAY_HOME/models" (OX_SAY_HOME defaults to
 #   ~/Library/Application Support/ox-say).
 #   OX_SAY_MODELS_FROM=<dir> copies matching files from a local dir instead of
@@ -42,6 +46,7 @@
 set -euo pipefail
 
 with_whisper=0
+with_gigaam=0
 with_voxcpm2=0
 with_parakeet_f16=0
 notes_only=0
@@ -62,6 +67,7 @@ while [ $# -gt 0 ]; do
         --with-whisper) with_whisper=1 ;;
         --with-voxcpm2) with_voxcpm2=1 ;;
         --with-parakeet-f16) with_parakeet_f16=1 ;;
+        --with-gigaam) with_gigaam=1 ;;
         --notes)
             if [ "$notes_only" = 1 ]; then
                 echo "--notes may be given once" >&2
@@ -124,8 +130,8 @@ if [ $((notes_only + notes_dir_only + diar_only + nemotron_only + clean_only)) -
     exit 2
 fi
 if [ "$notes_only" = 1 ] || [ "$notes_dir_only" = 1 ] || [ "$diar_only" = 1 ] || [ "$nemotron_only" = 1 ] || [ "$clean_only" = 1 ]; then
-    if [ "$with_whisper" = 1 ] || [ "$with_voxcpm2" = 1 ] || [ "$with_parakeet_f16" = 1 ]; then
-        echo "--with-whisper, --with-voxcpm2 and --with-parakeet-f16 do not combine with --notes, --diar-only, --nemotron-only or --clean-only: those fetch one set and nothing else" >&2
+    if [ "$with_whisper" = 1 ] || [ "$with_voxcpm2" = 1 ] || [ "$with_parakeet_f16" = 1 ] || [ "$with_gigaam" = 1 ]; then
+        echo "--with-whisper, --with-voxcpm2, --with-parakeet-f16 and --with-gigaam do not combine with --notes, --diar-only, --nemotron-only or --clean-only: those fetch one set and nothing else" >&2
         exit 2
     fi
 fi
@@ -271,6 +277,16 @@ models=(
 case ${OX_SAY_STT_MODEL:-} in
     ggml-parakeet-ultra-f16.bin | */ggml-parakeet-ultra-f16.bin) with_parakeet_f16=1 ;;
 esac
+# GigaAM-v4 Q8_0, pinned to the revision whose LFS SHA-256 and size are the file below. The daemon reads these four
+# lines too (scripts/pins.go), to fetch the model when Russian is chosen over the API.
+gigaam=https://huggingface.co/handy-computer/gigaam-v4-e2e-rnnt-gguf/resolve/442d9ac7b0e71f6db48ad8021600a51bf48509c8
+gigaam_file=gigaam-v4-e2e-rnnt-Q8_0.gguf
+gigaam_sha256=debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29
+# shellcheck disable=SC2034  # read by the daemon only
+gigaam_bytes=255076352
+if [ "$with_gigaam" = 1 ]; then
+    models+=("$gigaam_file $gigaam_sha256 $gigaam")
+fi
 if [ "$with_parakeet_f16" = 1 ]; then
     models+=("ggml-parakeet-ultra-f16.bin ee42f83ae751d7b3f9c435543df92ea6926f2d73df3129186a1ab58a8c7b6150 $parakeet_f16")
 fi
@@ -539,6 +555,11 @@ fetch_part() {
     done
 }
 
+# GigaAM is the one model the install can do without: Parakeet answers until it is there.
+without_gigaam() {
+    echo "warning: GigaAM was not installed; Parakeet answers until it is, and the next install or update tries again" >&2
+}
+
 mkdir -p "$dest"
 for entry in "${models[@]}"; do
     read -r name want base remote <<< "$entry"
@@ -610,6 +631,7 @@ for entry in "${models[@]}"; do
             else
                 echo "download of $name failed (curl exit $rc)${fetch_code:+; HTTP $fetch_code}" >&2
             fi
+            if [ "$name" = "$gigaam_file" ]; then without_gigaam; continue; fi
             exit 1
         fi
     fi
@@ -618,6 +640,7 @@ for entry in "${models[@]}"; do
     if [ "$got" != "$want" ]; then
         rm -f "$part"
         echo "checksum mismatch for $name: got $got, want $want" >&2
+        if [ "$name" = "$gigaam_file" ]; then without_gigaam; continue; fi
         exit 1
     fi
     if [ "$(file_id "$part")" != "$id_before" ]; then

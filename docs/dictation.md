@@ -56,9 +56,15 @@ affected.
 To win that back, the STT server decodes the whole recording once more at release when a dictation was cut
 into more than one segment and is at most 15 s long. It does this only when the server's own measured
 decode speed predicts the extra decode fits in 500 ms; a slow CPU decode (an Intel Mac) keeps the streamed
-text. If the extra decode fails, comes back empty or drops part of what the pieces heard, the streamed text is
-used: a whole-recording decode can lose a sentence in a second language
+text. If the extra decode fails, comes back empty or drops a sentence the pieces heard, the streamed text is
+used: a whole-recording decode can lose a sentence in a second language. When one piece is mostly Cyrillic and
+another mostly Latin, the extra decode is not run at all
 ([engine/README.md](../engine/README.md), "Re-decode at release").
+
+## Dictation language
+**Settings → Dictation language** shows the language that is in effect and changes it. It starts from the Mac's
+preferred languages ([the rule](configuration.md#speech-recognizers)); a language that needs a model or a pack shows
+its size and downloads only when you ask, while the previous recognizer keeps answering.
 
 ## When the service answers an error
 If a transcription fails, the app keeps that recording in memory and offers **Try Again** on the pill, and

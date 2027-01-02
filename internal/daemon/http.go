@@ -49,6 +49,7 @@ func (d *Daemon) Routes(mux *http.ServeMux) {
 	d.commandRoutes(mux)
 	d.transcriptRoutes(mux)
 	d.modelRoutes(mux)
+	d.speechRoutes(mux)
 	d.glossaryRoutes(mux)
 	d.llmRoutes(mux)
 }

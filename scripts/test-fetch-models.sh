@@ -514,6 +514,42 @@ for combo in "--notes $name $notes_sha $notes_url --with-whisper" "--diar-only -
     if [ "$rc" -eq 2 ] && [ ! -e "$tmp/dconf" ]; then pass "an option for another set is refused ($combo)"; else fail "$combo: exit $rc, $out"; fi
 done
 
+# --- GigaAM (--with-gigaam): a failure warns and the run goes on, a wrong file is never installed, the next run retries
+# The base list and the nemotron set are "intact" copies from $g/from; the set is listed after GigaAM, so its "ok" lines
+# show the run went on. Mutations (fetch-models.sh): drop either `without_gigaam; continue` -> the download-failure or
+# the wrong-file case exits 1; drop the sha256 comparison for it -> "a wrong file is not installed" fails.
+gg_name=gigaam-v4-e2e-rnnt-Q8_0.gguf
+gg_sha=debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29
+gg=$tmp/gg; mkdir -p "$gg/bin" "$gg/empty"
+cat > "$gg/bin/shasum" <<FAKE
+#!/bin/bash
+f=\${3:-}
+case \$f in
+    */$gg_name*) if [ "\$(cat "\$f")" = intact ]; then echo "$gg_sha  -"; exit 0; fi ;;
+esac
+exec "$g/bin/shasum" "\$@"
+FAKE
+printf '#!/bin/sh\nexit 99\n' > "$gg/bin/curl"   # the download that fails
+chmod +x "$gg/bin/shasum" "$gg/bin/curl"
+run_gg() { # from-dir: the gigaam source is from-dir/$gg_name, absent = the download (the no-network curl) fails
+    out=$(OX_SAY_NEMOTRON=1 PATH="$gg/bin:$PATH" OX_SAY_MODELS_FROM="$1" bash "$root/scripts/fetch-models.sh" --with-gigaam "$gg/dest" 2>&1); rc=$?
+}
+gg_warned() { # label
+    check_gg="$1 — rc $rc: $out"
+    case $out in *"GigaAM was not installed"*"ok      diar/nemotron-3-diarization/"*) [ "$rc" = 0 ] && pass "$1" || fail "$check_gg" ;; *) fail "$check_gg" ;; esac
+    [ ! -e "$gg/dest/$gg_name" ] && pass "$1: nothing is installed" || fail "$1: a file was installed"
+}
+cp -R "$g/from" "$gg/from"
+run_gg "$gg/from"
+gg_warned "a failed GigaAM download warns and the run goes on"
+printf corrupt > "$gg/from/$gg_name"
+run_gg "$gg/from"
+gg_warned "a wrong GigaAM file warns and the run goes on"
+[ ! -e "$gg/dest/$gg_name.part" ] && pass "the wrong file is dropped" || fail "the wrong GigaAM .part stayed"
+printf intact > "$gg/from/$gg_name"
+run_gg "$gg/from"
+[ "$rc" = 0 ] && [ -f "$gg/dest/$gg_name" ] && pass "the next run installs GigaAM" || fail "the next run did not install GigaAM (rc $rc): $out"
+
 # --- parakeet-ultra f16 (--with-parakeet-f16, or OX_SAY_STT_MODEL naming the file) --------------------------------
 # The expected SHA-256, size and revision are typed here from the Hub's own answer (x-linked-etag, x-linked-size,
 # x-repo-commit of a HEAD on the file URL), not read back out of fetch-models.sh, so a wrong pin there is caught.

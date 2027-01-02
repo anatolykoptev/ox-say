@@ -47,6 +47,68 @@ parakeet-ultra in v0.1.39.
   the same engine build for every column. Not yet measured on human recordings.
 - Weights: [Koptev/parakeet-ultra-ggml](https://huggingface.co/Koptev/parakeet-ultra-ggml).
 
+## GigaAM-v4 for Russian (2026-12-30 and 31, M5 Pro)
+
+When you choose Russian, or list none of Parakeet's other languages with it, the recognizer is GigaAM-v4 E2E RNNT Q8_0, with Parakeet-ultra as its backup
+([which recognizer runs](configuration.md#speech-recognizers)). Word error rate, lower is better. "Synthetic" is a
+text-to-speech voice; FLEURS is people reading sentences aloud.
+
+| What was said | Set | Parakeet q8_0 | Parakeet f16 | GigaAM-v4 Q8_0 |
+|---|---|---|---|---|
+| Russian | FLEURS, 60 clips, human | 3.4 | 3.5 | **2.3** |
+| Russian | synthetic, 19 phrases, clean and with noise | 4.3 | 4.3 | **2.1** |
+| Russian with English terms and names | synthetic, 40 phrases, clean and with noise | 10.0 | 10.1 | **1.4** |
+| — English terms written in Latin letters | the same, of 156 | 34 | 33 | **108** |
+| Russian with whole English sentences | FLEURS sentences joined into 503 dictations, human | **3.1** | **3.1** | 5.2 |
+| English | FLEURS, 60 clips, human | **3.1** | **3.1** | 4.4 |
+| English | synthetic, 20 phrases, clean and with noise | **0.0** | **0.0** | 1.0 |
+| English | FLEURS sentences, 162 dictations cut in two or more parts, human | **2.5** | **2.5** | 5.6 |
+
+A second, larger set of joined FLEURS sentences (built engines, f16 and GigaAM only) gave the same order: Russian with
+English sentences 4.8 against 5.6 (576 and 577 dictations), English 3.5 against 6.5 (251), Russian 4.1 against 4.4
+(241).
+
+On Russian speech with English terms GigaAM is 8.7 points better than f16 (paired bootstrap, 95% interval 4.8 to
+13.2), and on FLEURS Russian 1.3 points better (0.2 to 2.4). On FLEURS English it is 1.3 points worse (0.3 to 2.6).
+
+| Speed and memory | Parakeet q8_0 | Parakeet f16 | GigaAM-v4 Q8_0 |
+|---|---|---|---|
+| Median wait for a clip under 8 s | 44 ms | 49 ms | 18 ms |
+| Resident server, physical footprint | 0.76 GB | 1.3 GB | 0.18 GB |
+| Weights | 669 MB | 1.26 GB | 255 MB |
+
+Where GigaAM is worse:
+
+- English, and Russian dictations with whole English sentences in them (the rows above). While Russian is the chosen
+  language, Parakeet answers only when GigaAM cannot: it is not asked to help with English.
+- On its own it writes a word for some key clicks and hum
+  ([what is done about it](configuration.md#speech-recognizers)).
+- When you pause around an English term it can put a full stop on each side of it.
+- It takes no glossary term boosting, and it can drop a word it does not know.
+
+Method: the `q8_0`, `f16` and 60-clip rows are the recordings and scorer of
+[wonderu/asr-ru-en-benchmark](https://github.com/wonderu/asr-ru-en-benchmark), raw engine output with no glossary, on a
+Mac with other work running; its synthetic voices are ElevenLabs. The joined sentences are FLEURS recordings with
+synthetic room noise between them, sent as dictation sessions. No set here is one person's everyday dictation.
+
+### TinyASR language packs (2026-12-31)
+
+For languages Parakeet does not have. FLEURS test set, 40 clips each, human speech; character error rate is the one to
+read for Chinese and Japanese, which are written without spaces.
+
+| Language | Word error rate | Character error rate |
+|---|---|---|
+| Turkish | 7.7 | 1.5 |
+| Arabic (Egypt) | 10.7 | 3.4 |
+| Hindi | 11.1 | 6.5 |
+| Korean | 13.3 | 3.3 |
+| Japanese | — | 6.8 |
+| Chinese (Mandarin) | — | 10.6 |
+
+The other packs were not measured. Limits: no backup and no glossary term boosting; English inside a dictation goes
+to Parakeet unless the pack has English, and short English is often missed
+([details](configuration.md#english-speech-on-a-language-pack)).
+
 ## Apple M5 Pro, macOS 26.5 (2026-10-14)
 
 The first-start notes below read well under 1 s because macOS caches compiled Metal libraries

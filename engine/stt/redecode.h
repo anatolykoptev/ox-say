@@ -9,16 +9,31 @@
 #define OX_STT_REDECODE_H
 
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace oxstt {
 
-// Whether a finished session is worth one more decode: the stream was cut
-// (more than one decoded segment — a single-segment session has no join to
-// lose), its audio is at most max_s seconds, and the feature is on
-// (max_s > 0; 0 disables).
-inline bool should_redecode(size_t n_segments, double total_s, double max_s) {
-    return max_s > 0.0 && n_segments > 1 && total_s <= max_s;
+// The one language of a session, gathered piece by piece. A piece without text
+// says nothing about it. mixed: two pieces with text were heard differently (a
+// piece that names no language differs from one that does); lang is then empty.
+struct session_language {
+    std::string lang;
+    bool any = false;
+    bool mixed = false;
+};
+
+inline void hear_language(session_language & h, const std::string & text, const std::string & lang) {
+    if (text.empty() || h.mixed) {
+        return;
+    }
+    if (!h.any) {
+        h.lang = lang;
+        h.any = true;
+    } else if (lang != h.lang) {
+        h.lang.clear();
+        h.mixed = true;
+    }
 }
 
 // Whether the whole-recording decode fits the time budget, judged by the
@@ -53,14 +68,91 @@ inline int script_of(const std::string & s) {
     return cyrillic >= latin ? 1 : 2;
 }
 
+// Whether the segments are written in two alphabets: one with words is mostly
+// Cyrillic and another mostly Latin. The whole-recording decode takes one
+// language and writes the other in its alphabet or drops it, more often than
+// covers() can tell, so such a session keeps the segments' text.
+template <class Segments>
+inline bool two_scripts(const Segments & segments) {
+    bool seen[3] = {};
+    for (const auto & sg : segments) {
+        if (!sg.words.empty()) seen[script_of(sg.text)] = true;
+    }
+    return seen[1] && seen[2];
+}
+
+// A decoded piece as [first, end) ranges of its segments: one range for the whole piece, or, when some segment is
+// unheard speech (it has no text, and the caller must learn where it is), each such segment alone and the runs of
+// the others between them. Segments: {unheard}.
+template <class Segments>
+inline std::vector<std::pair<size_t, size_t>> unheard_groups(const Segments & segments) {
+    std::vector<std::pair<size_t, size_t>> out;
+    for (size_t i = 0; i < segments.size(); ++i) {
+        if (!out.empty() && !segments[i].unheard && !segments[i - 1].unheard) {
+            out.back().second = i + 1;
+        } else {
+            out.push_back({ i, i + 1 });
+        }
+    }
+    if (out.empty()) out.push_back({ 0, 0 });
+    return out;
+}
+
+// What a session keeps of one decoded piece running from..to seconds: the piece as a whole, or, when some speech in
+// it got no text, its stretches in order with that speech as entries of their own (unheard_groups), as /transcribe
+// reports it. A word goes to the last stretch with text that had started by its middle. Segment and word times are
+// counted from the piece's start, the entries' and their words' from the session's.
+// Segments: {s, e, text, lang, unheard}; words: {w, s, e}; Out: {s, e, text, lang, words}.
+template <class Out, class Segments, class Words>
+inline std::vector<Out> piece_split(const Segments & segments, const Words & words, double from, double to,
+                                    const std::string & language) {
+    const auto groups = unheard_groups(segments);
+    const bool split = groups.size() > 1;
+    std::vector<Out> out;
+    for (const auto & [first, end] : groups) {
+        Out d;
+        d.s = split ? from + segments[first].s : from;
+        d.e = split ? from + segments[end - 1].e : to;
+        d.lang = split ? segments[first].lang : language;
+        for (size_t i = first; i < end; ++i) {
+            const auto & sg = segments[i];
+            if (!sg.text.empty()) d.text += (d.text.empty() ? "" : " ") + sg.text;
+            if (split && sg.lang != d.lang) d.lang.clear();
+        }
+        out.push_back(std::move(d));
+    }
+    for (auto w : words) {
+        Out * into = split ? nullptr : &out.front();
+        for (Out & d : out) {
+            if (!d.text.empty() && (!into || d.s <= from + (w.s + w.e) / 2)) into = &d;
+        }
+        w.s += from;
+        w.e += from;
+        if (into) into->words.push_back(std::move(w));
+    }
+    return out;
+}
+
+// Whether a finished session is worth one more decode: the stream was cut
+// (more than one decoded segment — a single-segment session has no join to
+// lose), its audio is at most max_s seconds, the feature is on (max_s > 0;
+// 0 disables) and the segments are not in two alphabets. A recognizer that
+// takes one language per decode also passes `mixed` when the segments were
+// heard in different languages: one decode would lose one of them.
+template <class Segments>
+inline bool should_redecode(const Segments & segments, double total_s, double max_s, bool mixed = false) {
+    return !mixed && max_s > 0.0 && segments.size() > 1 && total_s <= max_s && !two_scripts(segments);
+}
+
 // Whether the re-decode still holds what every segment heard. The whole-
 // recording decode can drop a sentence in a second language that the segment
 // decoded alone got right: it leaves no words at that time, or stretches words
 // of the first language over it, or writes the sentence in the other alphabet.
 // So each segment with words needs re-decoded words of its own script (or with
-// no letters of either) whose midpoint lies within 0.5 s of the segment, at
-// least one and at least a quarter as many as it has. Words are matched by
-// time, not by text: the re-decode is there to correct the segments' words.
+// no letters of either, such as a number) whose midpoint lies within 0.5 s of
+// the segment, at least one and at least a quarter as many as it has. A word of
+// punctuation alone is not one. Words are matched by time, not by text: the
+// re-decode is there to correct the segments' words.
 // Segments: {s, e, text, words}; words: {w, s, e}; times in seconds.
 template <class Segments, class Words>
 inline bool covers(const Segments & segments, const Words & redecoded) {
@@ -70,6 +162,8 @@ inline bool covers(const Segments & segments, const Words & redecoded) {
         const int script = script_of(sg.text);
         size_t found = 0;
         for (const auto & w : redecoded) {
+            // nothing but punctuation bytes: no letter or digit of any script
+            if (w.w.find_first_not_of(" .,;:!?-\"'()…—–«»“”„’") == std::string::npos) continue;
             const double mid = (w.s + w.e) / 2.0;
             const int ws = script_of(w.w);
             if (mid >= sg.s - SLACK && mid <= sg.e + SLACK && (script == 0 || ws == 0 || ws == script)) ++found;

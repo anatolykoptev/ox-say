@@ -5,7 +5,13 @@ required third-party notices). The engines it builds are MIT:
 - qwentts.cpp, with the ServeurpersoCom fork of ggml;
 - whisper.cpp, with its vendored ggml;
 - cpp-httplib and yyjson, vendored by qwentts.cpp;
-- llama.cpp (the `ox-llm` meeting-notes engine), with its own ggml.
+- llama.cpp (the `ox-llm` meeting-notes engine), with its own ggml;
+- transcribe.cpp (the `ox-gigaam` engine), with its own ggml, miniz and Silero VAD code.
+
+`ox-tinyasr`, the engine for the TinyASR language packs, is Apache-2.0:
+[tinyasr](https://github.com/dkaraush/tinyasr), with the MIT-licensed
+[Silero VAD](https://github.com/snakers4/silero-vad) model embedded and the
+[Rust standard library](https://github.com/rust-lang/rust) (MIT or Apache-2.0) statically linked.
 
 The optional VoxCPM2 engine, [audio.cpp](https://github.com/ShugoAI/audio.cpp), is Apache-2.0 (ShugoAI LLC)
 with its own vendored dependencies; `NOTICE` lists our patches to it. The speaker engine `ox-diar` is built on
@@ -37,7 +43,12 @@ publisher's license:
   `scripts/fetch-models.sh --with-parakeet-f16` (see [Configuration](configuration.md#parakeet-ultra-f16)). On our
   synthetic Russian-accented English set its WER is 15.67% against 16.53% for q8_0 (paired bootstrap −0.86 points,
   95% interval −1.57 to −0.26); native English and Russian are unchanged, and it is about twice as slow per clip
+- GigaAM-v4 E2E RNNT Q8_0 (speech-to-text for Russian): MIT (SaluteDevices), the GGUF conversion by handy-computer
 - Whisper large-v3-turbo (optional): MIT (OpenAI)
+- TinyASR language packs and tinylid (optional, downloaded per language): Apache-2.0
+  ([TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR)). Trained primarily on
+  [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (ESPnet, CC BY 3.0); attribute it when you
+  redistribute them. The catalog with their pinned revision and hashes is `internal/speechpacks/catalog.json`
 - Qwen3.5-9B and Qwen3.5-4B Q4_K_M, the meeting-notes models (downloaded on first use of notes): Apache-2.0
   (Qwen team, Alibaba), the GGUF conversions by Unsloth
 - Qwen3.5-9B and Qwen3.5-4B MLX 4-bit, Inkling-2-Mini oQ4e, oQ3e and oQ2.5e, the Apple Silicon notes models:

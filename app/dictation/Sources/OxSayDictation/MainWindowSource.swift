@@ -86,6 +86,10 @@ final class MainWindowSource {
             NotesReachProjection.recheckDelay(visible: self.visible, section: self.model.section, notes: self.host.daemonStatus()?.notes)
         })
     private var pollTask: Task<Void, Never>?
+    /// The dictation language section; it has a timer of its own for a running download.
+    private lazy var speechLanguage = SpeechLanguageController(client: host.client) { [weak self] in
+        self?.model.data.speechLanguage = $0
+    }
     private var clockTimer: Timer?
     /// The code vocabulary switches: one save at a time, the latest choice last, the page shows the daemon's answer.
     private lazy var codePackSync = CodePackSync(
@@ -305,6 +309,7 @@ final class MainWindowSource {
     private func stopClocks() {
         visible = false
         notesReach.stopRecheck()
+        speechLanguage.setActive(false)
         stopLive()
         pollTask?.cancel()
         pollTask = nil
@@ -373,6 +378,9 @@ final class MainWindowSource {
             NotesFolder.open(self.host.defaults)
         }
         a.downloadNotesWriter = { [weak self] in self?.downloadNotesWriter() }
+        a.chooseSpeechLanguage = { [weak self] code in Task { await self?.speechLanguage.choose(code) } }
+        a.cancelSpeechDownload = { [weak self] in Task { await self?.speechLanguage.cancelDownload() } }
+        a.removeSpeechDownload = { [weak self] id in Task { await self?.speechLanguage.remove(id) } }
         a.copyText = { text in
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
@@ -515,6 +523,8 @@ final class MainWindowSource {
                 loadSimpleSections()
                 voiceSource.reload()
                 transcribeSource.reload()
+                // Beside the pass, not in it: the list must not wait for this read.
+                Task { await speechLanguage.reload() }
                 // The permission rows are read before any daemon call (microphone and Accessibility at once). The
                 // notification answer merges when it lands; the pass never waits for it, so a stuck read holds
                 // nothing back, least of all the gate.
@@ -554,6 +564,7 @@ final class MainWindowSource {
         pollTask = nil
         scheduleReachRecheck()
         syncLive()
+        speechLanguage.setActive(visible && model.section == .settings)
         // The next read is due when a meeting is still being processed, or when Озвучка is in view and the daemon does not
         // answer (it backs off, so a daemon that never comes up is asked rarely): whichever is sooner.
         let meetings = MeetingsPolling.needed(visible: visible, meetings: model.data.meetings, writer: model.data.meetingSettings.notesWriter)

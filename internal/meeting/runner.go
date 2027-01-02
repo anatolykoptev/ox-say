@@ -94,6 +94,8 @@ type Deps struct {
 	// Correct returns the user's glossary as a text fixer for one transcript and
 	// the ids of the pairs in it, loaded once per meeting. Nil: none.
 	Correct func() (fix func(string) string, ids []string)
+	// PackSelected reports that a language pack recognizes the speech, so any script is expected. Nil: none does.
+	PackSelected func() bool
 	// NotesMemoryWait is told true when a notes chunk starts waiting for the notes server's memory (another app
 	// holds the Mac's RAM) and false when that wait ends; the daemon shows the wait in /status. Nil: nobody told.
 	NotesMemoryWait func(waiting bool)
@@ -860,7 +862,9 @@ func (r *Runner) transcribe(ctx context.Context, id string, sl *stageLog) error 
 	script := voices.Script(spoken.String())
 	// The recognizer reads 25 European languages; speech in another script
 	// comes out as a transliteration. Say so instead of summarizing nonsense.
-	if script == "" && WordCount(turns) >= minNotesWords {
+	// A language pack reads its own script, whichever it is.
+	packed := r.PackSelected != nil && r.PackSelected()
+	if script == "" && !packed && WordCount(turns) >= minNotesWords {
 		warnings = append(warnings, WarnLanguage)
 	}
 	// The glossary runs after the language check: a Latin meant form must not

@@ -314,6 +314,9 @@ func TestEnvKeysAllLoaded(t *testing.T) {
 		{"OX_SAY_PRODUCE_OUT_DIR", "/tmp/oxk-4917/produce-out", "/tmp/oxk-4917/produce-out", func(c *Config) string { return c.ProduceOutDir }},
 		{"OX_SAY_STT_BIN", "/tmp/oxk-4917/ox-stt-x", "/tmp/oxk-4917/ox-stt-x", func(c *Config) string { return c.STTBin }},
 		{"OX_SAY_STT_MODEL", "/tmp/oxk-4917/stt-x.bin", "/tmp/oxk-4917/stt-x.bin", func(c *Config) string { return c.STTModel }},
+		{"OX_SAY_STT_GIGAAM_BIN", "/tmp/oxk-4917/ox-gigaam-x", "/tmp/oxk-4917/ox-gigaam-x", func(c *Config) string { return c.STTGigaAMBin }},
+		{"OX_SAY_STT_GIGAAM_MODEL", "/tmp/oxk-4917/giga-x.gguf", "/tmp/oxk-4917/giga-x.gguf", func(c *Config) string { return c.STTGigaAMModel }},
+		{"OX_SAY_STT_LANGUAGES", "ru-RU, en", "ru,en", func(c *Config) string { return strings.Join(c.STTLanguages, ",") }},
 		{"OX_SAY_STT_WHISPER_MODEL", "/tmp/oxk-4917/whisper-x.bin", "/tmp/oxk-4917/whisper-x.bin", func(c *Config) string { return c.STTWhisperModel }},
 		{"OX_SAY_STT_VAD_MODEL", "/tmp/oxk-4917/vad-x.bin", "/tmp/oxk-4917/vad-x.bin", func(c *Config) string { return c.STTVADModel }},
 		{"OX_SAY_STT_GPU", "off", "off", func(c *Config) string { return c.STTGPU }},
@@ -323,6 +326,8 @@ func TestEnvKeysAllLoaded(t *testing.T) {
 		{"OX_SAY_STT_MAX_AUDIO_SECS", "65", "1m5s", func(c *Config) string { return c.STTMaxAudio.String() }},
 		{"OX_SAY_STT_SERVER", "off", "off", func(c *Config) string { return c.STTServer }},
 		{"OX_SAY_STT_PORT", "18096", "18096", func(c *Config) string { return strconv.Itoa(c.STTPort) }},
+		{"OX_SAY_STT_PACK_BIN", "/tmp/oxk-4917/ox-tinyasr-x", "/tmp/oxk-4917/ox-tinyasr-x", func(c *Config) string { return c.STTPackBin }},
+		{"OX_SAY_STT_PACK_PORT", "18100", "18100", func(c *Config) string { return strconv.Itoa(c.STTPackPort) }},
 		{"OX_SAY_STT_IDLE_STOP_SECS", "66", "1m6s", func(c *Config) string { return c.STTIdleStop.String() }},
 		{"OX_SAY_STT_BOOST_ALPHA", "3.5", "3.5", func(c *Config) string { return strconv.FormatFloat(c.STTBoostAlpha, 'g', -1, 64) }},
 		{"OX_SAY_VOXCPM2_BIN", "/tmp/oxk-4917/audiocpp-x", "/tmp/oxk-4917/audiocpp-x", func(c *Config) string { return c.VoxCPM2Bin }},
@@ -981,10 +986,11 @@ func TestDefaultNotesPortCollisionIsNotALoadError(t *testing.T) {
 // Mutation: config.go, drop a `...PortSet = get(` line -> RED.
 func TestSetPortsAreRecorded(t *testing.T) {
 	flags := map[string]func(*Config) bool{
-		"OX_SAY_ENGINE_PORT":  func(c *Config) bool { return c.EnginePortSet },
-		"OX_SAY_STT_PORT":     func(c *Config) bool { return c.STTPortSet },
-		"OX_SAY_VOXCPM2_PORT": func(c *Config) bool { return c.VoxCPM2PortSet },
-		"OX_SAY_NOTES_PORT":   func(c *Config) bool { return c.NotesPortSet },
+		"OX_SAY_ENGINE_PORT":   func(c *Config) bool { return c.EnginePortSet },
+		"OX_SAY_STT_PORT":      func(c *Config) bool { return c.STTPortSet },
+		"OX_SAY_STT_PACK_PORT": func(c *Config) bool { return c.STTPackPortSet },
+		"OX_SAY_VOXCPM2_PORT":  func(c *Config) bool { return c.VoxCPM2PortSet },
+		"OX_SAY_NOTES_PORT":    func(c *Config) bool { return c.NotesPortSet },
 	}
 	for env := range flags {
 		t.Run(env, func(t *testing.T) {

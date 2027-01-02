@@ -262,8 +262,12 @@ func TestAForeignListenerOnTheNotesPortFailsTheStart(t *testing.T) {
 	if m := spawnStamps(t, dir); len(m) != 0 {
 		t.Fatalf("ox-llm was spawned into a taken port: %v", m)
 	}
-	if n := d.Status().Notes; n.Available || n.ReasonCode != config.NotesReasonPortBlocked {
+	n := d.Status().Notes
+	if n.Available || n.ReasonCode != config.NotesReasonPortBlocked {
 		t.Fatalf("notes = %+v, want port_blocked", n)
+	}
+	if !strings.Contains(n.Reason, "port "+strconv.Itoa(d.Cfg.NotesPort)) {
+		t.Fatalf("reason = %q, want the taken port named", n.Reason)
 	}
 }
 
@@ -836,6 +840,8 @@ func TestPublicMessageScrubsPathsAtPunctuation(t *testing.T) {
 		{"comma and semicolon", "moved /opt/a/b,/opt/c/d;/opt/e/f done", "moved b,d;f done"},
 		{"inside the home", "open " + home + "/models/q.gguf: permission denied", "open …: permission denied"},
 		{"colon", "wrote:/opt/x/model.bin: no space left", "wrote:model.bin: no space left"},
+		{"url", `Get "https://host.example/a/b/tr.tzf.gz": dial /tmp/x/sock`, `Get "https://host.example/a/b/tr.tzf.gz": dial sock`},
+		{"signed url", "GET http://127.0.0.1:1/a/m.gguf?sig=abc: EOF", "GET http://127.0.0.1:1/a/m.gguf: EOF"},
 	} {
 		if got := publicMessage(errors.New(c.in), home); got != c.want {
 			t.Errorf("%s: publicMessage(%q) = %q, want %q", c.name, c.in, got, c.want)

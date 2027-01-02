@@ -34,6 +34,10 @@ struct Scene {
     var appsExpanded = false
     /// A Settings deep link, as `MainRoute.settingsAnchor` hands it to the window.
     var anchor: SettingsAnchor?
+    /// The dictation language sheet, open with this search text.
+    var speechSearch: (Bool) -> String? = { _ in nil }
+    /// The line marked in that sheet.
+    var speechSelection: String?
     /// Sidebar scenes: the Advanced switch drawn, every section listed (the build lists only the live ones).
     var sidebar: Bool = false
     var advanced = false
@@ -143,6 +147,44 @@ func drawWindows(_ window: NSWindow, sheet: NSWindow?, to file: URL) -> Bool {
         d.hintsOn = true
         d.meetingSettings.liveCaptions = true
         change(&d)
+        return d
+    }
+    /// Settings with the dictation language section: `language` selected, its download (`pack`) in the given state. The
+    /// languages are the daemon's real list: its shipped catalog, and the main recognizer's own languages.
+    func speech(_ now: Date, _ ru: Bool, _ language: String, _ pack: SpeechLanguageStatus.Pack? = nil, locked: Bool = false,
+                availability: SpeechLanguageValues.Availability = .ready, downloaded: [SpeechDownloadedLanguage] = []) -> MainWindowData {
+        struct Catalog: Decodable {
+            struct Pack: Decodable {
+                struct Language: Decodable { var code: String; var name: String }
+                var id: String; var size: Int64; var languages: [Language]
+            }
+            var packs: [Pack]
+        }
+        let file = root.appendingPathComponent("../../internal/speechpacks/catalog.json").standardized
+        guard let data = try? Data(contentsOf: file), let catalog = try? JSONDecoder().decode(Catalog.self, from: data) else {
+            FileHandle.standardError.write(Data("no speech catalog at \(file.path)\n".utf8)); exit(1)
+        }
+        let english = Locale(identifier: "en")
+        var languages = "bg cs da de el en es et fi fr hr hu it lt lv mt nl pl pt ro ru sk sl sv uk".split(separator: " ").map { part in
+            let code = String(part)
+            return SpeechLanguageStatus.Language(
+                code: code, nativeName: Locale(identifier: code).localizedString(forLanguageCode: code) ?? code,
+                englishName: english.localizedString(forLanguageCode: code) ?? code,
+                pack: code == "ru" ? "gigaam" : nil, downloadBytes: code == "ru" ? 255_076_352 : 0, installed: code != "ru")
+        }
+        var seen = Set(languages.map(\.code))
+        for p in catalog.packs {
+            for l in p.languages where seen.insert(l.code).inserted {
+                languages.append(.init(code: l.code, nativeName: l.name,
+                                       englishName: english.localizedString(forIdentifier: l.code) ?? l.code,
+                                       pack: p.id, downloadBytes: p.size, installed: false))
+            }
+        }
+        var d = PreviewData.make(now: now, ru: ru)
+        d.speechLanguage = SpeechLanguageValues(
+            availability: availability,
+            status: SpeechLanguageStatus(language: language, locked: locked, pack: pack, languages: languages),
+            downloaded: downloaded)
         return d
     }
     func off(_ d: MainWindowData) -> MainWindowData { var d = d; d.meetingSettings.enabled = false; return d }
@@ -553,6 +595,47 @@ func drawWindows(_ window: NSWindow, sheet: NSWindow?, to file: URL) -> Bool {
         Scene(name: "settings-hints-model-missing", section: .settings, meeting: nil, height: 1100) { hints($0, $1) { $0.meetingSettings.notesWriter = .missing } },
         Scene(name: "settings-hints-downloading", section: .settings, meeting: nil, height: 1100) { hints($0, $1) { $0.meetingSettings.notesWriter = .downloading(percent: 40) } },
         Scene(name: "settings-hints-off", section: .settings, meeting: nil, height: 1100) { hints($0, $1) { $0.hintsOn = false } },
+        // Dictation language: the section is the first one, so a short window shows it.
+        Scene(name: "speech-ready", section: .settings, meeting: nil, height: 520) { speech($0, $1, "ru") },
+        Scene(name: "speech-missing", section: .settings, meeting: nil, height: 520) {
+            speech($0, $1, "ru", .init(id: "gigaam", state: .missing, totalBytes: 255_076_352))
+        },
+        Scene(name: "speech-downloading", section: .settings, meeting: nil, height: 520) {
+            speech($0, $1, "ru", .init(id: "gigaam", state: .downloading, doneBytes: 96_468_992, totalBytes: 255_076_352))
+        },
+        Scene(name: "speech-downloading-pack", section: .settings, meeting: nil, height: 520) {
+            speech($0, $1, "gd", .init(id: "gd", state: .downloading, doneBytes: 12_582_912, totalBytes: 37_900_000))
+        },
+        Scene(name: "speech-checking", section: .settings, meeting: nil, height: 520) {
+            speech($0, $1, "tr", .init(id: "tr-az", state: .unknown, totalBytes: 35_191_492))
+        },
+        Scene(name: "speech-failed", section: .settings, meeting: nil, height: 520) {
+            speech($0, $1, "tr", .init(id: "tr-az", state: .failed, totalBytes: 35_191_492, code: "network"))
+        },
+        Scene(name: "speech-locked", section: .settings, meeting: nil, height: 520) {
+            speech($0, $1, "tr", .init(id: "tr-az", state: .installed), locked: true)
+        },
+        Scene(name: "speech-unchecked", section: .settings, meeting: nil, height: 520) {
+            speech($0, $1, "de", availability: .unreachable)
+        },
+        Scene(name: "speech-unchecked-downloading", section: .settings, meeting: nil, height: 520) {
+            speech($0, $1, "ru", .init(id: "gigaam", state: .downloading, doneBytes: 96_468_992, totalBytes: 255_076_352),
+                   availability: .unreachable)
+        },
+        Scene(name: "speech-downloaded", section: .settings, meeting: nil, height: 620) {
+            speech($0, $1, "ru", downloaded: [
+                .init(id: "tinyasr-ar", codes: ["ar", "ar-EG", "ar-Levantine", "ar-Gulf", "ar-IQ", "ar-MA", "ar-DZ", "ar-TN",
+                                                "ar-LY", "ar-SD", "ar-YE", "ar-MR"], bytes: 31_288_180),
+                .init(id: "tinyasr-tr-az", codes: ["tr", "az"], bytes: 31_313_496),
+                .init(id: "tinyasr-ka-hy", codes: ["ka", "hy"], bytes: 36_813_389)])
+        },
+        Scene(name: "speech-picker", section: .settings, meeting: nil, height: 620, speechSearch: { _ in "" }, speechSelection: "ar-Gulf",
+              data: { speech($0, $1, "en") }, sheet: true),
+        // As «Change…» opens it: the current language marked and scrolled into view.
+        Scene(name: "speech-picker-open", section: .settings, meeting: nil, height: 620, speechSearch: { _ in "" },
+              data: { speech($0, $1, "uz-Latin-Russian") }, sheet: true),
+        Scene(name: "speech-search", section: .settings, meeting: nil, height: 620, speechSearch: { $0 ? "араб" : "arab" },
+              data: { speech($0, $1, "en") }, sheet: true),
         Scene(name: "settings-anchor-hints", section: .settings, meeting: nil, height: 520, anchor: .hints) { hints($0, $1) },
         Scene(name: "settings-anchor-cuecard", section: .settings, meeting: nil, height: 520, anchor: .cueCard) { hints($0, $1) },
     ]
@@ -593,6 +676,7 @@ func drawWindows(_ window: NSWindow, sheet: NSWindow?, to file: URL) -> Bool {
                 model.initialFind = scene.find?(lang == "ru")
                 model.appsExpanded = scene.appsExpanded
                 model.settingsAnchor = scene.anchor
+                if let query = scene.speechSearch(lang == "ru") { if let status = model.data.speechLanguage.status { model.speechPicker.open(current: status.language); model.speechPicker.search(query, in: status, locale: L10nBundle.locale); if let marked = scene.speechSelection { model.speechPicker.selection = marked } }; model.speechPickerOpen = true }
                 model.clock = { now }
                 model.advanced = scene.advanced
                 let hosting = NSHostingController(rootView: scene.sidebar
@@ -638,6 +722,7 @@ func drawWindows(_ window: NSWindow, sheet: NSWindow?, to file: URL) -> Bool {
                     model.data.voices.designOpen = false
                     model.data.voices.file = nil
                     model.data.voices.record = nil
+                    model.speechPickerOpen = false
                     for _ in 0..<20 where window.attachedSheet != nil { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
                     if let s = window.attachedSheet { window.endSheet(s) }
                 }

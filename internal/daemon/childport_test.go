@@ -32,6 +32,8 @@ func TestEveryChildEngineHandlesATakenPort(t *testing.T) {
 			func(d *Daemon) *engine.Supervisor { return d.Sup }},
 		{"OX_SAY_STT_PORT", "OXSAY_FAKE_STT", func(c *config.Config) (*int, *bool) { return &c.STTPort, &c.STTPortSet },
 			func(d *Daemon) *engine.Supervisor { return d.STTSup }},
+		{"OX_SAY_STT_PACK_PORT", "OXSAY_FAKE_STT", func(c *config.Config) (*int, *bool) { return &c.STTPackPort, &c.STTPackPortSet },
+			func(d *Daemon) *engine.Supervisor { return d.PackSup }},
 		{"OX_SAY_VOXCPM2_PORT", "OXSAY_FAKE_VOX", func(c *config.Config) (*int, *bool) { return &c.VoxCPM2Port, &c.VoxCPM2PortSet },
 			func(d *Daemon) *engine.Supervisor { return d.VoxSup }},
 		{"OX_SAY_NOTES_PORT", "OXSAY_FAKE_LLM", func(c *config.Config) (*int, *bool) { return &c.NotesPort, &c.NotesPortSet },
@@ -42,12 +44,13 @@ func TestEveryChildEngineHandlesATakenPort(t *testing.T) {
 				dir := t.TempDir()
 				t.Setenv(tc.fake, "1")
 				t.Setenv("OXSAY_FAKE_DIR", dir)
-				ports := testutil.FreePorts(t, 5)
-				addr := ports[4]
+				ports := testutil.FreePorts(t, 6)
+				addr := ports[5]
 				var taken int
 				var hits atomic.Int32
 				d := newChildPortDaemon(t, dir, func(c *config.Config) {
 					c.EnginePort, c.STTPort, c.VoxCPM2Port, c.NotesPort = ports[0], ports[1], ports[2], ports[3]
+					c.STTPackPort = ports[4]
 					c.Port = strconv.Itoa(addr)
 					port, set := tc.port(c)
 					*set = pinned
@@ -88,7 +91,7 @@ func newChildPortDaemon(t *testing.T, dir string, edit func(*config.Config)) *Da
 		t.Fatal(err)
 	}
 	cfg.NotesBin, cfg.NotesModel = os.Args[0], model
-	cfg.STTBin, cfg.VoxCPM2Bin = os.Args[0], os.Args[0]
+	cfg.STTBin, cfg.STTPackBin, cfg.VoxCPM2Bin = os.Args[0], os.Args[0], os.Args[0]
 	edit(cfg)
 	tune := func(c *engine.Config) { c.StartupTimeout, c.KillGrace = 15*time.Second, 2*time.Second }
 	d, err := newDaemon(cfg, nil, tune, tune, tune, tune)

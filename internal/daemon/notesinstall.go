@@ -448,19 +448,24 @@ func (c ctxReader) Read(b []byte) (int, error) {
 // verifyNotesPack checks the open archive against its pin: size, then sha256 over the file's own bytes, in chunks that
 // notice a cancellation. A mismatch is ErrNotesPackChecksum; the caller removes the file.
 func verifyNotesPack(ctx context.Context, f *os.File, p config.NotesMLXPack) error {
+	return verifyPinned(ctx, f, p, "the engine pack")
+}
+
+// verifyPinned is verifyNotesPack for any pinned download, what naming it in the error.
+func verifyPinned(ctx context.Context, f *os.File, p config.NotesMLXPack, what string) error {
 	st, err := f.Stat()
 	if err != nil {
 		return err
 	}
 	if st.Size() != p.Bytes {
-		return fmt.Errorf("%w for the engine pack: got %d bytes, want %d", ErrNotesPackChecksum, st.Size(), p.Bytes)
+		return fmt.Errorf("%w for %s: got %d bytes, want %d", ErrNotesPackChecksum, what, st.Size(), p.Bytes)
 	}
 	h := sha256.New()
 	if _, err := io.Copy(h, ctxReader{ctx, f}); err != nil {
 		return err
 	}
 	if sum := hex.EncodeToString(h.Sum(nil)); sum != p.SHA256 {
-		return fmt.Errorf("%w for the engine pack: sha256 %s", ErrNotesPackChecksum, sum)
+		return fmt.Errorf("%w for %s: sha256 %s", ErrNotesPackChecksum, what, sum)
 	}
 	return nil
 }

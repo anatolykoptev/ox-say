@@ -22,7 +22,7 @@ It is one small daemon with an OpenAI-compatible HTTP API, an MCP server for cod
 |---|---|---|---|
 | Text-to-speech, voice cloning from a short clip | Qwen3-TTS 12 Hz via [qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) | faster than real time (about 0.6× RTF), first audio in about 110–250 ms | faster than real time (about 0.22× RTF), first audio byte in about 30–35 ms (Qwen3-TTS 1.7B: 0.27–0.28× RTF) |
 | Studio-quality voiceover with emotion, voice design and loudness control (opt-in, Apple Silicon, see [Studio voice](studio-voice.md)) | VoxCPM2 via [audio.cpp](https://github.com/ShugoAI/audio.cpp) | not available | about real time (0.58× RTF warm), 48 kHz |
-| Speech-to-text with word timestamps | Parakeet TDT (the shipped weights are parakeet-ultra; 25 European languages) or Whisper large-v3-turbo (99 languages) via whisper.cpp | 5 minutes of audio in about 27 s on the CPU, which the Intel daemon uses for its resident server (about 12.5 s on Metal while the GPU is free) | 6 minutes of audio in about 2.5 s on Metal |
+| Speech-to-text with word timestamps | Parakeet TDT (the shipped weights are parakeet-ultra; 25 European languages) or Whisper large-v3-turbo (99 languages) via whisper.cpp; for Russian with English, GigaAM-v4 via [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (`ox-gigaam`, CPU on Intel) with Parakeet as [backup](configuration.md#speech-recognizers) | 5 minutes of audio in about 27 s on the CPU, which the Intel daemon uses for its resident server (about 12.5 s on Metal while the GPU is free) | 6 minutes of audio in about 2.5 s on Metal |
 | Meetings: call recording, transcript, structured notes, far-side speakers (see [Meetings](meetings.md)) | Parakeet TDT (parakeet-ultra) for the transcript, Qwen3.5-4B via llama.cpp (`ox-llm`) for the notes, FluidAudio / Nemotron 3 Diarization on Core ML (`ox-diar`) for the voices | transcript and notes; notes run on the CPU and are slow, voices are not told apart | transcript, notes and voices |
 | `ox-align` engine tool: per-frame CTC emissions for a wav2vec2 checkpoint ([engine/README.md](../engine/README.md)) — not exposed by the daemon | optional hand-converted GGUF (the MMS aligner weights are CC-BY-NC; the installer fetches none) | emissions match the transformers oracle within tolerance | not measured |
 
@@ -46,11 +46,11 @@ Mac's memory, so the TTS engine and speech-to-text run on it side by side, with 
 memory they are inert or plain bug fixes ([engine/README.md](../engine/README.md#apple-silicon)).
 Measurements: [docs/performance.md](performance.md).
 
-ox-say itself is Apache-2.0, and the default models are Apache-2.0 and CC-BY-4.0 (see
+ox-say itself is Apache-2.0, and the default models are Apache-2.0, CC-BY-4.0 and, for Russian speech, MIT (see
 [Licenses](licenses.md)).
 
 ## Status
-- Engines: pinned upstream plus patches, static `tts-server`, `ox-stt`, `ox-align` and `ox-llm`
+- Engines: pinned upstream plus patches, static `tts-server`, `ox-stt`, `ox-gigaam`, `ox-align` and `ox-llm`
   (the meeting-notes model server), verified on a Radeon Pro 5500M and an Apple M5 Pro. Speaker
   diarization (`ox-diar`) is a separate Core ML engine for Apple Silicon.
 - Daemon, CLI and MCP server: `cmd/ox-say`.

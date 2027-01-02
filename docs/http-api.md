@@ -5,7 +5,7 @@ Listening on `OX_SAY_ADDR` (default `127.0.0.1:8094`, loopback only):
 | Route | Description |
 |-------|-------------|
 | `POST /v1/audio/speech` | OpenAI-compatible TTS. `input` required; `voice`, `language`, `response_format` (`wav`, `pcm`, `mp3`, `opus` — last two transcoded with ffmpeg), `model` (`qwen3-tts` or `voxcpm2`; absent = the voice's engine, then `OX_SAY_TTS_MODEL`), `instructions`, `seed`, `loudness_lufs` (-40..-5, normalizes the take), voxcpm2 only: `cfg_value`, `inference_timesteps`, `clone_mode` (`auto`/`reference`/`ultimate`; input up to 1000 chars); qwen3-tts only: `temperature`, `top_k`, `top_p`, `repetition_penalty`, `max_new_tokens`; its input (up to 5000 chars) over 600 chars is spoken in pieces cut at sentence ends, on one seed, and answered as one buffered take, and a take that does not end inside its frame budget (or inside `max_new_tokens`) is a 502, never a cut audio (`/status` `tts_faults` counts them). A voxcpm2 or normalized answer is a finished take with `X-Ox-Say-Model`, `X-Ox-Say-Seed` and `X-Ox-Say-Warning` headers |
-| `POST /v1/audio/transcriptions` | OpenAI-compatible STT, multipart: `file` (required, ≤ `OX_SAY_STT_MAX_UPLOAD_MB`), `model` (`parakeet` default; `whisper`/`whisper-1`), `language`, `prompt`, `response_format` (`json` default → `{"text"}`; `text`; `verbose_json` → OpenAI's shape: `duration`, `segments` (`start`/`end`), `words` (`word`/`start`/`end`); `srt`; `vtt`; `ox_json` → ox-stt's own result with words as `w`/`s`/`e`/`p`, what `ox-say transcribe --json` prints), `timestamp_granularities[]` (accepted; words are always returned). Errors: 400 bad input, 413 over the upload cap, 500 engine failure, 503 model missing or queue full, 504 timeout |
+| `POST /v1/audio/transcriptions` | OpenAI-compatible STT, multipart: `file` (required, ≤ `OX_SAY_STT_MAX_UPLOAD_MB`), `model` (`parakeet` default — the [main speech recognizer](configuration.md#speech-recognizers), whichever model that is; `whisper`/`whisper-1`), `language`, `prompt`, `response_format` (`json` default → `{"text"}`; `text`; `verbose_json` → OpenAI's shape: `duration`, `segments` (`start`/`end`), `words` (`word`/`start`/`end`); `srt`; `vtt`; `ox_json` → ox-stt's own result with words as `w`/`s`/`e`/`p`, what `ox-say transcribe --json` prints), `timestamp_granularities[]` (accepted; words are always returned). Errors: 400 bad input, 413 over the upload cap, 500 engine failure, 503 model missing or queue full, 504 timeout |
 | `GET /v1/audio/voices` | List persisted voices |
 | `POST /v1/audio/voices` | `{"name","audio_path","ref_text"}` plus optional `engine`, `style`, `designed_from`, `label` (display name, ≤60 characters, no control characters) and `source` (`recorded` or `file`) — clone from a local clip (normalized to 24 kHz mono WAV, max 20 s). Re-adding an existing name keeps its stored `engine`/`style`/`label` (`source` and `designed_from` describe the audio, so they are not kept): an empty or absent value on POST means "unchanged", only PATCH clears |
 | `POST /v1/audio/voices/design` | `{"description","text","takes"(1..4),"seed"}` → takes rendered with voxcpm2 (no reference voice), each with path, seed, duration and a suggested name |
@@ -13,7 +13,7 @@ Listening on `OX_SAY_ADDR` (default `127.0.0.1:8094`, loopback only):
 | `GET /v1/audio/voices/<name>` | Voice metadata |
 | `PATCH /v1/audio/voices/<name>` | `{"engine","style","label"}` — change a voice's preferred engine, default style and display label; a given `""` clears, an absent field stays; any other field is a 400 |
 | `DELETE /v1/audio/voices/<name>` | Remove a voice |
-| `GET /status` | Engine and STT-server state, pids, uptime, restarts, voices, config |
+| `GET /status` | Engine and STT-server state, pids, uptime, restarts, voices, config. `stt_pack_server` (the language pack's server). `recognizer`: `main` and `backup` (`gigaam`, `parakeet`, `tinyasr`), `languages`, `language` and `source` (`env`, `saved`, `system`), `pack` and `english` (what recognizes English beside a pack), `needs_pack`, `server` (what the resident server was last started with), `last_answered` and `fallback` — why the backup answers (`model_missing`, `engine_missing`, `engine_start_failed`, `decode_failed`), absent while the main one does |
 | `GET /health` | Daemon liveness (always 200; engine may be stopped) |
 
 Meeting routes (see [Meetings](meetings.md); the app uses them, and so can an agent):
@@ -125,8 +125,8 @@ Model routes (list the models this Mac can run, and install or remove the option
 
 | Route | Description |
 |-------|-------------|
-| `GET /v1/models` | `{"models":[…]}` for `qwen3-tts`, `voxcpm2`, `parakeet`, `whisper`, `notes`, `notes:inkling-2-mini-oq4e`, `notes:inkling-2-mini-oq3e`, `notes:inkling-2-mini-oq2.5e`, `notes:qwen3.5-9b-mlx`, `notes:qwen3.5-4b-mlx`, `notes:qwen3.5-9b`, `notes:qwen3.5-4b`, `notes:qwen3.8-27b-uncensored` (and `notes:custom` while your own file is the notes model); each row has `id`, `kind` (`speech`, `transcribe`, `notes`), `name`, `bytes`, `installed`, `default` (the daemon's own default for its kind — the automatic row of this Mac's tier for notes), `optional` (may be installed and removed; false for `qwen3-tts`, `parakeet` and `notes:custom`), `removable` (true only when `DELETE` would succeed: optional, installed, the installer's file name, a plain file in `<home>/models`), `installing` (the notes download is running), `supported` and, when it is false, `reason_code` and `reason`; the `notes:qwen3.8-27b-uncensored` row also carries `upstream` while its file is not installed (`available`, `gone`, `unknown` — whether the download URL still answers; `gone` is only 404/410 or a gated 401/403, a network error or 5xx is `unknown`, and the field is omitted once the file is on disk). The plain `notes` row is the model notes would run on now — the resolved one — kept for clients written before the catalog. `supported` means this Mac can run the model; it does not mean ready now (a model that is not downloaded yet is still supported; `/status` `available` is the ready-now word). `bytes` is the size on disk when installed. For a model that is not installed it is the expected size: exact for every `notes…` row (the catalog's pinned bytes, the same figures `scripts/fetch-models.sh` downloads), approximate for `voxcpm2` (3.0 GB) and `whisper` (1.6 GB), and 0 where unknown (`qwen3-tts`, `parakeet`). One stat per file: cheap enough to call whenever a window opens |
-| `DELETE /v1/models/<id>` | Remove an optional model (`voxcpm2`, `whisper`, `notes`, `notes:<catalog id>`) and stop its engine first; `204`. `400`: a required model, `notes:custom`, a file that is not the one the installer writes (`OX_SAY_*_MODEL` pointing at your own file, a symlink, a folder), or a model outside `<home>/models` (managed outside OxSay; `GET` shows `removable: false`). `404`: unknown id or not installed. `409`: in use (a speech, design or produce job for `voxcpm2`; a transcription for `whisper`; a download, a queued, running or recording meeting for `notes` and `notes:<id>`; an engine still serving or starting). Deleting `notes` removes the file the resolution names; deleting `notes:<id>` removes that catalog file (and stops the notes engine when it is the resolved one). `notes` and `notes:<id>` are restored by `POST /v1/meetings/notes-model/install`; `voxcpm2` and `whisper` by `scripts/fetch-models.sh` |
+| `GET /v1/models` | `{"models":[…]}` for `qwen3-tts`, `voxcpm2`, `parakeet`, `gigaam`, `tinyasr-<pack>` (only the language packs installed, selected or downloading), `whisper`, `notes`, `notes:inkling-2-mini-oq4e`, `notes:inkling-2-mini-oq3e`, `notes:inkling-2-mini-oq2.5e`, `notes:qwen3.5-9b-mlx`, `notes:qwen3.5-4b-mlx`, `notes:qwen3.5-9b`, `notes:qwen3.5-4b`, `notes:qwen3.8-27b-uncensored` (and `notes:custom` while your own file is the notes model); each row has `id`, `kind` (`speech`, `transcribe`, `notes`), `name`, `bytes`, `installed`, `default` (the daemon's own default for its kind — the automatic row of this Mac's tier for notes), `optional` (may be installed and removed; false for `qwen3-tts`, `parakeet`, `gigaam` and `notes:custom`), `removable` (true only when `DELETE` would succeed: optional, installed, the installer's file name, a plain file in `<home>/models`), `installing` (the notes download is running), `supported` and, when it is false, `reason_code` and `reason`; the `notes:qwen3.8-27b-uncensored` row also carries `upstream` while its file is not installed (`available`, `gone`, `unknown` — whether the download URL still answers; `gone` is only 404/410 or a gated 401/403, a network error or 5xx is `unknown`, and the field is omitted once the file is on disk). The plain `notes` row is the model notes would run on now — the resolved one — kept for clients written before the catalog. `supported` means this Mac can run the model; it does not mean ready now (a model that is not downloaded yet is still supported; `/status` `available` is the ready-now word). `bytes` is the size on disk when installed. For a model that is not installed it is the expected size: exact for every `notes…` row (the catalog's pinned bytes, the same figures `scripts/fetch-models.sh` downloads), approximate for `voxcpm2` (3.0 GB) and `whisper` (1.6 GB), and 0 where unknown (`qwen3-tts`, `parakeet`, `gigaam`). One stat per file: cheap enough to call whenever a window opens |
+| `DELETE /v1/models/<id>` | Remove an optional model (`voxcpm2`, `whisper`, `notes`, `notes:<catalog id>`, `tinyasr-<pack>`; a pack that serves the selected language, is downloading or holds a dictation answers 409, and the last pack takes the language identification model with it) and stop its engine first; `204`. `400`: a required model, `notes:custom`, a file that is not the one the installer writes (`OX_SAY_*_MODEL` pointing at your own file, a symlink, a folder), or a model outside `<home>/models` (managed outside OxSay; `GET` shows `removable: false`). `404`: unknown id or not installed. `409`: in use (a speech, design or produce job for `voxcpm2`; a transcription for `whisper`; a download, a queued, running or recording meeting for `notes` and `notes:<id>`; an engine still serving or starting). Deleting `notes` removes the file the resolution names; deleting `notes:<id>` removes that catalog file (and stops the notes engine when it is the resolved one). `notes` and `notes:<id>` are restored by `POST /v1/meetings/notes-model/install`; `voxcpm2` and `whisper` by `scripts/fetch-models.sh` |
 
 Model endpoint for other apps — the notes model, shared over an OpenAI-compatible
 surface, off by default (`llm_endpoint` in the meeting settings). While off, both
@@ -178,8 +178,13 @@ Streaming transcription sessions — incremental decoding on the resident
 |-------|-------------|
 | `POST /v1/audio/transcriptions/sessions` | `{}` → `{"id":"<32 hex>"}`. 429 past 4 live sessions |
 | `POST /v1/audio/transcriptions/sessions/<id>/audio` | `application/octet-stream` body: little-endian float32 mono PCM at 16 kHz, ≤ 30 s (1,920,000 bytes) per request → `{"segments","words","pending"}` with what was decoded since the previous call |
-| `POST /v1/audio/transcriptions/sessions/<id>/finish` | Waits for pending decodes (up to ~60 s) → final `{"segments","words","done":true,"text"}`, then deletes the session |
+| `POST /v1/audio/transcriptions/sessions/<id>/finish` | Waits for pending decodes (up to ~60 s) → final `{"segments","words","done":true,"text","engine"}` (`engine` is the recognizer that decoded it), then deletes the session |
 | `DELETE /v1/audio/transcriptions/sessions/<id>` | Drop the session without finishing |
+
+While a [language pack](configuration.md#speech-recognizers) is selected, sessions run on its server. With a pack that
+has no English, `/audio` answers leave out the segments heard as English, and `finish` returns the whole dictation in
+`text`: the pack's segments and Parakeet's decode of each English stretch, in order. `engine` is `parakeet` when all of
+it was English. A session keeps the recognizer it started on when the language changes under it.
 
 Session errors are `{"error":"…"}`:
 - 400: an audio body that is not whole float32 samples, holds a non-finite sample, or cannot be read.
@@ -197,6 +202,40 @@ shape. On **any** non-200 response a client should keep its own copy of
 the recording and fall back to uploading the whole clip to
 `POST /v1/audio/transcriptions`.
 
+
+## Speech language
+
+| Route | Description |
+|-------|-------------|
+| `GET /v1/speech/language` | The selected language, where it came from, the recognizers, the pack it needs and every selectable language |
+| `PUT /v1/speech/language` | `{"language":"tr"}`: save the choice. `200` when it is in effect, `202` while its pack downloads (the previous recognizer keeps answering until the pack is ready). `400` unknown language, `409` another language while `OX_SAY_STT_LANGUAGES` is set, `507` not enough disk space |
+| `DELETE /v1/speech/language/download` | Cancel the pack download and restore the previous choice; `404` when there is none |
+
+```json
+{
+  "language": "tr",
+  "source": "saved",
+  "locked": false,
+  "recognizer": "parakeet",
+  "english_recognizer": "parakeet",
+  "pack": {"id": "tr-az", "state": "downloading", "done_bytes": 12582912, "total_bytes": 35191492},
+  "languages": [
+    {"code": "tr", "native_name": "Türkçe", "english_name": "Turkish", "recognizer": "tinyasr",
+     "pack": "tr-az", "download_bytes": 35191492, "installed": false},
+    {"code": "en", "native_name": "English", "english_name": "English", "recognizer": "parakeet",
+     "download_bytes": 0, "installed": true}
+  ]
+}
+```
+
+`source` is `env` (`OX_SAY_STT_LANGUAGES`, and `locked` is true), `saved` (chosen over this route) or `system` (the
+Mac's preferred languages). `recognizer` is what recognizes your own language now, so it names the previous one while a
+pack downloads. Russian's GigaAM model is described as a pack with the id `gigaam`, in `pack` and on the `ru` row
+(`download_bytes`, `installed`): choosing Russian downloads it the same way; with `OX_SAY_STT_GIGAAM_MODEL` naming
+your own file there is no `pack` and nothing is downloaded. `pack` is absent when the language needs none; its `state` is `installed`, `missing`, `downloading` or
+`failed` (with `error` and `code`: `checksum`, `disk_full`, `network`, `server`, `other`). A download resumes where it
+stopped, after a daemon restart too, and every file is checked against its pinned size and SHA-256 before it is used.
+A language that only the Mac's preferences name never downloads by itself: choose it with `PUT`.
 
 ## Command mode (`POST /v1/command/turn`)
 

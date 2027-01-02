@@ -14,7 +14,10 @@ public struct MeetingFocus: Equatable {
 /// the events it already has (a meeting finished, a setting changed), so a closed window costs nothing.
 @MainActor
 public final class MainWindowModel: ObservableObject {
-    @Published public var section: MainSection
+    @Published public var section: MainSection {
+        // A sheet of a page that was left does not come back with it.
+        didSet { if section != .settings { speechPickerOpen = false } }
+    }
     /// The Advanced switch above Settings. The app saves a flip and moves the window off Models (`advancedChanged`).
     @Published public var advanced = false {
         // A hidden voice panel is a closed one: it does not come back by itself when Advanced is turned on again.
@@ -45,6 +48,9 @@ public final class MainWindowModel: ObservableObject {
     public var initialFind: String?
     /// Whether Settings shows the per-app list; it starts folded, because most people never open it.
     @Published public var appsExpanded = false
+    /// The dictation language sheet, the line marked in it and its search text.
+    @Published public var speechPickerOpen = false
+    @Published public var speechPicker = SpeechPickerState()
     /// The Settings section a deep link points at (`MainRoute.settingsAnchor`); the page scrolls to it and clears it.
     @Published public var settingsAnchor: SettingsAnchor?
     /// A live-captions save is in flight (the app sets it): the hints status waits for the daemon's answer.

@@ -103,6 +103,12 @@ its PROVENANCE.md records the bytes and the changes the licence asks listed). Th
 Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/). Credit: NVIDIA (parakeet-tdt-0.6b-v3)
 and Moondream (parakeet-ultra). Neither has reviewed, endorsed or sponsored the conversion.
 
+Russian speech-to-text (the ox-gigaam engine, engine/stt built on transcribe.cpp, MIT, Copyright (c) the
+transcribe.cpp authors, https://github.com/handy-computer/transcribe.cpp) runs GigaAM-v4 E2E RNNT by SaluteDevices
+(https://github.com/salute-developers/GigaAM, MIT), in the GGUF conversion handy-computer/gigaam-v4-e2e-rnnt-gguf, which
+scripts/fetch-models.sh downloads at a pinned revision. transcribe.cpp's licence texts ship next to the installed
+binary (engine/licenses/).
+
 Meeting echo cancellation (engine/aec, the ox-aec engine) statically links freedesktop's webrtc-audio-processing
 (https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing), the WebRTC AudioProcessing module's AEC3 echo
 canceller: BSD-3-Clause, Copyright (c) 2011 Google Inc. The build links the parts the module bundles: Google's
@@ -112,3 +118,17 @@ Mozilla, 2007-2017 Jean-Marc Valin, 2005-2017 Xiph.Org Foundation, 2003-2004 Mar
 modules/third_party/fft (Copyright (c) 1995,97 Mark Olesen, Queen's Univ at Kingston); and the Ooura FFT in
 common_audio/third_party/ooura (Copyright Takuya OOURA, 1996-2001). All their licence texts ship next to the
 installed binary (engine/licenses/).
+
+ox-tinyasr, the engine for the downloadable TinyASR language packs, links tinyasr
+(https://github.com/dkaraush/tinyasr), Copyright its authors, Apache-2.0, built from the commit
+engine/pins.env names. The language packs and tinylid are Apache-2.0 model files published at
+https://huggingface.co/TelegramMessenger/TinyASR; ox-say does not redistribute them, the daemon's
+user downloads them. They were trained primarily on YODAS v3 (ESPnet,
+https://huggingface.co/datasets/espnet/yodas3), licensed under CC BY 3.0
+(https://creativecommons.org/licenses/by/3.0/).
+
+ox-tinyasr embeds the Silero VAD model (https://github.com/snakers4/silero-vad), Copyright (c)
+2020-present Silero Team, MIT-licensed (engine/tinyasr/silero-vad.LICENSE).
+
+ox-tinyasr also links the Rust standard library (https://github.com/rust-lang/rust), Copyright
+The Rust Project contributors, dual-licensed MIT or Apache-2.0.

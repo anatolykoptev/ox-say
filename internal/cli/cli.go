@@ -54,6 +54,20 @@ func Run(args []string, stdout, stderr io.Writer, version string) int {
 			fmt.Fprintln(stdout, k)
 		}
 		return 0
+	case "recognizers":
+		// Hidden: prints the speech recognizers this environment selects, the main one first — the installer
+		// asks it which models to fetch.
+		cfg, err := config.Load(nil)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		main, backup := cfg.Recognizers()
+		fmt.Fprintln(stdout, main.ID)
+		if backup != nil {
+			fmt.Fprintln(stdout, backup.ID)
+		}
+		return 0
 	case "-h", "--help", "help":
 		usage(stdout)
 		return 0
@@ -157,6 +171,7 @@ func cmdServe(args []string, stderr io.Writer, version string) int {
 	d.StartVoiceRepair()
 	d.StartProducer()
 	d.StartMeetings()
+	d.ResumeSpeechDownload()
 	d.StartCleanScratchSweep()
 	daemon.SetVersion(version)
 

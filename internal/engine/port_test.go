@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -24,7 +25,12 @@ type foreignServer struct {
 
 func serveForeign(t *testing.T, port int) *foreignServer {
 	t.Helper()
-	ln, err := net.Listen("tcp", loopback(port))
+	return serveForeignOn(t, loopback(port))
+}
+
+func serveForeignOn(t *testing.T, addr string) *foreignServer {
+	t.Helper()
+	ln, err := net.Listen("tcp4", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,6 +109,18 @@ func TestATakenDefaultPortMovesTheChild(t *testing.T) {
 	if n := strings.Count(log.String(), want); n != 1 {
 		t.Fatalf("log names %q %d times, want once:\n%s", want, n, log.String())
 	}
+}
+
+// A program listening on every address holds the port too: macOS lets 127.0.0.1 be bound beside it.
+// Mutation: port.go portFree, drop the listening check -> RED on darwin (Linux refuses the bind itself).
+func TestAWildcardListenerTakesTheDefaultPort(t *testing.T) {
+	dir := t.TempDir()
+	fakeEnv(t, dir)
+	port := testutil.FreePort(t)
+	foreign := serveForeignOn(t, net.JoinHostPort("0.0.0.0", strconv.Itoa(port)))
+	sup := newTestSupervisor(t, dir, func(c *Config) { c.Port = port })
+	readyOnAnotherPort(t, sup, port)
+	foreign.assertUntouched(t)
 }
 
 // Mutation: port.go pickPort, drop the PortPinned refusal -> RED.
@@ -194,8 +212,8 @@ func TestLostRacesAreBounded(t *testing.T) {
 				}
 			})
 			_, err := sup.EnsureReady(context.Background())
-			if err == nil || !strings.Contains(err.Error(), PortTaken) {
-				t.Fatalf("err = %v, want the taken port named", err)
+			if err == nil || !strings.Contains(err.Error(), PortTaken) || !errors.Is(err, ErrPort) {
+				t.Fatalf("err = %v, want the taken port named, as ErrPort", err)
 			}
 			want := maxPortTries
 			if pinned {

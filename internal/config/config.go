@@ -30,6 +30,7 @@ const (
 	DefaultSTTMaxUploadMB = 200
 	DefaultSTTMaxAudio    = 4 * 3600
 	DefaultSTTPort        = 8096
+	DefaultSTTPackPort    = 8099
 	DefaultSTTIdleStop    = 600
 	DefaultSTTBoostAlpha  = 1.5 // decoder term boosting strength; 0 = off
 	maxSTTBoostAlpha      = 100.0
@@ -173,19 +174,29 @@ type Config struct {
 	// answer to plan question QF5 and a two-way door: this is its one place.
 	ProduceOutDir string
 
-	STTBin          string        // OX_SAY_STT_BIN: path to ox-stt
-	STTModel        string        // OX_SAY_STT_MODEL: parakeet weights
-	STTVADModel     string        // OX_SAY_STT_VAD_MODEL: silero VAD model enabling streaming sessions
-	STTWhisperModel string        // OX_SAY_STT_WHISPER_MODEL: whisper weights
-	STTGPU          string        // OX_SAY_STT_GPU: auto | on | off
-	STTTimeout      time.Duration // OX_SAY_STT_TIMEOUT_SECS: fixed allowance; the engine's budget adds k×audio duration on top
-	STTMaxUploadMB  int64         // OX_SAY_STT_MAX_UPLOAD_MB
-	STTMaxAudio     time.Duration // OX_SAY_STT_MAX_AUDIO_SECS: longer audio is refused (400), not cut
-	STTServer       string        // OX_SAY_STT_SERVER: on | off — resident ox-stt server
-	STTPort         int           // OX_SAY_STT_PORT: loopback port the STT server binds
-	STTPortSet      bool
-	STTIdleStop     time.Duration // OX_SAY_STT_IDLE_STOP_SECS
-	STTBoostAlpha   float64       // OX_SAY_STT_BOOST_ALPHA: decoder boost of glossary terms, 0..100, 0 = off
+	STTBin         string // OX_SAY_STT_BIN: path to ox-stt
+	STTModel       string // OX_SAY_STT_MODEL: parakeet weights
+	STTModelPinned bool   // OX_SAY_STT_MODEL (or --stt-model) was given
+	STTGigaAMBin   string // OX_SAY_STT_GIGAAM_BIN: path to ox-gigaam
+	STTGigaAMModel string // OX_SAY_STT_GIGAAM_MODEL: GigaAM weights
+	// STTGigaAMModelOwn: OX_SAY_STT_GIGAAM_MODEL names a file of the user's own, which the daemon never downloads.
+	STTGigaAMModelOwn bool
+	STTLanguages      []string      // OX_SAY_STT_LANGUAGES: the user's languages; default the Mac's preferred ones (see Recognizers)
+	STTLanguagesSet   bool          // OX_SAY_STT_LANGUAGES (or --stt-languages) was given
+	STTPackBin        string        // OX_SAY_STT_PACK_BIN: path to ox-tinyasr
+	STTPackPort       int           // OX_SAY_STT_PACK_PORT: loopback port the language pack server binds
+	STTVADModel       string        // OX_SAY_STT_VAD_MODEL: silero VAD model enabling streaming sessions
+	STTWhisperModel   string        // OX_SAY_STT_WHISPER_MODEL: whisper weights
+	STTGPU            string        // OX_SAY_STT_GPU: auto | on | off
+	STTTimeout        time.Duration // OX_SAY_STT_TIMEOUT_SECS: fixed allowance; the engine's budget adds k×audio duration on top
+	STTMaxUploadMB    int64         // OX_SAY_STT_MAX_UPLOAD_MB
+	STTMaxAudio       time.Duration // OX_SAY_STT_MAX_AUDIO_SECS: longer audio is refused (400), not cut
+	STTServer         string        // OX_SAY_STT_SERVER: on | off — resident ox-stt server
+	STTPort           int           // OX_SAY_STT_PORT: loopback port the STT server binds
+	STTPortSet        bool
+	STTPackPortSet    bool
+	STTIdleStop       time.Duration // OX_SAY_STT_IDLE_STOP_SECS
+	STTBoostAlpha     float64       // OX_SAY_STT_BOOST_ALPHA: decoder boost of glossary terms, 0..100, 0 = off
 
 	// GPUMemory is OX_SAY_GPU_MEMORY resolved by load: GPUMemoryUnified
 	// (Apple Silicon: TTS and STT share the GPU, no lease) or
@@ -278,6 +289,11 @@ var flagNames = map[string]string{
 	"produce-out-dir":   "OX_SAY_PRODUCE_OUT_DIR",
 	"stt-bin":           "OX_SAY_STT_BIN",
 	"stt-model":         "OX_SAY_STT_MODEL",
+	"stt-gigaam-bin":    "OX_SAY_STT_GIGAAM_BIN",
+	"stt-pack-bin":      "OX_SAY_STT_PACK_BIN",
+	"stt-pack-port":     "OX_SAY_STT_PACK_PORT",
+	"stt-gigaam-model":  "OX_SAY_STT_GIGAAM_MODEL",
+	"stt-languages":     "OX_SAY_STT_LANGUAGES",
 	"stt-vad-model":     "OX_SAY_STT_VAD_MODEL",
 	"stt-whisper-model": "OX_SAY_STT_WHISPER_MODEL",
 	"stt-gpu":           "OX_SAY_STT_GPU",
@@ -453,6 +469,10 @@ func load(getenv func(string) string, overrides map[string]string) (*Config, err
 	if err := loadNotes(c, get, engineDir); err != nil {
 		return nil, err
 	}
+	// After the other ports are parsed: an explicit pack port must collide with none that was chosen.
+	if err := loadSTTPackPort(c, get); err != nil {
+		return nil, err
+	}
 	if c.DiarBin = get("OX_SAY_DIAR_BIN"); c.DiarBin == "" {
 		c.DiarBin = filepath.Join(engineDir, "ox-diar")
 	}
@@ -465,7 +485,7 @@ func load(getenv func(string) string, overrides map[string]string) (*Config, err
 	return c, nil
 }
 
-// OtherPorts is every configured ox-say port (the daemon's address and the four engines') but the one the variable
+// OtherPorts is every configured ox-say port (the daemon's address and the five engines') but the one the variable
 // except sets ("" keeps all).
 func (c *Config) OtherPorts(except string) []int {
 	addrPort, _ := strconv.Atoi(c.Port)
@@ -477,6 +497,7 @@ func (c *Config) OtherPorts(except string) []int {
 		{"OX_SAY_ADDR", addrPort},
 		{"OX_SAY_ENGINE_PORT", c.EnginePort},
 		{"OX_SAY_STT_PORT", c.STTPort},
+		{"OX_SAY_STT_PACK_PORT", c.STTPackPort},
 		{"OX_SAY_VOXCPM2_PORT", c.VoxCPM2Port},
 		{"OX_SAY_NOTES_PORT", c.NotesPort},
 	} {
@@ -528,6 +549,7 @@ func loadSTT(c *Config, get func(string) string, engineDir string) error {
 	if c.STTModel = get("OX_SAY_STT_MODEL"); c.STTModel == "" {
 		c.STTModel = filepath.Join(c.Home, "models", STTModelFile)
 	}
+	loadRecognizers(c, get, engineDir)
 	if c.STTVADModel = get("OX_SAY_STT_VAD_MODEL"); c.STTVADModel == "" {
 		c.STTVADModel = filepath.Join(c.Home, "models", "ggml-silero-v5.1.2.bin")
 	}
@@ -1020,3 +1042,23 @@ func (c *Config) RunDir() string { return filepath.Join(c.Home, "run") }
 
 // PidPath is the child pidfile.
 func (c *Config) PidPath() string { return filepath.Join(c.RunDir(), "engine.pid") }
+
+// loadSTTPackPort reads the language pack server's port. Only an explicit one that collides with a chosen port is a
+// config error; the default is moved at spawn like every engine port (OtherPorts keeps the other engines off it).
+func loadSTTPackPort(c *Config, get func(string) string) error {
+	raw := get("OX_SAY_STT_PACK_PORT")
+	port, err := intVar(raw, DefaultSTTPackPort)
+	if err != nil {
+		return fmt.Errorf("config: OX_SAY_STT_PACK_PORT: %w", err)
+	}
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("config: OX_SAY_STT_PACK_PORT %d: want 1..65535", port)
+	}
+	c.STTPackPort, c.STTPackPortSet = port, raw != ""
+	addrPort, _ := strconv.Atoi(c.Port)
+	if c.STTPackPortSet && (port == c.STTPort || port == c.EnginePort || port == addrPort ||
+		c.VoxCPM2PortSet && port == c.VoxCPM2Port || c.NotesPortSet && port == c.NotesPort) {
+		return fmt.Errorf("config: OX_SAY_STT_PACK_PORT %d collides with another ox-say listener", port)
+	}
+	return nil
+}

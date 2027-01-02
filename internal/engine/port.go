@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -13,6 +14,10 @@ import (
 // Status.LastErr finds the case by it.
 const PortTaken = "is in use by another process"
 
+// ErrPort marks a start refused over its port — taken, or its listener unknown. Nothing shows that the binary or the
+// model it was to run is at fault.
+var ErrPort = errors.New("engine: port refused")
+
 const (
 	// maxPortTries bounds the children one start attempt spawns when each loses its port to another process
 	// between the choice and the bind.
@@ -23,6 +28,9 @@ const (
 type portTakenError struct {
 	port int
 	env  string // the variable that moves the port; "" for none
+	// unseen: the port answered and the child was not its listener, which a child that just died also gives, so this
+	// alone is not ErrPort. The start attempt reports a plain portTakenError once the port still answers without it.
+	unseen bool
 }
 
 func (e *portTakenError) Error() string {
@@ -32,6 +40,25 @@ func (e *portTakenError) Error() string {
 	}
 	return msg
 }
+
+func (e *portTakenError) Unwrap() error {
+	if e.unseen {
+		return nil
+	}
+	return ErrPort
+}
+
+// portUnknownError is a start refused because who listens on its port could not be read.
+type portUnknownError struct {
+	port int
+	err  error
+}
+
+func (e *portUnknownError) Error() string {
+	return fmt.Sprintf("cannot tell who listens on port %d: %v", e.port, e.err)
+}
+
+func (e *portUnknownError) Unwrap() []error { return []error{ErrPort, e.err} }
 
 func loopback(port int) string { return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) }
 
@@ -105,10 +132,10 @@ func childListens(c *child) (bool, error) {
 	}
 	pids, err := listenerPIDs(c.port)
 	if err != nil {
-		return false, fmt.Errorf("cannot tell who listens on port %d: %w", c.port, err)
+		return false, &portUnknownError{port: c.port, err: err}
 	}
 	if !slices.Contains(pids, c.cmd.Process.Pid) {
-		return false, &portTakenError{port: c.port}
+		return false, &portTakenError{port: c.port, unseen: true}
 	}
 	return true, nil
 }

@@ -16,6 +16,6 @@ let package = Package(
         .target(name: "DictationCore"),
         .target(name: "MainWindowUI", dependencies: ["DictationCore"]),
         .executableTarget(name: "OxSayDictation", dependencies: ["DictationCore", "MainWindowUI"]),
-        .testTarget(name: "DictationCoreTests", dependencies: ["DictationCore"]),
+        .testTarget(name: "DictationCoreTests", dependencies: ["DictationCore", "MainWindowUI"]),
     ]
 )

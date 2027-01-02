@@ -12,16 +12,24 @@ import (
 	"time"
 )
 
+// Variables so a test can stand in a stalled or failing lsof.
+var (
+	lsofPath    = "/usr/sbin/lsof"
+	lsofTimeout = 5 * time.Second
+)
+
 // listenerPIDs are the processes holding a listening TCP socket on the loopback port, read through lsof (the system's
 // own socket table reader; libproc has no Go binding here). An empty answer with no error means nobody listens.
 func listenerPIDs(port int) ([]int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), lsofTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "/usr/sbin/lsof", "-nP", "-iTCP:"+strconv.Itoa(port), "-sTCP:LISTEN", "-Fp").Output()
+	out, err := exec.CommandContext(ctx, lsofPath, "-nP", "-iTCP:"+strconv.Itoa(port), "-sTCP:LISTEN", "-Fp").Output()
 	if err != nil {
 		var ee *exec.ExitError
-		if errors.As(err, &ee) && len(bytes.TrimSpace(out)) == 0 {
-			return nil, nil // lsof exits 1 when nothing matches
+		// lsof exits 1 when nothing matches. One killed by the deadline prints nothing either, and says nothing
+		// about the port.
+		if ctx.Err() == nil && errors.As(err, &ee) && ee.ExitCode() == 1 && len(bytes.TrimSpace(out)) == 0 {
+			return nil, nil
 		}
 		return nil, fmt.Errorf("lsof: %w", err)
 	}

@@ -742,10 +742,32 @@ func publicMessage(err error, roots ...string) string {
 	if errors.As(err, &re) {
 		return msg // the caller's own words about the caller's own input: roots are already gone
 	}
-	return absPathRe.ReplaceAllStringFunc(msg, func(m string) string {
-		sub := absPathRe.FindStringSubmatch(m)
-		return sub[1] + filepath.Base(sub[2])
-	})
+	return scrubPaths(msg)
+}
+
+// urlRe finds web addresses, whose "/…" parts are not paths of this machine.
+var urlRe = regexp.MustCompile("https?://[^\\s\"'()<>\\[\\]{}`,;]+")
+
+// scrubPaths drops the directory of every absolute path in msg. A web address is kept, without its query (a signed
+// download link's is long and means nothing to the reader).
+func scrubPaths(msg string) string {
+	scrub := func(s string) string {
+		return absPathRe.ReplaceAllStringFunc(s, func(m string) string {
+			sub := absPathRe.FindStringSubmatch(m)
+			return sub[1] + filepath.Base(sub[2])
+		})
+	}
+	var out strings.Builder
+	last := 0
+	for _, at := range urlRe.FindAllStringIndex(msg, -1) {
+		address, _, _ := strings.Cut(msg[at[0]:at[1]], "?")
+		if strings.HasSuffix(msg[at[0]:at[1]], ":") && !strings.HasSuffix(address, ":") {
+			address += ":"
+		}
+		out.WriteString(scrub(msg[last:at[0]]) + address)
+		last = at[1]
+	}
+	return out.String() + scrub(msg[last:])
 }
 
 // plainErrno is the OS reason of err without any path in it.

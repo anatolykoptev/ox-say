@@ -20,10 +20,12 @@ The repository is `ox-say`. The app and the menu-bar item are called OxSay, and 
 - **No bot joins your call.** OxSay records your microphone and the sound the Mac plays, so it works with Zoom,
   Google Meet, Microsoft Teams, FaceTime and the other apps it recognizes. Nothing joins the call, so calls
   with outside guests work. Tell people you are recording, because the law in some places requires everyone's consent.
-- **Languages.** The speech recognizer covers 25 European languages, Russian and English among them. Notes are
-  written in the language of the transcript. The optional Whisper model adds 99 languages to the command line
-  and the API. The default recognizer, parakeet-ultra, cut word errors on accented English from 18.85% to 16.53%
-  in our synthetic-speech test ([accuracy numbers](docs/performance.md#speech-recognition-accuracy)).
+- **Languages.** The speech recognizer is chosen by your language: GigaAM-v4 for Russian, Parakeet-ultra for
+  English and its other European languages, and a TinyASR pack for a language neither has, downloaded when you
+  choose it. Change it in **Settings**; the choice starts from the Mac's preferred languages
+  ([which recognizer runs](docs/configuration.md#speech-recognizers),
+  [accuracy numbers](docs/performance.md#gigaam-v4-for-russian-2026-12-30-and-31-m5-pro)). Notes are written in the
+  language of the transcript. The optional Whisper model adds 99 languages to the command line and the API.
 - **It works on a 16 GB Mac.** The notes model is chosen by the memory you have, and it leaves room for the
   browser that runs your call.
 - **Apple Silicon and Intel.** Intel Macs with an AMD graphics card run the same engines. A few features
@@ -199,7 +201,8 @@ Neither exists yet.
 - **`ffmpeg`**, from `brew install ffmpeg`. The installer never uses `sudo`.
 - **Disk.** The installer downloads about 2.5 GB on Apple Silicon and about 2.3 GB on Intel (the speech
   models and, on Apple Silicon, the speaker models). On top of that: the notes model, 2.7 to 16.9 GB, fetched
-  on first use; the studio voice, about 3 GB, opt-in; Whisper, 1.6 GB, opt-in.
+  on first use; the studio voice, about 3 GB, opt-in; Whisper, 1.6 GB, opt-in. Russian adds 255 MB (GigaAM);
+  a language pack is about 30 to 35 MB.
 
 What your memory gets you on Apple Silicon:
 
@@ -298,7 +301,7 @@ never removed for you (see [Privacy](#privacy)). Undo the MCP registration with 
 
 ## License
 
-OxSay's own code is Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)). The default models are Apache-2.0
-and CC-BY-4.0, and every model keeps its publisher's license. Details in [docs/licenses.md](docs/licenses.md).
+OxSay's own code is Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)). The default models are Apache-2.0,
+CC-BY-4.0 and, for Russian speech, MIT, and every model keeps its publisher's license. Details in [docs/licenses.md](docs/licenses.md).
 The VoxCPM2 model card forbids impersonation, fraud and disinformation and asks that AI-generated speech be
 labelled as such. Please do.

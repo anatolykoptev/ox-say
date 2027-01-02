@@ -38,6 +38,11 @@ Environment variables (flags on `serve` override them):
 | `OX_SAY_PRODUCE_OUT_DIR` | `~/Movies/ox-say` | Where `produce` publishes a finished voiceover when the request names no `out_path` (provisional default, pending the owner) |
 | `OX_SAY_STT_BIN` | `<engine dir>/ox-stt` | Speech-to-text binary |
 | `OX_SAY_STT_MODEL` | `$OX_SAY_HOME/models/ggml-parakeet-ultra-q8_0.bin` | Parakeet weights. `ggml-parakeet-ultra-f16.bin` in the same folder is the optional unquantised build (1.26 GB, about twice as slow per clip, slightly lower WER on accented English); see [the f16 weights](#parakeet-ultra-f16) below |
+| `OX_SAY_STT_LANGUAGES` | the Mac's preferred languages | Your languages, comma separated (`ru,en`); picks the [speech recognizer](#speech-recognizers) and locks the choice made over the API |
+| `OX_SAY_STT_PACK_BIN` | `<engine dir>/ox-tinyasr` | Speech-to-text binary for the TinyASR language packs |
+| `OX_SAY_STT_PACK_PORT` | `8099` | Loopback port of the resident server of the selected language pack; see [Engine ports](#engine-ports) |
+| `OX_SAY_STT_GIGAAM_BIN` | `<engine dir>/ox-gigaam` | Speech-to-text binary for GigaAM |
+| `OX_SAY_STT_GIGAAM_MODEL` | `$OX_SAY_HOME/models/gigaam-v4-e2e-rnnt-Q8_0.gguf` | GigaAM weights (the installer fetches them when Russian is among your languages, `fetch-models.sh --with-gigaam`; choosing Russian over [`/v1/speech/language`](http-api.md#speech-language) downloads them too, unless this names a file of your own) |
 | `OX_SAY_STT_VAD_MODEL` | `$OX_SAY_HOME/models/ggml-silero-v5.1.2.bin` | Silero VAD model; enables the streaming session routes when present at STT-server spawn |
 | `OX_SAY_STT_WHISPER_MODEL` | `$OX_SAY_HOME/models/ggml-large-v3-turbo.bin` | Whisper weights (`--with-whisper` fetch) |
 | `OX_SAY_STT_GPU` | `auto` | CLI device under the shared GPU lease: `auto` = GPU only for audio ≤ 5 min while the lease is free (TTS engine down, no GPU run in flight), else CPU (-ng); `on` = GPU whenever the lease is free, any length, else CPU (never waits); `off` forces CPU. With a discrete card the resident server is always CPU-only; with unified memory `auto`/`on` put the server and the CLI on the GPU and `off` puts both on the CPU |
@@ -78,16 +83,19 @@ loaded.
 
 ## Engine ports
 
-The four engines the daemon starts (speech `OX_SAY_ENGINE_PORT`, STT `OX_SAY_STT_PORT`, VoxCPM2
-`OX_SAY_VOXCPM2_PORT`, notes `OX_SAY_NOTES_PORT`) follow one rule, applied each time an engine starts:
+The five engines the daemon starts (speech `OX_SAY_ENGINE_PORT`, STT `OX_SAY_STT_PORT`, language pack
+`OX_SAY_STT_PACK_PORT`, VoxCPM2 `OX_SAY_VOXCPM2_PORT`, notes `OX_SAY_NOTES_PORT`) follow one rule, applied each time an engine starts:
 
-- **Port variable not set:** the default is used while it is free. When another program listens on it, or
-  another OxSay listener is configured on it, the engine takes a free loopback port instead. The daemon logs
+- **Port variable not set:** the default is used while it is free. When another program listens on it, the
+  engine takes a free loopback port instead. The same happens when `OX_SAY_ADDR` uses the speech engine's
+  default port, or another OxSay listener uses the notes default port. The daemon logs
   both ports, and the engine's `base_url` in `/status` names the one in use. The `config` block of
   `/status` keeps the configured number.
 - **Port variable set:** the engine does not move. Taken, its start fails with `port N is in use by another
   process` (notes also report `port_blocked`).
-- Two variables set to the same port, or one set to the daemon's port, stop the daemon at startup.
+- Some collisions stop the daemon at startup instead: the STT port equal to the speech engine port or the
+  daemon's port; the VoxCPM2 port equal to the speech, STT or daemon port; a set notes port equal to any of
+  those four. The first two count defaults, so for example `OX_SAY_ENGINE_PORT=8097` is refused.
 - Nothing is sent to a listener until the daemon has seen that it is the engine it just started.
 
 ## Floating panels
@@ -117,6 +125,62 @@ the daemon authenticates without the app, so there is no Keychain copy), shown i
 Settings and read and rotated through `GET`/`POST /v1/meetings/llm-endpoint/key`, which need the
 owner token (`owner.token`) like turning the endpoint on does.
 
+
+## Speech recognizers
+
+| Your language | Main recognizer | Backup | English speech |
+|---|---|---|---|
+| Russian | GigaAM-v4 (Q8_0, `ox-gigaam`) | Parakeet | GigaAM |
+| English, or another of Parakeet's 25 languages (Ukrainian included) | Parakeet (`ox-stt`) | none | Parakeet |
+| any other language with a TinyASR pack | TinyASR (`ox-tinyasr`) | none | the pack, or Parakeet when the pack has no English |
+
+The language is `OX_SAY_STT_LANGUAGES` when set, else the one chosen in **Settings** or over
+[`PUT /v1/speech/language`](http-api.md#speech-language), else the Mac's preferred languages (System Settings,
+Language & Region): the first one other than English. GigaAM knows Russian and English only, so the preferences pick
+it only when none of Parakeet's other languages is listed (`uk,ru`, `ru,de` and `en,de,ru` stay on Parakeet, which has
+Russian too): an update never takes away a language that worked before. Choosing Russian picks GigaAM. A `OX_SAY_STT_MODEL` you set
+keeps meaning "this Parakeet file, no switching" while the language comes from the Mac's preferences; a language you
+name, in the setting or over the API, overrides it, and the file is then Parakeet's part.
+
+GigaAM's backup answers the same request when its model or binary is missing, its engine does not start or a decode
+fails; it is loaded only then. `GET /status` shows which one answered and why, every result names it in `engine`
+(`ox_json`, the MCP tool), and the daemon log says each cause once. GigaAM takes no glossary term boosting; the
+glossary's text replacements still apply. That includes code-vocabulary packs: whatever in a pack relies on the
+decoder boost does nothing with GigaAM, while its `safe` and fused-identifier spoken forms are still replaced in the
+text. It does not report word probabilities (`p` is 0).
+
+On its own GigaAM writes a word for a few seconds of room noise, a key click or hum. A live session is not
+affected: its voice activity detector cuts the noise away. A one-shot clip of up to 30 s is answered with empty
+text only when that detector (`OX_SAY_STT_VAD_MODEL`) hears no speech in it and a decode of the clip after two
+seconds of silence writes nothing. Some key clicks and hum still produce a word. Without the detector's model every
+clip is decoded as it is.
+
+A language pack has no backup: Parakeet writes nonsense in the languages it does not know, so a missing or failing
+pack is an error. A language pack is downloaded only when its language is chosen over the API; until then a Mac set to
+that language keeps Parakeet, and `/status` and the API say that the language needs a pack. Packs take no glossary
+term boosting.
+
+A pack that identifies languages (every pack but `uz`) runs only on the resident server, which needs the voice activity
+model: it is what tells the languages of one recording apart. There is no per-call fallback for it, so with
+`OX_SAY_STT_SERVER=off`, without the VAD model or with a failing server the request fails instead of returning a
+transcript in one language. A recording over 30 minutes is sent in 30-minute pieces.
+
+The installer downloads GigaAM (255 MB) when the settings select it. If that download fails the install goes on,
+Parakeet answers and `/status` reports `fallback: model_missing`; the next install or update tries again, and so does
+choosing Russian in **Settings** or over the API, which downloads the file itself and resumes after a restart.
+
+### English speech on a language pack
+
+The pack recognizes its own language; a language identification model downloaded with it (all packs but `uz`) marks
+English speech, which goes to the pack itself when it includes English and to Parakeet otherwise. Limits:
+
+- English shorter than about 1 s is taken for the other language about a third of the time.
+- A dictation, a file and a meeting are judged per spoken segment: each English stretch goes to Parakeet and the rest
+  keeps the pack's text. If Parakeet fails on a stretch, the pack's text is kept there and one line is logged. An
+  engine answer with no language on its segments is judged once for the whole recording.
+- The daemon keeps up to 10 minutes of its audio; a longer one with English
+  in it fails at finish, and the client transcribes the recording as a file.
+- While a dictation runs, its English segments are not previewed; they appear in the final text.
 
 ## Parakeet-ultra f16
 
