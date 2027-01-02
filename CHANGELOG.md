@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.54](https://github.com/anatolykoptev/ox-say/compare/v0.1.53...v0.1.54) (2027-01-02)
+
+
+### Fixed
+
+* **stt:** ship the tensor convolution kernels GigaAM needs on an M5 ([#896](https://github.com/anatolykoptev/ox-say/issues/896)) ([9f35e47](https://github.com/anatolykoptev/ox-say/commit/9f35e47218ba38003b8434ed167f2a68a814a08c))
+
 ## [0.1.53](https://github.com/anatolykoptev/ox-say/compare/v0.1.52...v0.1.53) (2027-01-02)
 
 
