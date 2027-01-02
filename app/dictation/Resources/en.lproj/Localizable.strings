@@ -1086,8 +1086,9 @@
 "settings.speech.together_after" = "%@ and English will be recognized together after the download.";
 "settings.speech.russian_now" = "Russian is recognized now, together with English and other European languages.";
 "settings.speech.russian_offer.title" = "Optional: more accurate Russian";
-"settings.speech.russian_offer.detail" = "It covers Russian and English only.";
+"settings.speech.russian_offer.detail" = "After switching, only Russian and English are recognized.";
 "settings.speech.russian_offer.switch" = "Switch";
+"settings.speech.russian_offer.download" = "Download and Switch (%@)";
 "settings.speech.not_downloaded" = "Language not downloaded yet";
 "settings.speech.download" = "Download (%@)";
 "settings.speech.progress" = "Downloaded %1$@ of %2$@";

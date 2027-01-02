@@ -339,9 +339,9 @@ public enum SpeechLanguageText {
     /// The one sentence under the language's name.
     public static func summary(_ status: SpeechLanguageStatus, locale: Locale, text: (L10nKey) -> String = { $0.text }) -> String {
         if status.language == "en" { return text(.speechEnglishOnly) }
-        if russianOnParakeet(status) { return text(.speechRussianNow) }
         let phase = SpeechDownloadPhase.of(status.pack)
         if phase == .checking { return text(.speechChecking) }
+        if status.language == "ru", status.recognizer == "parakeet" { return text(.speechRussianNow) }
         let key: L10nKey = phase == .ready ? .speechTogether : .speechTogetherAfter
         return String(format: text(key), name(status.language, in: status, locale: locale, text: text))
     }

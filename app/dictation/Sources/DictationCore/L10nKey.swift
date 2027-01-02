@@ -1096,6 +1096,7 @@ public enum L10nKey: String, CaseIterable {
     case speechRussianOfferTitle = "settings.speech.russian_offer.title"
     case speechRussianOfferDetail = "settings.speech.russian_offer.detail"
     case speechRussianSwitch = "settings.speech.russian_offer.switch"
+    case speechRussianDownload = "settings.speech.russian_offer.download"
     case speechProgress = "settings.speech.progress"
     case speechProgressLabel = "settings.speech.progress.label"
     case speechChecking = "settings.speech.checking"

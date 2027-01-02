@@ -63,11 +63,11 @@ struct SpeechLanguageSection: View {
         var bytes: Int64?
         if case .missing(let total) = SpeechDownloadPhase.of(status.pack) { bytes = total }
         return LabeledContent {
-            Button(bytes.map { L10nKey.speechDownload.text(SpeechLanguageText.size($0, locale: locale)) }
+            Button(bytes.map { L10nKey.speechRussianDownload.text(SpeechLanguageText.size($0, locale: locale)) }
                    ?? L10nKey.speechRussianSwitch.text) {
                 model.actions.chooseSpeechLanguage(status.language)
             }
-            .disabled(!values.canChange || status.locked)
+            .disabled(!values.canChange)
         } label: {
             Text(L10nKey.speechRussianOfferTitle.text)
             Text(L10nKey.speechRussianOfferDetail.text)

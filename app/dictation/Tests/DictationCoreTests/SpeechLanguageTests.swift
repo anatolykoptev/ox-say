@@ -75,10 +75,12 @@ final class SpeechLanguageTests: XCTestCase {
             XCTAssertEqual(SpeechLanguageText.summary(s, locale: ru, text: text("ru")),
                            "Русский уже распознаётся — вместе с английским и другими европейскими языками.")
         }
-        // A download asked for, and its failure, keep their own words.
+        // A download asked for, and its failure, keep their own row; Russian is recognized meanwhile.
         for state in ["downloading", "failed", "a_new_state"] {
             let s = try status("ru", pack: Self.pack(state, id: "gigaam"), recognizer: "parakeet")
             XCTAssertFalse(SpeechLanguageText.russianOnParakeet(s), state)
+            XCTAssertEqual(SpeechLanguageText.summary(s, locale: en, text: text("en")),
+                           state == "a_new_state" ? text("en")(.speechChecking) : now, state)
         }
         XCTAssertFalse(SpeechLanguageText.russianOnParakeet(try status("ru", recognizer: "gigaam")))
         XCTAssertFalse(SpeechLanguageText.russianOnParakeet(try status("en", recognizer: "parakeet")))

@@ -197,8 +197,8 @@ final class SpeechLanguagePickerTests: XCTestCase {
         let row = table.rect(ofRow: 2)
         let point = table.convert(NSPoint(x: row.midX, y: row.midY), to: nil)
         click(at: point)
-        // A list can ignore a click (macOS 15 and 26 do) while the app is in the background. Activating takes the focus from
-        // whoever works on this Mac, so only when the click was not taken.
+        // A list can ignore a click (macOS 15 and 26 do) while the app is in the background. Activating takes the focus
+        // from whoever works on this Mac, so only when the click was not taken.
         if model.speechPicker.selection != wanted {
             NSApp.activate(ignoringOtherApps: true)
             sheet.makeKey()
@@ -234,9 +234,11 @@ final class SpeechLanguagePickerTests: XCTestCase {
     /// to switch to. The picker cannot do it, since Russian is the current line there. SwiftUI draws a form's buttons
     /// itself, so the button is found by clicking up the buttons' column until one answers; the offer is the lowest.
     func testRussianOnParakeetOffersASwitchWhetherItIsDownloadedOrNot() throws {
-        for state in [SpeechLanguageStatus.Pack.State.missing, .installed] {
+        // A language set by the environment still gets its missing file here.
+        for (state, locked) in [(SpeechLanguageStatus.Pack.State.missing, false), (.installed, false), (.missing, true)] {
             chosen = []
             var shown = status!
+            shown.locked = locked
             shown.recognizer = "parakeet"
             shown.pack = .init(id: "gigaam", state: state, totalBytes: 255_076_352)
             model.data.speechLanguage = SpeechLanguageValues(availability: .ready, status: shown)
@@ -245,7 +247,7 @@ final class SpeechLanguagePickerTests: XCTestCase {
                 click(at: NSPoint(x: window.contentView!.bounds.width - 60, y: y), in: window)
                 if !chosen.isEmpty || model.speechPickerOpen { break }
             }
-            XCTAssertEqual(chosen, ["ru"], "\(state)")
+            XCTAssertEqual(chosen, ["ru"], "\(state), locked: \(locked)")
             XCTAssertFalse(model.speechPickerOpen, "\(state): no button below «Change…»")
         }
     }
